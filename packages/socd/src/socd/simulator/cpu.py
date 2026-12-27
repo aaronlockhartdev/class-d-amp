@@ -27,12 +27,12 @@ def _get_consts(n_fs, n_hs, n_ns, fr_range):
 
     tmp1 = np.exp(2j * np.pi * hs[:, None] * ns[None, :])
     tmp2 = 1 - (1 / tmp1)
-    fr_coef = tmp2 * (1 - tmp1) / (2j * ns)
+    fr_coef = tmp2 * (1 - tmp1) / (2 * ns)
     dc_coef = -tmp2 / (2j * ns) * (4 / np.pi)
 
     return (fs, hs, ns, h_step, fxn, fr_coef, dc_coef)
 
-@njit(nogil=True, fastmath=True, parallel=True, cache=True)
+@njit(nogil=True, parallel=True, cache=True)
 def _batch_resp(
     coefs: tuple[np.ndarray], delays: np.ndarray, consts: tuple[np.ndarray, ...]
 ):
@@ -70,9 +70,9 @@ def _batch_resp(
         inds = fs.size - np.argmax(zcs[:, ::-1], axis=-1) - 1
 
         # Binary search for exact oscillation frequency
-        tmp = np.empty((hs.size, ns.size), dtype=np.complex128)
+        tmp = np.full((hs.size, ns.size), np.nan + 0j)
         for j in range(hs.size):
-            if inds[j] == fs.size - 1 or inds[j] == 0:
+            if not zcs[j, inds[j] - 1]:
                 continue
 
             # Binary search for exact oscillation frequency
@@ -81,7 +81,7 @@ def _batch_resp(
             iters = 0
             err = np.nan
             thresh = 1e-5
-            while end - start > thresh:
+            while (end - start).imag > thresh:
                 mid = (start + end) / 2
                 xn = ns * mid
                 tmp[j] = (
