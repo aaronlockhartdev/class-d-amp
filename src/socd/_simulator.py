@@ -32,8 +32,11 @@ def simulate(
     Pass coefficients in ascending powers of s, using rows for batched loops.
     A single coefficient row or delay is broadcast across the batch. Delay is
     in seconds; duties are strictly increasing fractions in (0, 1).
-    Pass the feedback path from switching node to comparator input, excluding
-    comparator inversion and propagation delay.
+    Pass the proper (numerator degree <= denominator degree) feedback path
+    from switching node to comparator input, excluding comparator inversion
+    and propagation delay.
+
+    DC input uses Putzeys' Eq. (12) polarity (mean minus rising-edge voltage).
     Results are NaN where no oscillation is found; DC gain also requires
     neighboring duty samples with solutions.
     """
@@ -43,7 +46,9 @@ def simulate(
     duties = np.atleast_1d(_real_array(duty_cycles, "duty_cycles"))
     if numerator.ndim != 2 or denominator.ndim != 2:
         raise ValueError("coefficients must be vectors or matrices with one loop per row")
-    if not np.any(denominator, axis=1).all():
+    num_degree = np.max(np.where(numerator != 0, np.arange(numerator.shape[1]), -1), axis=1)
+    den_degree = np.max(np.where(denominator != 0, np.arange(denominator.shape[1]), -1), axis=1)
+    if np.any(den_degree < 0):
         raise ValueError("each denominator must have a nonzero coefficient")
     if delays.ndim != 1 or np.any(delays < 0):
         raise ValueError("delay must be a nonnegative scalar or vector")
@@ -61,6 +66,8 @@ def simulate(
         raise ValueError("need at least two frequency points and one harmonic")
 
     (n_loops,) = np.broadcast_shapes(numerator.shape[:1], denominator.shape[:1], delays.shape)
+    if np.any(num_degree > den_degree):
+        raise ValueError("transfer functions must be proper (numerator degree <= denominator degree)")
     frequency_hz = np.geomspace(low, high, frequency_points)
     orders = np.arange(1, harmonics + 1)
     harmonic_s = 2j * np.pi * orders
@@ -77,13 +84,14 @@ def simulate(
         frequency_hz[:, None] * harmonic_s,
         edge_weights,
         dc_weights,
+        duties,
     )
 
     dc_gain = np.full_like(dc_input, np.nan)
     if duties.size > 1:
         slope = np.gradient(dc_input, duties, axis=1)
         valid = np.isfinite(dc_input) & np.isfinite(slope) & (slope != 0)
-        np.divide(-2, slope, out=dc_gain, where=valid)
+        np.divide(2, slope, out=dc_gain, where=valid)
     return SimulationResult(frequency, dc_input, dc_gain, margin)
 
 
@@ -102,7 +110,7 @@ def _response(s, numerator, denominator, delay):
 
 
 @njit(nogil=True, parallel=True, cache=True)
-def _solve(numerators, denominators, delays, frequencies, harmonic_s, s_grid, edge_weights, dc_weights):
+def _solve(numerators, denominators, delays, frequencies, harmonic_s, s_grid, edge_weights, dc_weights, duties):
     shape = (delays.size, edge_weights.shape[0])
     frequency = np.full(shape, np.nan)
     dc_input = np.full(shape, np.nan)
@@ -111,22 +119,29 @@ def _solve(numerators, denominators, delays, frequencies, harmonic_s, s_grid, ed
     for i in prange(delays.size):
         _solve_loop(
             numerators[i], denominators[i], delays[i], frequencies, harmonic_s,
-            s_grid, edge_weights, dc_weights, frequency[i], dc_input[i], margin[i],
+            s_grid, edge_weights, dc_weights, duties, frequency[i], dc_input[i], margin[i],
         )
     return frequency, dc_input, margin
 
 
 @njit(nogil=True, cache=True)
 def _solve_loop(
-    num, den, delay, frequencies, harmonic_s, s_grid, edge_weights, dc_weights,
+    num, den, delay, frequencies, harmonic_s, s_grid, edge_weights, dc_weights, duties,
     frequency, dc_input, margin,
 ):
+    feedthrough = 0.0
+    if delay == 0:
+        leading = np.flatnonzero(den)[-1]
+        if leading < num.size:
+            feedthrough = -num[leading] / den[leading]
+    # Fourier samples average each jump; the comparator sees the left limit (Eq. 8).
+    edge_shift = 0.5j * np.pi * feedthrough
     response = _response(s_grid, num, den, delay)
     for j in range(edge_weights.shape[0]):
         weights = edge_weights[j]
         edge = np.empty(frequencies.size, dtype=np.complex128)
         for k in range(frequencies.size):
-            edge[k] = np.sum(response[k] * weights)
+            edge[k] = np.sum(response[k] * weights) - edge_shift
         phase = np.unwrap(np.angle(edge))
         if not np.isfinite(phase).all():
             continue
@@ -140,7 +155,7 @@ def _solve_loop(
         for _ in range(48):
             mid = lo + (hi - lo) / 2
             at_root = _response(mid * harmonic_s, num, den, delay)
-            residual = np.sum(at_root * weights)
+            residual = np.sum(at_root * weights) - edge_shift
             if mid == lo or mid == hi:
                 break
             if residual.imag < 0:
@@ -151,7 +166,9 @@ def _solve_loop(
             continue
 
         frequency[j] = mid
-        dc_input[j] = -np.sum((at_root * dc_weights[j]).real)
+        dc_input[j] = (
+            np.sum(((at_root - feedthrough) * dc_weights[j]).real) + 2 * duties[j] * feedthrough
+        )
         peak = 0.0
         for m in range(k - 1, -1, -1):
             if phase[m] < 0:

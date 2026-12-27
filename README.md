@@ -27,9 +27,9 @@ coefficient row per loop and either one delay per loop or a shared scalar. A
 single coefficient row is shared across the batch. All output arrays have
 shape `(loops, duty_cycles)`, including for a single loop or duty cycle.
 
-- `frequency_hz`: highest downward zero-phase crossing found in the search band.
-- `dc_input`: average differential comparator input, normalized to a switching waveform of ±1.
-- `dc_gain`: slope of normalized average output versus `dc_input`, estimated from neighboring duties using the historical sign convention (`-2 / (d dc_input / d duty)`). Undefined gain is `NaN`.
+- `frequency_hz`: highest downward crossing of zero on the unwrapped phase branch in the search band.
+- `dc_input`: normalized DC input offset, using the polarity of Putzeys’ Eq. (12) and Figure 11.
+- `dc_gain`: slope of normalized average output versus `dc_input` (`2 / (d dc_input / d duty)`), estimated from neighboring duties. Undefined gain is `NaN`.
 - `phase_margin_rad`: peak sampled phase in the nonnegative region immediately before that crossing. This is a property of the harmonic criterion, not a general stability margin.
 
 No crossing found is reported as `NaN`, not proof the loop cannot oscillate.
@@ -37,5 +37,7 @@ Check convergence by increasing `harmonics` and `frequency_points`, and choose
 a search band that covers the expected switching frequencies. This is not a
 transient simulator or an optimizer. The example is a historical regression
 case, not a reproduction of the paper’s reference circuit.
+See [Putzeys validation](docs/putzeys-validation.md) for the paper’s circuits,
+the 150 ns versus 160 ns discrepancy, and the time-domain cross-check.
 
 Run the tests with `uv run --locked python -m unittest discover -s tests`.

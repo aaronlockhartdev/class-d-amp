@@ -21,7 +21,7 @@ class SimulatorTests(unittest.TestCase):
             result.frequency_hz, [[233192, 341903, 404756, 438518, 449239]], atol=2, rtol=0
         )
         np.testing.assert_allclose(
-            result.dc_input, [[0.00274, 0.0020093, 0.001337, 0.00066894, 0]], atol=2e-7, rtol=0
+            result.dc_input, [[-0.00274, -0.0020093, -0.001337, -0.00066894, 0]], atol=2e-7, rtol=0
         )
         np.testing.assert_allclose(
             result.dc_gain, [[273.75, 285.14, 298.43, 299.17, 298.98]], atol=0.05, rtol=0
@@ -55,6 +55,7 @@ class SimulatorTests(unittest.TestCase):
         for numerator, denominator, delay, duty in (
             ([1j], [1], 0, 0.5),
             ([1], [0], 0, 0.5),
+            ([1, 1], [1], 0, 0.5),
             ([1], [1], -1, 0.5),
             ([1], [1], 0, [0.5, 0.5]),
             ([[1], [2]], [1], [0, 0, 0], 0.5),
