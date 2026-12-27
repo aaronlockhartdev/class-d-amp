@@ -1,24 +1,14 @@
 [project]
-name = "class-d-amp"
+name = "socd"
 version = "0.1.0"
-description = "Development of loop architectures for Class D amplifiers"
-classifiers = ["Private :: Do Not Upload"]
+description = "CPU simulation of self-oscillating Class-D amplifier loops"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.13,<3.14"
 dependencies = [
-    "marimo[recommended]>=0.13.10",
-    "socd[cuda]",
+    "numpy>=2.2.6",
+    "numba>=0.61.2",
 ]
 
-[tool.uv.workspace]
-members = ["packages/*"]
-
-[tool.uv.sources]
-socd = { workspace = true }
-
-[tool.marimo.experimental]
-lsp = true
-
-[tool.marimo.language_servers.pylsp]
-enabled = true  
-
+[build-system]
+requires = ["uv_build>=0.7.12,<0.8.0"]
+build-backend = "uv_build"
