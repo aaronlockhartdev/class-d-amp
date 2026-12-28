@@ -78,6 +78,22 @@ class BackendContract(unittest.TestCase):
         np.testing.assert_array_equal(result.valid, [False, True, False])
         self.assertAlmostEqual(result.refined_frequency_hz[1], 250000)
 
+    def test_redundant_and_incompatible_integrators(self):
+        b = np.array([[[1., -1.], [1., -1.]], [[1., -1.], [1., -2.]]])*1e6
+        amp = Amplifier(np.zeros((2, 2)), b, [[.5, .5], [0, 0]], [[-1, 0], [1, 0]])
+        family, incompatible = amp.solve(.3, options=self.settings)
+        self.assertFalse(family.unresolved)
+        self.assertFalse(incompatible.dc_compatible)
+        point, = family.points
+        self.assertEqual(point.stability_status, StabilityStatus.MARGINAL)
+        self.assertAlmostEqual(point.frequency_hz, 227500.)
+        for mode in ("screen", "adaptive"):
+            r = amp.characterize((.48, .52), mode=mode, options=replace(self.settings, harmonics=1000))
+            np.testing.assert_array_equal(r.full_duty_coverage, [True, False])
+            self.assertFalse(r.sweep.stable.any())
+            self.assertEqual(r.sweep.stability_status[0, 0], StabilityStatus.MARGINAL)
+            self.assertEqual(r.sweep.status[1, 0], SolveStatus.NO_DC_EQUILIBRIUM)
+
     def test_driven_and_disconnected_integrators_in_one_batch(self):
         amp = Amplifier([[0]], [[[1e6, -2e6]], [[1e6, 0]]], [[1], [0]], [[-1, 0], [1, 0]])
         for mode in ("screen", "adaptive"):

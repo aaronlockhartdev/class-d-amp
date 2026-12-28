@@ -93,6 +93,9 @@ checks. See the [order-10 study](optimizer/README.md#order-10-robustness-study).
 Use `--architecture v-ir-rr` for a [driven error integrator](optimizer/README.md#error-integrators).
 Use `amp.characterize()` for its duty sweep: `amp.loop` deliberately disconnects
 the reference, so its integrator would drift off idle.
+Use [state feedback links](optimizer/README.md#controller-state-links) to tune
+local damping or couple integrators across paths. `amp.minimality()` reports
+hidden modes and free DC offsets without removing any states.
 
 Compare [independent sensor paths and freely placed roots](optimizer/README.md#free-pole-zero-and-sensor-structures)
 with `--architecture v-r-r+i-r-r`. Add `--refine 3` to search nominally first,

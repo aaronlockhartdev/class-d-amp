@@ -20,6 +20,24 @@ from socd import Amplifier, Loop, SolverOptions, SolveStatus, TransientStatus
 
 
 class StateSpaceTests(unittest.TestCase):
+    def test_minimality_preserves_hidden_modes(self):
+        amp = Amplifier(np.diag([-1e5, -2e5]), np.eye(2), np.eye(2), np.zeros((2, 2)))
+        self.assertTrue(amp.minimality().minimal)
+        feedback = amp.loop.minimality()
+        self.assertEqual((feedback.order, feedback.uncontrollable, feedback.unobservable), (2, 1, 1))
+        models = Loop.from_zpk([[-1.], [-2.]], [-1., -3.], 1.)
+        hidden, minimal = models.minimality()
+        self.assertFalse(hidden.minimal)
+        self.assertTrue(minimal.minimal)
+
+    def test_constant_hidden_state_is_a_neutral_direction(self):
+        amp = Amplifier(np.diag([-1e5, 0.]), [[1e5, 0], [0, 0]], [[1, 0], [0, 1]],
+                        [[0, -1], [0, 0]], 1e-6)
+        point, = amp.solve(.3).points
+        self.assertAlmostEqual(point.duty, .636618526)
+        self.assertAlmostEqual(point.spectral_radius, 1.)
+        self.assertEqual(point.free_directions.shape, (2, 1))
+
     def test_high_orders_against_state_cascade(self):
         f = np.r_[0., np.geomspace(20, 1e9, 300)]
         for order in range(3, 13):

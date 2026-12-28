@@ -100,7 +100,7 @@ def run(directory, space, method, *, population, generations, seed, requirements
     config = json.dumps({"space": asdict(space), "method": method, "seed": seed, "population": population,
                          "requirements": asdict(requirements), "options": asdict(options), "scales": SCALES,
                          "plants": [asdict(p) for p in plants],
-                         **({"reference": "sensor-error"} if isinstance(space, Architecture)
+                         **({"reference": "sensor-error-v2"} if isinstance(space, Architecture)
                             and space.error_feedback else {}),
                          **({"refine": refine, "radius": radius} if refine else {})}, indent=2)
     manifest = directory / "config.json"
@@ -191,6 +191,8 @@ def main():
     parser.add_argument("--architecture", action="append", default=[], help="e.g. v-rc-rc+i-r-r; repeat for more")
     parser.add_argument("--enumerate-voltage", nargs="+", type=int, choices=range(3, 13), default=[],
                         help="all proper minimum-phase root-count structures at each specified order")
+    parser.add_argument("--ordinary-only", action="store_true",
+                        help="exclude ideal and leaky poles from --enumerate-voltage")
     parser.add_argument("--refine", type=int, default=0, help="local populations per run; apply corners locally")
     parser.add_argument("--radius", type=float, default=.04, help="local half-width in unit coordinates")
     parser.add_argument("--seeds", nargs="+", type=int, default=[229, 230, 231])
@@ -214,7 +216,7 @@ def main():
     try:
         spaces = [Architecture(spec) for spec in args.architecture]
         for order in args.enumerate_voltage:
-            spaces.extend(Architecture.voltage_structures(order))
+            spaces.extend(Architecture.voltage_structures(order, integrators=not args.ordinary_only))
         if not spaces or args.orders or args.feedback:
             spaces.extend(Space(order, family) for order in args.orders or [5]
                           for family in args.feedback or ["voltage"])

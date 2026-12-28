@@ -4,6 +4,38 @@ from typing import NamedTuple
 import numpy as np
 
 
+class Minimality(NamedTuple):
+    """Numerical dimensions for the specified ports, before closing the switching loop."""
+    order: int
+    uncontrollable: int
+    unobservable: int
+    dc_nullity: int
+    free_offsets: int
+
+    @property
+    def minimal(self):
+        return self.uncontrollable == self.unobservable == 0
+
+
+def _unreachable(a, inputs):
+    """Orthogonal staircase: avoid the badly scaled powers in [B, AB, ...]."""
+    n = len(a)
+    if not n:
+        return 0
+    block = inputs / np.maximum(np.linalg.norm(inputs, axis=0), np.finfo(float).tiny)
+    a = a / (np.linalg.norm(a) or 1.)
+    while True:
+        u, s, _ = np.linalg.svd(block)
+        rank = int(np.count_nonzero(s > 1e-10))
+        if not rank or rank == n:
+            return n - rank
+        # Only the unreached subspace remains; the new directions are its inputs.
+        projected = np.einsum("ji,jk->ik", u[:, rank:], a)
+        block = np.einsum("ij,jk->ik", projected, u[:, :rank])
+        a = np.einsum("ij,jk->ik", projected, u[:, rank:])
+        n -= rank
+
+
 class Matrix(NamedTuple):
     # The caller's state is scale * internal state (a change of units only).
     a: np.ndarray
@@ -16,6 +48,8 @@ class Matrix(NamedTuple):
     input_d: float
     mean_per_volt: float | None = None
     measurement: np.ndarray | None = None
+    dc_nullity: int = 0
+    offsets: np.ndarray | None = None  # ker(A) intersect ker(C), balanced coordinates
 
     @classmethod
     def balanced(cls, a, b, c, d, input_b=None, input_d=0.):
@@ -29,26 +63,54 @@ class Matrix(NamedTuple):
         b, c = b / scale, c * scale
         input_b = input_b / scale
         # Project A mean(x) + B mean(u) + Br r = 0 onto the left nullspace.
-        # One constraint fixes mean(u) per volt; more leave free state offsets.
-        u, s, _ = np.linalg.svd(a)
-        left = u[:, s <= s[0] * b.size * np.finfo(float).eps]
-        dc_ok = True
-        ratio = None
+        u, s, vh = np.linalg.svd(a)
+        null = s <= s[0] * b.size * np.finfo(float).eps
+        left, right = u[:, null], vh[null].T
+        dc_ok, ratio, offsets = True, None, None
         if left.size:
-            drive = left.T @ b
+            # All projected equations must agree on the same scalar bridge mean.
+            drive, ref = left.T @ b, left.T @ input_b
             dc_ok = np.linalg.norm(drive) <= 1e-10 * np.linalg.norm(b)
-            ratio = np.nan
-            if not dc_ok and drive.size == 1:
-                ref = (left.T @ input_b).item()
-                ratio = -ref / drive.item() if abs(ref) > 1e-10 * np.linalg.norm(input_b) else 0.
+            tol = 1e-10 * np.linalg.norm(input_b)
+            if not dc_ok:
+                ratio = 0. if np.linalg.norm(ref) <= tol else -(drive @ ref) / (drive @ drive)
+                if np.linalg.norm(ref + ratio * drive) > tol:
+                    ratio = np.nan
+            elif np.linalg.norm(ref) > tol:
+                ratio = np.nan
+            # A threshold fixes at most one independent constant state offset.
+            seen = c @ right
+            offsets = right
+            if np.linalg.norm(seen) > 1e-10 * np.linalg.norm(c):
+                offsets = right @ np.linalg.qr(seen[:, None], mode="complete")[0][:, 1:]
+            offsets.flags.writeable = False
         for array in (a, b, c, scale, input_b):
             array.flags.writeable = False
-        return cls(a, b, c, d, scale, dc_ok, input_b, input_d, ratio)
+        return cls(a, b, c, d, scale, dc_ok, input_b, input_d, ratio,
+                   dc_nullity=right.shape[1], offsets=offsets)
+
+    def minimality(self):
+        b, c = self.b[:, None], self.c[:, None]
+        if self.measurement is not None:
+            b = np.column_stack((b, self.input_b))
+            c = np.column_stack((c, self.measurement[:-2]))
+        return Minimality(len(self.b), _unreachable(self.a, b), _unreachable(self.a.T, c),
+                          self.dc_nullity, self.free_count)
 
     @property
     def can_drive_mean(self):
         k = self.mean_per_volt
         return k is not None and np.isfinite(k) and k != 0.
+
+    @property
+    def free_count(self):
+        return 0 if self.offsets is None else self.offsets.shape[1]
+
+    @property
+    def free_directions(self):
+        if not self.free_count:
+            return np.empty((self.b.size, 0))
+        return np.linalg.qr(self.scale[:, None] * self.offsets)[0]
 
     @property
     def driven(self):

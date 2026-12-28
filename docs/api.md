@@ -190,6 +190,27 @@ are heuristic, not physical mode labels.
   By default invalid sampled waveforms are discarded before linking.
   Use `include_invalid=True` to retain them with `valid=False`.
 
+### Minimality
+
+`loop.minimality()` and `amp.minimality()` return a `Minimality` record, or
+a list of records in batch order. These diagnostics do not reduce the model.
+
+- `order` counts the realized states. `uncontrollable` and `unobservable`
+  count states outside the reachable and observable subspaces, respectively.
+  The counts can overlap. `minimal` means both counts are zero.
+- A loop uses the bridge and comparator ports. An amplifier uses both inputs
+  and both outputs. A state hidden from the comparator may still be measured.
+  For ZPK input the test uses a section realization retaining cancelled poles.
+- `dc_nullity` counts independent constant offsets satisfying `A dx = 0`.
+  A chain of three ideal integrators can have nullity one, not three.
+  `free_offsets` counts those also satisfying `C_error dx = 0`, regardless
+  of what the measurement port sees.
+
+The reachability test applies an orthogonal staircase to the balanced model
+and its transpose. It normalizes input columns and the dynamics, then uses
+a singular-value cutoff of 1e-10. Near that threshold these counts are
+numerical diagnostics, not proofs. Minimality does not imply stability.
+
 ### Fixed-input solve (prototype)
 
 `amp.solve(input_voltage=r, options=SolverOptions()) -> OperatingPoints | list[OperatingPoints]`
@@ -204,6 +225,12 @@ per row. Each result contains:
   `initial=point` on the same amplifier.
 - `rails`: constant-output equilibria strictly on the commanded side of
   the comparator. These are states, not claims about stability.
+- `dc_compatible`: whether some bridge mean in [−1, 1] can satisfy all the
+  input's DC equations. False rules out a periodic state. True alone does
+  not establish a valid oscillation.
+- `free_duty`: a free comparator bias leaves duty undetermined even at a
+  fixed reference. The solver returns sampled cycles, not an enumeration
+  of the continuum; `unresolved` remains true.
 - `unresolved`: at least one known numerical or model limitation. False
   does **not** certify that the search found every mode.
 
@@ -213,11 +240,14 @@ sampled turning points, and checks periodic closure and stability on CPU.
 The frequency band, grid, branch linking and short-delay restriction still
 apply. Narrow branches or tangencies between samples can be missed.
 
-For one independent integrator constraint, mean balance fixes the duty:
-`A mean(x) + B[:,0] (2h − 1) + B[:,1] r = 0`. The rising threshold fixes
-the free offset. This search uses at least 3,000 harmonics to seed period
-refinement. Multiple free offsets and non-isolated rail equilibria are
-not resolved. Example with a normalized error integrator:
+For ideal integrators the mean state must satisfy
+`A mean(x) + B[:,0] (2h − 1) + B[:,1] r = 0`. Projecting onto the left
+nullspace of A gives one equation per independent DC constraint. All must
+agree on the bridge mean. When they fix duty, the solver uses at least
+3,000 harmonics to seed period refinement. Exactly at a constrained rail,
+the equilibrium is not isolated and is reported as unresolved.
+
+Example with a normalized error integrator:
 
 ```python
 from socd import Amplifier, Outcome
@@ -228,6 +258,26 @@ point, = solutions.points
 assert point.duty == 0.75
 trace = amp.transient(100e-6, input_voltage=0.5)
 assert solutions.classify(trace, target_frequency_hz=190e3).outcome == Outcome.TARGET
+```
+
+Two integrators driven by the same error agree on duty but retain a
+constant relative offset. For each detected cycle the solver returns a
+representative and an orthonormal basis in the caller's state coordinates.
+`point.state.x + point.free_directions @ weights` is another rising state
+with the same bridge timing. Those offsets give unit multipliers, so the
+orbit is not asymptotically stable. Classification treats constant shifts
+along these directions as the same switching mode.
+
+```python
+import numpy as np
+from socd import Amplifier, StabilityStatus
+
+amp = Amplifier(np.zeros((2, 2)), [[1e6, -1e6], [1e6, -1e6]],
+                [[.5, .5], [0, 0]], [[-1, 0], [1, 0]])
+point, = amp.solve(.3).points
+assert point.free_directions.shape == (2, 1)
+assert point.stability_status == StabilityStatus.MARGINAL
+assert amp.minimality().free_offsets == 1
 ```
 
 See [mode classification](transients.md#mode-classification-prototype).
@@ -248,7 +298,8 @@ required constant reference at each duty. Stability analysis holds it fixed
 while refining the periodic state and computing the return map. For the
 example above, `r = 2h − 1`. On `amp.loop`, the reference is disconnected:
 only idle balances. A comparator offset alone cannot balance an integrator.
-Multiple independent free offsets are not resolved.
+If a projected equation has a zero bridge coefficient, its reference term
+must vanish too. The solver checks all equations, not just the first one.
 
 `sweep.dc_input` and `sweep.dc_gain` are still comparator quantities, not the
 external reference and closed-loop gain. Use `amp.solve(input_voltage=...)`

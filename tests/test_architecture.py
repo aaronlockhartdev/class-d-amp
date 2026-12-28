@@ -37,9 +37,56 @@ class ArchitectureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             space.decode([x[:-1]])
 
+    def test_integrator_enumeration(self):
+        for order in range(3, 13):
+            full = Architecture.voltage_structures(order)
+            n = order - 2
+            poles = sum((k+1)*(k+2)//2 for k in range(n, -1, -2))
+            zeros = sum(k//2+1 for k in range(n+1))
+            self.assertEqual(len(set(full)), poles*zeros-1)
+            self.assertTrue(all(s.order == order and s.dimension > 0 for s in full))
+            self.assertTrue(set(Architecture.voltage_structures(order, integrators=False)) <= set(full))
+        self.assertIn(Architecture("v-ilrc-rc"), Architecture.voltage_structures(7))
+
+    def test_coupled_integrator_network(self):
+        # Two independent voltage integrators with tunable self and cross feedback.
+        dense = Architecture("v-i-0+v-i-0@all")
+        sparse = Architecture("v-i-0+v-i-0@0:0,1:0,0:1,1:1")
+        self.assertEqual((dense.order, dense.dimension), (4, 5))
+        k = 2*np.pi*1e3
+        rates = k*np.array([[-2., -3.], [4., -5.]])
+        coords = .5 + np.arcsinh(rates*np.sinh(12)/(2*np.pi*4e6))/24
+        f = np.geomspace(10., 1e6)
+        s = 2j*np.pi*f
+        lc = 1+s*30e-6*(.25+s*680e-9)
+        expected = k*(3*s + 14*k)/(s*s + 7*k*s + 22*k*k)/lc*np.exp(-s*150e-9)
+        for network, links in [(dense, coords.T), (sparse, coords)]:
+            x = np.r_[1., links.ravel()]
+            loop = network.decode([x])
+            np.testing.assert_allclose(loop.response(f)[0], expected, rtol=1e-9)
+            self.assertEqual(network.amplifier(x).minimality().dc_nullity, 0)
+        neutral = dense.amplifier([1., .5, .5, .5, .5])
+        self.assertEqual(neutral.minimality().free_offsets, 1)
+        for suffix in ("", "0", "all@", "0:1,0:1", "2:0", "-1:0", "1:"):
+            with self.assertRaises(ValueError):
+                Architecture("v-ii-rr@" + suffix)
+
+    def test_dc_constraints_change_with_load(self):
+        parallel = Architecture("v-i-r+i-i-0")
+        x = [.45, .85]
+        nominal = parallel.amplifier(x)
+        other = parallel.amplifier(x, Plant(8.))
+        self.assertTrue(nominal.solve(.3).points)
+        result = other.solve(.3)
+        self.assertFalse(result.points)
+        self.assertFalse(result.dc_compatible)
+        self.assertFalse(result.unresolved)
+        self.assertTrue(other.solve(0.).points)
+        self.assertFalse(other.characterize(mode="screen").full_duty_coverage)
+
     def test_root_count_enumeration_and_realizations(self):
         for order in range(3, 13):
-            structures = Architecture.voltage_structures(order)
+            structures = Architecture.voltage_structures(order, integrators=False)
             n = order - 2
             self.assertEqual(len(set(structures)), (n//2 + 1)*sum(i//2+1 for i in range(n+1)))
             for space in structures:
@@ -162,7 +209,12 @@ class ArchitectureTests(unittest.TestCase):
         self.assertTrue(evaluate(cascade, [x]).feasible.item())
         # Two parallel ideal integrators have an unconstrained relative offset.
         parallel = Architecture("v-i-r+u-i-0")
-        self.assertTrue(parallel.amplifier([.45, .85]).solve(.3).unresolved)
+        solution = parallel.amplifier([.45, .85]).solve(.3)
+        self.assertFalse(solution.unresolved)
+        family, = solution.points
+        self.assertEqual(family.free_directions.shape, (4, 1))
+        self.assertAlmostEqual(family.spectral_radius, 1.)
+        self.assertFalse(family.stable)
         self.assertFalse(evaluate(parallel, [[.45, .85]]).feasible.item())
 
     def test_leaky_integrator_uses_the_same_error_signal(self):

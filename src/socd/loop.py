@@ -8,7 +8,7 @@ from numpy.typing import ArrayLike
 from ._branches import branches
 from ._characterize import characterize
 from ._rational import factors, response, system_rows
-from ._state_space import Matrix, realizations
+from ._state_space import Matrix, Minimality, realizations
 from ._symmetry import expand_branches, fold
 from .results import (
     Characteristics,
@@ -24,6 +24,18 @@ _DEFAULT_OPTIONS = SolverOptions()
 
 
 class _DutyAnalysis:
+    def minimality(self) -> Minimality | list[Minimality]:
+        """Report unreachable, unseen and free DC state dimensions without reduction."""
+        from ._backends.cpu.dynamics import _cascade
+        from ._rational import roots
+
+        rows = []
+        for num, den, _, system in zip(*self._circuits, strict=True):
+            if system is None:
+                system = _cascade(roots(num), roots(den), num[-1].real)
+            rows.append(system.minimality())
+        return rows[0] if self._single else rows
+
     def _scan(self, axis, settings, **options):
         circuits = self._circuits
         scan = settings._backend.scan(circuits, axis, settings, **options)
@@ -79,7 +91,7 @@ class Loop(_DutyAnalysis):
         # Project out the ports, not the states: hidden modes still affect stability.
         loop = cls.__new__(cls)
         feedback = tuple(s._replace(input_b=np.broadcast_to(0., s.b.shape), input_d=0.,
-                                    mean_per_volt=None, measurement=None) for s in systems)
+                                    mean_per_volt=None if s.dc_ok else 0., measurement=None) for s in systems)
         loop._set_systems(feedback, batch, delay)
         return loop
 

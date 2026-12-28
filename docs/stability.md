@@ -105,9 +105,11 @@ multiplier magnitude describes asymptotic decay **per cycle**. Compare
   second-order sections. Explicit state-space models always use their supplied dynamics,
   even when the transfer function would cancel an unstable pole.
 - The general path uses SciPy matrix exponentials and supports repeated,
-  closely spaced, unstable and zero poles. A failed DC balance, singular
-  periodic solve, grazing contact or jump-only reversal does not yield a
-  regular return map. Check the [status codes](api.md#stabilitystatus).
+  closely spaced, unstable and zero poles. Constant offsets invisible at
+  the comparator are retained as neutral directions of a [family of
+  orbits](api.md#fixed-input-solve-prototype). A failed DC balance, additional
+  rank loss, grazing contact or jump-only reversal does not yield a regular
+  return map. Check the [status codes](api.md#stabilitystatus).
 - Delay must be shorter than **both** intervals. Otherwise multiple output
   events could be pending and the filter state alone is insufficient.
 - The local period correction is limited to 0.1% of the starting period.

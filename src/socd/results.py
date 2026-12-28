@@ -290,6 +290,12 @@ class OperatingPoint:
     _source: tuple
 
     @property
+    def free_directions(self) -> np.ndarray:
+        """Columns span constant state shifts that preserve this switching orbit."""
+        amp, row = self._source
+        return amp._systems[row].free_directions
+
+    @property
     def stable(self) -> bool:
         return self.stability_status == StabilityStatus.STABLE
 
@@ -308,6 +314,8 @@ class OperatingPoints:
     rails: list[TransientState]
     unresolved: bool
     _source: tuple
+    dc_compatible: bool = True
+    free_duty: bool = False
 
     def classify(self, trace: Transient, *, target_frequency_hz: float, rtol: float = 1e-4) -> Classification:
         """Compare the last four complete comparator cycles with the known orbits."""

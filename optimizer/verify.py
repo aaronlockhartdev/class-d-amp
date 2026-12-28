@@ -15,8 +15,10 @@ def switching(space, point, plant, requirements, options=DEFAULT_OPTIONS):
     select = {"target_frequency_hz": target, "options": options}
     row = dict.fromkeys(("idle_hz", "thd_db", "imd_db", "carrier_error", "min_rate_hz", "max_gap_s"), np.nan)
     row.update(status="unresolved", startup="untested", clip_positive="untested", clip_negative="untested")
+    row.update(order=space.order, uncontrollable=None, unobservable=None, dc_nullity=None, free_offsets=None)
     try:
         amp = space.amplifier(point, plant)
+        row.update(amp.minimality()._asdict())
         branches = amp.loop.solve(options=options).branches
         if not branches:
             return row

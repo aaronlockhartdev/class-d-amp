@@ -44,21 +44,30 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
     points, rails = [], []
     threshold = -modes.input_d * voltage
     constrained = None
+    # If a constant state sets the comparator bias and DC balance leaves duty
+    # free, each detected duty is a sample of a family, not an isolated root.
+    free_duty = modes.dc_ok and modes.dc_nullity > modes.free_count
     n = modes.b.size
     forcing = modes.input_b * voltage
     scale = max(abs(threshold), abs(modes.d))
-    if modes.mean_per_volt is not None:
-        if not np.isfinite(modes.mean_per_volt):
-            return OperatingPoints(voltage, [], [], True, source)
-        mean = modes.mean_per_volt * voltage
+    if modes.mean_per_volt is not None and not np.isfinite(modes.mean_per_volt) and voltage != 0:
+        return OperatingPoints(voltage, [], [], False, source, dc_compatible=False)
+    if not modes.dc_ok:
+        mean = modes.mean_per_volt * voltage if voltage else 0.
         # Nullspace projection can round the exact rail to either side of ±1.
         at_rail = abs(abs(mean) - 1) <= 1e-12
         if at_rail or abs(mean) > 1:
-            return OperatingPoints(voltage, [], [], at_rail, source)
+            return OperatingPoints(voltage, [], [], at_rail, source, dc_compatible=at_rail)
         constrained = .5 * (1 + mean)
         shift = np.zeros(n)
+    elif free_duty:
+        shift = np.zeros(n)
     else:
-        shift, rail = np.linalg.solve(modes.a, -np.column_stack((forcing, modes.b))).T
+        inputs = -np.column_stack((forcing, modes.b))
+        if modes.dc_nullity:
+            shift, rail = np.linalg.lstsq(modes.a, inputs, rcond=None)[0].T
+        else:
+            shift, rail = np.linalg.solve(modes.a, inputs).T
         for u in (-1, 1):
             x = shift + rail * u
             y = modes.c @ x + modes.d * u
@@ -95,7 +104,7 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
     def orbit(h, seed):
         nonlocal unresolved
         issue, hz, result = periodic(modes, h, seed, delay, matrix, settings.waveform_points,
-                                     voltage if constrained is not None else None)
+                                     voltage if constrained is not None or free_duty else None)
         if issue is not None:
             if issue != StabilityStatus.INVALID_WAVEFORM:
                 unresolved = True
@@ -143,6 +152,8 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
             samples = [orbit(x, y) for x, y in zip(h, f, strict=True)]
             for _, point in samples:
                 add(point)
+            if free_duty:
+                continue
             residual = np.array([s[0] for s in samples])
 
             @cache
@@ -191,7 +202,7 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
                     intersect(h[j-1], turn.x)
                     intersect(turn.x, h[j+1])
     points.sort(key=lambda p: p.frequency_hz)
-    return OperatingPoints(voltage, points, rails, unresolved, source)
+    return OperatingPoints(voltage, points, rails, unresolved or free_duty, source, free_duty=free_duty)
 
 
 def classify(result, trace, target_frequency_hz, rtol):
@@ -206,8 +217,10 @@ def classify(result, trace, target_frequency_hz, rtol):
     if state.threshold != -system.input_d * result.input_voltage or state.input_voltage != result.input_voltage:
         raise ValueError('trace must end at the requested input')
     if not state.pending_s.size:
+        directions = system.free_directions
         for rail in result.rails:
-            if rail.bridge == state.bridge and np.allclose(state.x, rail.x, rtol=tol, atol=1e-10):
+            x = rail.x + directions @ (directions.T @ (state.x - rail.x))
+            if rail.bridge == state.bridge and np.allclose(state.x, x, rtol=tol, atol=1e-10):
                 return Classification(Outcome.RAIL)
 
     # Rising comparator decisions form a common section regardless of phase.
@@ -234,7 +247,9 @@ def classify(result, trace, target_frequency_hz, rtol):
     if result.points:
         wanted = min(result.points, key=lambda p: abs(p.frequency_hz - target))
         for p in result.points:
-            ref = (p.frequency_hz, p.duty, p.state.x, np.ones(p.state.x.size), tol)
+            directions = p.free_directions
+            x = p.state.x + directions @ (directions.T @ (xs[-1] - p.state.x))
+            ref = (p.frequency_hz, p.duty, x, np.ones(x.size), tol)
             if matches_target(events[:9], xs, -1, delay, ref):
                 return Classification(Outcome.TARGET if p is wanted else Outcome.COMPETING, p)
     return Classification(Outcome.UNRESOLVED if result.unresolved else Outcome.PERIODIC_OTHER)

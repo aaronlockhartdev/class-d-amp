@@ -437,9 +437,17 @@ verification use [amplifier characterization](../docs/api.md#characterize)
 for error paths, not a fictitious leak. At a constant reference a voltage
 error integrator requires mean bridge level `2h − 1 = r`. A cascade of
 integrators can impose just one independent constraint. Two separate ideal
-integrators can leave an undetermined state offset; those designs are not
-accepted on harmonic balance alone. Complex poles from integrators with
-local feedback need no special handling unless a pole remains at zero.
+integrators can agree on duty but leave an undetermined relative state
+offset. The solver returns a representative of the family and keeps the
+neutral multiplier. The stability requirement therefore rejects these rows.
+If voltage and current integrators demand different means at a load corner,
+the solver reports incompatible DC balance instead. For example, at 8 Ω,
+`v-i-r+i-i-0` would require both `mean(u) = r` and `mean(u) = 2r`.
+
+Switching CSVs report [minimality](../docs/api.md#minimality) for the
+amplifier: order, uncontrollable and unobservable dimensions, DC nullity
+and free offsets. No state is discarded. Use `amp.loop.minimality()` to
+check just the bridge-to-comparator path.
 
 In a single-seed CUDA run of the example, 109/320 single-integrator,
 129/320 leaky and 110/320 double-integrator candidates passed nominally.
@@ -449,12 +457,56 @@ two recovered from both clipping polarities within 3 ms at all three loads.
 The separate correction path passed 82/320 nominally but none of four
 adaptive rechecks. These are individual trials, not limits on the structures.
 
+### Controller state links
+
+Append `@source:destination` to the architecture, with multiple links
+separated by commas. Each adds a signed rate times the source state to
+the destination derivative. A self-link tunes local feedback. `@all`
+adds every directed link including self-links, in source-major order.
+
+```python
+from optimizer import Architecture
+
+network = Architecture("v-i-0+v-i-0@all")
+assert network.order == 4  # LC and two controller states
+assert network.dimension == 5  # second path gain, then four rates
+assert network.links == ((0, 0), (0, 1), (1, 0), (1, 1))
+```
+
+- Controller states are numbered from zero, excluding the two LC states.
+  Blocks follow the string order. Within a block, conjugate pairs precede
+  real poles; each group is sorted by increasing magnitude. Each second-order
+  section stores the state followed by its scaled derivative. Links apply
+  to these realization coordinates, not to the original root labels.
+- One coordinate per link follows the existing path parameters. The rate
+  in s⁻¹ is `2π·4e6·sinh(12(2x−1))/sinh(12)`; 0.5 leaves that connection
+  unchanged. Rates add to the existing A matrix, including any cascade
+  couplings. They can move poles off zero or into the right half-plane.
+  They do not add states or change the LC plant.
+- Use `--architecture v-ir-rr+u-i-0@0:2,2:0,2:2` for cross-feedback
+  between the voltage and bridge paths plus a self-link on state 2.
+  Both screening and switching use the resulting state equations.
+
+In a short MOEA/D check (seed 229, 64 × 5 nominal candidates per structure,
+two local populations, 3/4/6 Ω), this cross-path example had 121 nominal
+passes and four adaptive passes. The one switching finalist recovered from
+both clipping polarities at all three loads. Its closed controller had no
+remaining DC nullspace. This is not evidence that two independent ideal
+integrators with no local feedback would recover.
+
 ### Enumerating voltage structures
 
-`Architecture.voltage_structures(order)` enumerates all proper single-path
-combinations of real and conjugate-pair **counts** using `r,c` only. There
-are 720 across total orders 3–12. Use `--enumerate-voltage 3 4` for the first
-ten. This is a separate population per structure, not structural mutation.
+`Architecture.voltage_structures(order)` and `--enumerate-voltage` include
+all proper, minimum-phase, single-voltage-path **counts** of ideal, leaky,
+ordinary real and conjugate-pair poles, with real and conjugate-pair zeros.
+They omit the all-ideal chain with no zeros: it has no adjustable parameter.
+Each structure gets its own population. Links and parallel paths are explicit,
+not enumerated.
+
+Orders 3–12 contain **14,829** such structures; start with
+`--enumerate-voltage 3 4` (32 structures). To reproduce the original 720
+ordinary-pole structures across all orders, add `--ordinary-only` or pass
+`integrators=False` in Python.
 `--architecture` accepts an explicit structure and can be repeated. Supply
 `--orders` or `--feedback` as well to include baseline populations.
 

@@ -120,12 +120,16 @@ def _matrix_cycle(model, duty, frequency, delay, matrix, points, voltage=None):
             l, r = pulse(low, -1)
             closure = eye - np.einsum("ij,jk->ik", l, h)
             rhs = l @ q + r
-            if constrained:
-                # Mean balance fixes duty; the rising threshold fixes the free state offset.
-                norm = np.linalg.norm(c)
-                section = np.vstack((closure, c / norm))
-                rise, _, rank, _ = np.linalg.lstsq(section, np.r_[rhs, (target + d) / norm], rcond=None)
-                if rank != n or not np.allclose(closure @ rise, rhs, rtol=1e-9, atol=1e-12):
+            if constrained or model.dc_nullity:
+                # Choose a representative, preserving neutral directions in the full Jacobian.
+                section, values = closure, rhs
+                if constrained:
+                    norm = np.linalg.norm(c)
+                    section = np.vstack((section, c / norm))
+                    values = np.r_[values, (target + d) / norm]
+                rise, _, rank, _ = np.linalg.lstsq(section, values, rcond=None)
+                expected = n - (model.free_count if constrained else model.dc_nullity)
+                if rank != expected or not np.allclose(closure @ rise, rhs, rtol=1e-9, atol=1e-12):
                     return StabilityStatus.UNRESOLVED, None, None
             else:
                 rise = np.linalg.solve(closure, rhs)
@@ -140,8 +144,11 @@ def _matrix_cycle(model, duty, frequency, delay, matrix, points, voltage=None):
             delta = -2 * np.linalg.solve(eye + h, -dh)
         else:
             dl = (1 - duty) * (a @ rise - b + forcing)
-            dr = (np.linalg.lstsq(section, np.r_[l @ dh + dl, 0.], rcond=None)[0]
-                  if constrained else np.linalg.solve(closure, l @ dh + dl))
+            rhs = l @ dh + dl
+            if constrained or model.dc_nullity:
+                dr = np.linalg.lstsq(section, np.r_[rhs, 0.] if constrained else rhs, rcond=None)[0]
+            else:
+                dr = np.linalg.solve(closure, rhs)
             delta = (h - eye) @ dr + dh
         period -= error / (c @ delta)
         if not np.isfinite(period) or abs(period * frequency - 1) > 1e-3:

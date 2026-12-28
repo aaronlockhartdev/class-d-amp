@@ -1,4 +1,5 @@
 """Steady-state, stability and transient analysis of self-oscillating Class-D amplifiers."""
+from ._state_space import Minimality
 from .amplifier import Amplifier
 from .loop import Loop
 from .results import (
@@ -23,7 +24,7 @@ from .results import (
 from .settings import SolverOptions
 
 __all__ = [
-    "Amplifier", "Characteristics", "Classification", "Diagnostics", "Distortion", "Intermodulation", "Loop", "OperatingPoint", "OperatingPoints",
+    "Amplifier", "Characteristics", "Classification", "Diagnostics", "Distortion", "Intermodulation", "Loop", "Minimality", "OperatingPoint", "OperatingPoints",
     "Outcome", "Recovery", "Solutions", "SolveStatus", "SolverOptions", "StabilityStatus", "Sweep", "Transient",
     "TransientState", "TransientStatus", "Waveform",
 ]

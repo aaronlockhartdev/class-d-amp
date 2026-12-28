@@ -9,6 +9,38 @@ from socd import Amplifier, Outcome, SolverOptions, TransientStatus
 
 
 class OperatingTests(unittest.TestCase):
+    def test_constant_bias_allows_a_continuum_of_duties(self):
+        amp = Amplifier(np.diag([-1e5, 0.]), [[1e5, 0], [0, 0]], [[1, 1], [0, 1]],
+                        [[0, -1], [0, 0]], 1e-6)
+        result = amp.solve(.3)
+        self.assertTrue(result.dc_compatible and result.free_duty and result.unresolved)
+        for duty in (.35, .5, .65):
+            point = min(result.points, key=lambda p, duty=duty: abs(p.duty - duty))
+            self.assertAlmostEqual(point.duty, duty, delta=.025)
+            self.assertAlmostEqual(point.spectral_radius, 1.)
+            trace = amp.transient(100e-6, initial=point)
+            self.assertGreater(len(trace.duty), 10)
+            np.testing.assert_allclose(trace.duty, point.duty, atol=1e-9)
+
+    def test_translated_family_is_the_same_switching_mode(self):
+        b = np.tile([1e6, -1e6], (3, 1))
+        amp = Amplifier(np.zeros((3, 3)), b, [[.25, .25, .5], [1, 0, 0]], [[-1, 0], [0, 0]])
+        diag = amp.minimality()
+        self.assertEqual((diag.uncontrollable, diag.unobservable, diag.free_offsets), (2, 1, 2))
+        self.assertEqual(amp.loop.minimality().unobservable, 2)
+        result = amp.solve(.2)
+        point, = result.points
+        directions = point.free_directions
+        np.testing.assert_allclose(directions.T @ directions, np.eye(2), atol=1e-12)
+        np.testing.assert_allclose(point.multipliers, [1., 1.], atol=1e-10)
+        shifted = replace(point.state, x=point.state.x + directions @ [1., -2.])
+        run = amp.transient(100e-6, initial=shifted)
+        self.assertGreater(run.duty.size, 20)
+        np.testing.assert_allclose(run.duty, .6, atol=1e-10)
+        self.assertIs(result.classify(run, target_frequency_hz=250e3).point, point)
+        with self.assertRaises(ValueError):
+            amp.recovery(point, [[0.]], duration=.001)
+
     @classmethod
     def setUpClass(cls):
         cls.amp = direct_input(NCORE)

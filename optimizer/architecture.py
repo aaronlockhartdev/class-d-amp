@@ -66,7 +66,7 @@ class Architecture:
     @property
     def paths(self):
         paths = []
-        for block in self.feedback.split("+"):
+        for block in self.feedback.partition("@")[0].split("+"):
             sensors, poles, zeros = block.split("-")
             if not poles or not zeros:
                 raise ValueError("use 0 for an empty root list")
@@ -78,12 +78,30 @@ class Architecture:
         return 2 + sum(_degree(p) for _, p, _ in self.paths)
 
     @property
+    def links(self):
+        """Controller-state links in coordinate order, as (source, destination)."""
+        _, separator, spec = self.feedback.partition("@")
+        if not separator:
+            return ()
+        n = self.order - 2
+        if spec == "all":
+            return tuple((i, j) for i in range(n) for j in range(n))
+        links = []
+        for token in spec.split(","):
+            source, dest = token.split(":")
+            pair = int(source), int(dest)
+            if (token != f"{pair[0]}:{pair[1]}" or min(pair) < 0 or max(pair) >= n or pair in links):
+                raise ValueError("expected unique source:destination controller indices, starting at zero")
+            links.append(pair)
+        return tuple(links)
+
+    @property
     def dimension(self):
         return sum(_degree(p) - p.count("i") + _degree(z) + 1 + (len(s)-1)*(_degree(p)+1)
-                   for s, p, z in self.paths) - 1
+                   for s, p, z in self.paths) - 1 + len(self.links)
 
     @classmethod
-    def voltage_structures(cls, order):
+    def voltage_structures(cls, order, *, integrators=True):
         """Enumerate proper minimum-phase root counts, not permutations of roots."""
         if order not in range(3, 13):
             raise ValueError("expected total order 3–12")
@@ -91,15 +109,23 @@ class Architecture:
         def counts(n):
             return ["r"*(n-2*pairs) + "c"*pairs or "0" for pairs in range(n//2+1)]
 
-        return [cls(f"v-{poles}-{zeros}") for poles in counts(order-2)
-                for n in range(order-1) for zeros in counts(n)]
+        degree = order - 2
+        structures = []
+        for ideal in range(degree + 1 if integrators else 1):
+            for leaky in range(degree - ideal + 1 if integrators else 1):
+                for other in counts(degree - ideal - leaky):
+                    poles = "i"*ideal + "l"*leaky + other.rstrip("0")
+                    # A pure chain with no zeros has no parameter to optimize.
+                    for n in range(int(ideal == degree), degree + 1):
+                        structures.extend(cls(f"v-{poles}-{z}") for z in counts(n))
+        return structures
 
     def sobol(self, power, seed):
         return qmc.Sobol(self.dimension, rng=np.random.default_rng(seed)).random_base2(power)
 
     @property
     def _voltage_only(self):
-        return self.feedback.startswith("v-") and "+" not in self.feedback
+        return self.feedback.startswith("v-") and "+" not in self.feedback and not self.links
 
     @property
     def error_feedback(self):
@@ -221,6 +247,10 @@ class Architecture:
             d += weight*feed
             dr += weight*ref
             start += len(p)
+        for source, dest in self.links:
+            # Signed transconductance/capacitance rate, with fine resolution near zero.
+            rate = 2*np.pi*4e6*np.sinh(12*(2*next(coords)-1))/np.sinh(12.)
+            a[:, 2+dest, 2+source] += rate
         return (a, b, c, d), (br, dr)
 
 
