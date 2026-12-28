@@ -76,6 +76,17 @@ pair = amp.imd((19000, 20000), (.1, .1), bandwidth_hz=22000)
 
 ## Feedback search experiments
 
+For new designs use [typed controllers and named parameters](optimizer/README.md#python-experiments).
+Preview a shorthand model without running a search:
+
+```bash
+uv run --locked --group search python -m optimizer.benchmark --describe \
+  --architecture 'voltage: poles=origin,real zeros=real,real + current: poles=pair zeros=real'
+```
+
+The [convergence study](experiments/README.md) varies algorithm, seed and
+evaluation budget without changing the circuit family or scoring rules.
+
 From the repository root, `uv run --locked python -m optimizer --orders 3 5 --power 5`
 screens paired Sobol populations with voltage-only and mixed feedback. The
 [search package](optimizer/README.md) is separate from the `socd` wheel.

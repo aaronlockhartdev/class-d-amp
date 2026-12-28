@@ -4,6 +4,89 @@ Run from the checkout, not from an installed `socd` wheel. The [algorithm
 benchmark](#algorithm-benchmark) needs the `search` dependency group. The
 screening evaluator and Sobol baseline don't.
 
+## Python experiments
+
+Define the model in Python when changing bounds, sharing a parameter or choosing
+what to optimize. A number is fixed, a `Range` varies. Reuse the same range
+object (or its explicit name) to share a coordinate. Separate unnamed ranges
+with identical bounds are independent. Frequencies are in Hz, not rad/s.
+
+```python
+from optimizer import (
+    Architecture, Controller, Measurements, Objective, Plant, Problem,
+    Range, RealPole, RealZero, Requirements,
+)
+
+pole = Range(220e3, 660e3, "lead_pole")
+controller = Controller(
+    sensor="voltage",
+    poles=[RealPole(pole)],
+    zeros=[RealZero(Range(60e3, 210e3, "lead_zero"))],
+)
+space = Architecture.from_paths(controller)
+print(space.describe())
+print(space.values([[.5, .5]]))  # geometric midpoints, named arrays
+problem = Problem(
+    space=space,
+    plants=[Plant(load_ohm=4), Plant(load_ohm=8)],
+    requirements=Requirements(max_spectral_radius=.98),
+    measurements=Measurements(thd_target_db=-110., imd_target_db=-115.),
+    objectives=[Objective("distortion_db", -40., 50.), Objective("audio_gain_db", 65., 15.)],
+)
+result = problem.evaluate(space.sobol(5, seed=229))
+print(result.feasible.sum())
+```
+
+Run the same problem with the search group installed:
+
+```python
+from optimizer.benchmark import optimize
+
+summary = optimize("lead-search", problem, "nsga2", population=32,
+                   generations=4, seed=229, verify=4, simulate=1)
+```
+
+- `Objective(metric, best, reference)` maps those two values to 0 and 1.
+  Reverse the endpoints to maximize. These are scales, not pass/fail limits.
+  `distortion_db` is the worse of THD and IMD relative to their respective
+  targets. `audio_gain_db` is the minimum in the normal duty range. Other
+  metrics such as `gain_ripple_db`, `stable_modulation` and `normal_max_radius`
+  can be selected instead. The raw metrics remain in `result.diagnostics`.
+- `Measurements` sets THD (frequency, peak level) pairs, two IMD tones,
+  peak levels per tone and bandwidth for both screening and switching.
+  `Requirements` sets limits. The duty span must cover the largest stimulus.
+- Use `RealPole(0)` for an integrator, `RealPole(10.)` for a 10 Hz pole,
+  `ComplexPolePair(frequency, q)` or `ComplexZeroPair(frequency, q)` for a
+  pair (Q > 0.5), and `right_half_plane=True` to reflect a root.
+  Positive frequencies and Q use log coordinates. Symmetric signed gains
+  concentrate samples near zero; other gains use linear coordinates.
+  `pareto.csv` includes both unit coordinates and `value.*` columns.
+- `Architecture.from_paths(v, i, ...)` sums proper controllers on the same LC.
+  Choose `sensor="voltage"`, `"current"` or `"bridge"`, and set
+  `reference="error"`, `"comparator"` or `"none"` explicitly when routing matters.
+  The default is error for an origin pole, otherwise comparator on the first
+  path and none on later paths. Use error explicitly for typed leaky poles.
+  For state links or taps the typed form keeps pairs first, then reals, in
+  declaration order within each group, so crossing frequencies don't swap links.
+- `Architecture.transfer(controller)` interprets the same factors as **all**
+  of the feedback dynamics. Only the plant delay applies. There is no LC or
+  load dependence, so this is a mathematical benchmark, not a component design.
+  Gain multiplies DC-normalized factors (origin poles use 2π·1000/s).
+
+For CLI runs the long and short forms below are equivalent. `--describe`
+prints the reference routing, order, coefficients and coordinate ranges
+without starting a search or creating a directory.
+
+```bash
+uv run --locked --group search python -m optimizer.benchmark --describe \
+  --architecture 'voltage: poles=origin,real zeros=real,real + current: poles=pair zeros=real'
+uv run --locked --group search python -m optimizer.benchmark --describe --architecture v-ir-rr+i-c-r
+```
+
+Use `low` for a leaky pole, `rhp-real` or `rhp-pair` for reflected zeros,
+and omit an empty list or write `none`. The CLI keeps the historic bounds,
+sorting and sensor defaults. See the [convergence study](../experiments/README.md)
+for a complete Python experiment.
 ## Sobol baseline
 
 ```bash
@@ -58,7 +141,9 @@ nonfinite constraint and missing objective vector as one. MOEA/D and CMA-ES use
 for every infeasible coordinate. CMA-ES uses weighted sums with all weights one,
 except a factor of 4 for both distortion metrics, 8 for gain, or 4 for both ripple
 and modulation depth in the respective specialist searches. Archive membership
-never uses these preferences.
+never uses these preferences. With custom objectives the four weight vectors
+are all ones, then multipliers of 4, 7, 10 applied to one column each in
+turn, cycling back to the first column as needed.
 
 ```python
 from optimizer import Space, evaluate
@@ -532,14 +617,14 @@ uv run --locked python -m optimizer --orders 5 --requirements '{"max_spectral_ra
 
 | Requirement | Default | Applies to |
 | --- | --- | --- |
-| `characterization_duty_range` | 5–95% | Coverage, numerical convergence, waveform checks and performance. Must cover 25–75% for the largest THD stimulus. |
+| `characterization_duty_range` | 5–95% | Coverage, numerical convergence, waveform checks and performance. Default stimuli require at least 25–75%. |
 | `stability_duty_range` | 10–90% | Hard stability checks, including both endpoints. Must straddle idle within the characterization range. |
 | `max_spectral_radius` | 1 | Ceiling in the stability range. Marginal, unstable and unverified samples still fail there. |
 | `idle_frequency_range_hz` | 400–600 kHz | Allowed idle frequency. |
 | `target_frequency_hz` | Idle band midpoint | Select the nearest idle mode, not necessarily the most stable. |
 | `switching_frequency_range_hz` | None | Optional frequency bounds over the entire characterization range. |
 | `min_edge_slope`, `min_threshold_clearance` | 0, 0 | Strict lower bounds over the characterization range, in normalized voltage per period and normalized voltage. |
-| `audio_band_hz` | 20 Hz–20 kHz | Loop gain objective only; THD and IMD stimuli remain fixed for comparability. |
+| `audio_band_hz` | 20 Hz–20 kHz | Loop gain objective only; set stimuli separately in Measurements. |
 
 ## What passes
 
@@ -557,7 +642,7 @@ outside it won't be found. The summary counts overlap:
   A missing or unconverged branch there still prevents scoring the full range.
 
 `Evaluation.constraints` uses finite values ≤ 0 for passing constraints
-(`False` for flags). `Evaluation.objectives` is minimized column by column:
+(`False` for flags). Without custom objectives, minimize these columns:
 
 - Worst estimated bridge THD at 1 and 6 kHz, peak modulations 0.25 and 0.5;
   harmonics up to fifth within 22 kHz.

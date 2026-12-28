@@ -1,104 +1,233 @@
-"""Fixed structures with independently placed roots and one shared physical LC."""
-from dataclasses import dataclass
+"""Typed and compact feedback paths over one shared LC, or an entire rational loop."""
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.stats import qmc
 
 from socd import Loop
 
+from .controller import (
+    LIMITS,
+    ComplexPolePair,
+    ComplexZeroPair,
+    Controller,
+    Range,
+    RealPole,
+    RealZero,
+    _Pair,
+    degree,
+    layout,
+    physical,
+)
 from .space import NOMINAL, _amplifier, _coordinates, _plant, _roots
 
+SENSORS = {"v": "voltage", "i": "current", "u": "bridge"}
+POLES = {"r": "real", "c": "pair", "i": "origin", "l": "low"}
+ZEROS = {"r": "real", "c": "pair", "R": "rhp-real", "C": "rhp-pair"}
 
-def _degree(spec):
-    return len(spec) + spec.lower().count("c")
+
+def _compact(block):
+    if ":" not in block:
+        return block.strip()
+
+    def codes(words, names):
+        lookup = {name: k for k, name in names.items()}
+        try:
+            return "".join(lookup[w] for w in words.split())
+        except KeyError as exc:
+            raise ValueError(f"unknown {exc}; use {', '.join(lookup)}") from None
+
+    sensors, _, factors = block.partition(":")
+    fields = {}
+    for item in factors.split():
+        key, _, roots = item.partition("=")
+        if key not in ("poles", "zeros") or not all(roots.split(',')) or key in fields:
+            raise ValueError("use e.g. 'voltage: poles=origin,real zeros=real,real'")
+        fields[key] = roots.replace(",", " ")
+    if not fields:
+        raise ValueError("specify poles or zeros, using none for an empty list")
+    p = fields.get("poles", "none")
+    z = fields.get("zeros", "none")
+    p = "0" if p == "none" else codes(p, POLES)
+    z = "0" if z == "none" else codes(z, ZEROS)
+    return f"{codes(sensors, SENSORS)}-{p}-{z}"
 
 
-def _factors(spec, coords, size):
+def _roots_for(spec, pole):
+    if spec == "0":
+        return ()
+    if not spec or not set(spec) <= (POLES if pole else ZEROS).keys():
+        raise ValueError("expected poles r/c/i/l or zeros r/c/R/C; use 0 for none")
+    roots = []
+    for kind in spec:
+        hz = 0. if kind == "i" else Range(1., 1e3) if kind == "l" else Range(1e3, 4e6)
+        if kind.lower() == "c":
+            pair = ComplexPolePair if pole else ComplexZeroPair
+            roots.append(pair(hz, Range(.51, 16.), right_half_plane=kind.isupper()))
+        else:
+            real = RealPole if pole else RealZero
+            roots.append(real(hz, right_half_plane=kind.isupper()))
+    return tuple(roots)
+
+
+def _path(block, first):
+    if block.count("-") != 2:
+        raise ValueError("expected sensors-poles-zeros, e.g. v-rc-rc")
+    sensors, poles, zeros = block.split("-")
+    if not sensors or not set(sensors) <= SENSORS.keys():
+        raise ValueError("expected voltage, current or bridge sensors (v/i/u)")
+    sensor, *taps = [SENSORS[s] for s in sensors]
+    limit = LIMITS[sensor]
+    return Controller(sensor=sensor, taps=taps, poles=_roots_for(poles, True), zeros=_roots_for(zeros, False),
+                      gain=1. if first else Range(-limit, limit),
+                      reference="error" if "i" in poles or "l" in poles else None)
+
+
+def _factors(spec, coords, size, *, sort=True):
     """Conjugate pairs first, then reals, so only the last section can be first order."""
     pairs, real = [], []
     gain = np.ones(size)
-    for kind in spec:
-        if kind == "i":
-            real.append(np.zeros(size))
+    for root in spec:
+        w = 2*np.pi*next(coords)
+        if root.frequency == 0:
+            real.append(w)
             gain *= 2*np.pi*1e3
             continue
-        x = next(coords)
-        w = 2*np.pi * (1000**x if kind == "l" else 1e3 * 4000**x)
-        if kind.isupper():
+        if root.right_half_plane:
             w = -w
-        if kind.lower() == "c":
-            pairs.extend(_roots(w, .51 * (16/.51)**next(coords)))
+        if isinstance(root, _Pair):
+            pairs.extend(_roots(w, next(coords)))
             gain *= w*w
         else:
             real.append(-w)
             gain *= w
     # Match nearby sections to limit internal gain and subtraction of large states.
-    if pairs:
+    if sort and pairs:
         upper = np.column_stack(pairs[::2])
         upper = np.take_along_axis(upper, np.argsort(abs(upper), axis=1), axis=1)
         pairs = [v for root in upper.T for v in (root, root.conjugate())]
-    if real:
+    if sort and real:
         real = list(-np.sort(-np.column_stack(real), axis=1).T)
     return pairs + real, gain
 
 
-def _gain(sensor, x):
-    # Signed weights with finer resolution near zero (especially for bridge feedback).
-    return {"v": 2., "i": .1, "u": .01}[sensor] * np.sinh(6*(2*x-1))/np.sinh(6.)
+def _links(spec, n):
+    if spec == "all":
+        return tuple((i, j) for i in range(n) for j in range(n))
+    if isinstance(spec, str):
+        tokens = spec.split(",")
+        spec = [tuple(map(int, token.split(":"))) for token in tokens]
+        if any(len(p) != 2 or f"{p[0]}:{p[1]}" != t for p, t in zip(spec, tokens, strict=True)):
+            raise ValueError("use @all or @source:destination pairs")
+    links = tuple((src, dst) for src, dst in spec)
+    if (len(set(links)) != len(links)
+            or any(type(i) is not int or not 0 <= i < n for pair in links for i in pair)):
+        raise ValueError("expected unique source:destination controller indices, starting at zero")
+    return links
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Architecture:
-    """Each sensors-poles-zeros block owns its states. '+' sums parallel blocks."""
+    """Typed controller paths and CLI shorthand compile to the same parameter slots."""
     feedback: str
+    paths: tuple[Controller, ...]
+    links: tuple[tuple[int, int], ...]
+    bare: bool
+    shorthand: bool
+    _slots: tuple
+    parameters: tuple
 
-    def __post_init__(self):
-        if not isinstance(self.feedback, str) or not self.feedback.startswith("v"):
-            raise ValueError("start with the voltage path, e.g. v-rc-rc+i-r-r")
-        for sensors, poles, zeros in self.paths:
-            if (not sensors or len(set(sensors)) != len(sensors) or set(sensors) - set("viu")
-                    or set(poles) - set("rcli") or set(zeros) - set("rcRC")
-                    or _degree(zeros) > _degree(poles)):
-                raise ValueError("expected proper sensors-poles-zeros blocks (viu, rcli, rcRC; 0 for none)")
+    def __init__(self, feedback: str):
+        if not isinstance(feedback, str):
+            raise TypeError("use Architecture.from_paths for Python controllers")
+        blocks, separator, links = feedback.partition("@")
+        blocks = [_compact(s) for s in blocks.split("+")]
+        if not blocks[0].startswith("v"):
+            raise ValueError("start with a voltage path, e.g. v-rc-rc+i-r-r")
+        paths = tuple(_path(block, not i) for i, block in enumerate(blocks))
+        self._bind("+".join(blocks) + separator + links, paths, links if separator else (), False)
         if not 3 <= self.order <= 12 or not self.dimension:
             raise ValueError("need total order 3–12 and at least one free parameter")
 
-    @property
-    def paths(self):
-        paths = []
-        for block in self.feedback.partition("@")[0].split("+"):
-            sensors, poles, zeros = block.split("-")
-            if not poles or not zeros:
-                raise ValueError("use 0 for an empty root list")
-            paths.append((sensors, "" if poles == "0" else poles, "" if zeros == "0" else zeros))
-        return paths
+    @classmethod
+    def from_paths(cls, *paths: Controller, links=()):
+        """Sum controllers over one LC plant; use named sensors and explicit reference routing."""
+        model = object.__new__(cls)
+        model._bind(None, paths, links, False)
+        return model
+
+    @classmethod
+    def transfer(cls, controller: Controller):
+        """Optimize the entire feedback function, with delay but no assumed output filter."""
+        if controller.taps or controller.sensor != "voltage" or not controller.poles:
+            raise ValueError("a complete transfer needs one signal and at least one pole")
+        model = object.__new__(cls)
+        model._bind("transfer", (replace(controller, sensor="bridge"),), (), True)
+        return model
+
+    def _bind(self, label, paths, links, bare):
+        if not paths or not all(isinstance(p, Controller) for p in paths):
+            raise ValueError("supply at least one controller")
+        resolved = []
+        for i, path in enumerate(paths):
+            if path.reference is None:
+                reference = "error" if any(p.frequency == 0 for p in path.poles) else "none" if i else "comparator"
+                path = replace(path, reference=reference)
+            resolved.append(path)
+        n = sum(degree(p.poles) for p in paths)
+        links = _links(links, n)
+        slots, parameters = layout(resolved, links)
+        object.__setattr__(self, "feedback", label or " + ".join(p.sensor for p in paths))
+        object.__setattr__(self, "paths", tuple(resolved))
+        object.__setattr__(self, "links", links)
+        object.__setattr__(self, "bare", bare)
+        object.__setattr__(self, "shorthand", label is not None and not bare)
+        object.__setattr__(self, "_slots", slots)
+        object.__setattr__(self, "parameters", parameters)
 
     @property
     def order(self):
-        return 2 + sum(_degree(p) for _, p, _ in self.paths)
-
-    @property
-    def links(self):
-        """Controller-state links in coordinate order, as (source, destination)."""
-        _, separator, spec = self.feedback.partition("@")
-        if not separator:
-            return ()
-        n = self.order - 2
-        if spec == "all":
-            return tuple((i, j) for i in range(n) for j in range(n))
-        links = []
-        for token in spec.split(","):
-            source, dest = token.split(":")
-            pair = int(source), int(dest)
-            if (token != f"{pair[0]}:{pair[1]}" or min(pair) < 0 or max(pair) >= n or pair in links):
-                raise ValueError("expected unique source:destination controller indices, starting at zero")
-            links.append(pair)
-        return tuple(links)
+        return (0 if self.bare else 2) + sum(degree(p.poles) for p in self.paths)
 
     @property
     def dimension(self):
-        return sum(_degree(p) - p.count("i") + _degree(z) + 1 + (len(s)-1)*(_degree(p)+1)
-                   for s, p, z in self.paths) - 1 + len(self.links)
+        return len(self.parameters)
+
+    def values(self, points):
+        """Searchable physical values by name, one array per independent coordinate."""
+        x = _coordinates(points, self.dimension)
+        return {name: physical(col, bounds, kind)
+                for col, (name, bounds, kind) in zip(x.T, self.parameters, strict=True)}
+
+    def _coordinates(self, x):
+        values = self.values(x)
+        return (values[key] if isinstance(key, str) else np.full(len(x), key) for key in self._slots)
+
+    def describe(self):
+        """Show the physical signal paths, including fixed values and tied coordinates."""
+        lines = [f"Order {self.order}, {self.dimension} free parameters"]
+        names = {name: f"x{i}" for i, (name, _, _) in enumerate(self.parameters)}
+        slots = iter(names[k] if isinstance(k, str) else f"{k:g}" for k in self._slots)
+
+        def roots(group):
+            items = []
+            for root in group:
+                f = next(slots)
+                desc = f"pair({f}, Q={next(slots)})" if isinstance(root, _Pair) else f"real({f})"
+                items.append(("RHP " if root.right_half_plane else "") + desc)
+            return ", ".join(items) or "none"
+
+        for i, path in enumerate(self.paths):
+            lines.append(f"path{i}: {path.sensor}, reference={path.reference}, "
+                         f"poles=[{roots(path.poles)}], zeros=[{roots(path.zeros)}], gain={next(slots)}")
+            for tap in path.taps:
+                weights = [next(slots) for _ in range(degree(path.poles))]
+                lines.append(f"  {tap} tap: states={weights}, direct={next(slots)}")
+        for source, dest in self.links:
+            lines.append(f"state {source} -> {dest}: {next(slots)} /s")
+        for name, bounds, kind in self.parameters:
+            lines.append(f"{names[name]}: {name} [{bounds.low:g}, {bounds.high:g}] ({kind})")
+        return "\n".join(lines)
 
     @classmethod
     def voltage_structures(cls, order, *, integrators=True):
@@ -125,11 +254,12 @@ class Architecture:
 
     @property
     def _voltage_only(self):
-        return self.feedback.startswith("v-") and "+" not in self.feedback and not self.links
+        p = self.paths[0]
+        return len(self.paths) == 1 and not p.taps and not self.links and (self.bare or p.sensor == "voltage")
 
     @property
     def error_feedback(self):
-        return any("i" in poles or "l" in poles for _, poles, _ in self.paths)
+        return any(p.reference == "error" for p in self.paths)
 
     def screen_batch(self, points, plant):
         """Keep an unresolved pencil from aborting a population of unrelated designs."""
@@ -168,14 +298,17 @@ class Architecture:
         x = _coordinates(points, self.dimension)
         if self._voltage_only:
             # Retain the supplied roots on the fast population path.
-            _, poles, zeros = self.paths[0]
-            coords = iter(x.T)
-            p, kp = _factors(poles, coords, len(x))
-            z, kz = _factors(zeros, coords, len(x))
-            lc = plant.inductance_h * plant.capacitance_f
-            p.extend(np.roots([lc, plant.inductance_h / plant.load_ohm, 1.]))
+            path = self.paths[0]
+            coords = self._coordinates(x)
+            p, kp = _factors(path.poles, coords, len(x))
+            z, kz = _factors(path.zeros, coords, len(x))
+            gain = kp/kz * next(coords)
+            if not self.bare:
+                lc = plant.inductance_h * plant.capacitance_f
+                p.extend(np.roots([lc, plant.inductance_h / plant.load_ohm, 1.]))
+                gain /= lc
             return Loop.from_zpk(np.column_stack(z) if z else [], np.column_stack(np.broadcast_arrays(*p)),
-                                 kp/kz/lc, plant.delay_s)
+                                 gain, plant.delay_s)
         matrices, _ = self._matrices(x, plant)
         return Loop(*matrices, plant.delay_s)
 
@@ -191,27 +324,31 @@ class Architecture:
         return amp
 
     def _matrices(self, x, plant):
-        a, b = _plant(plant, len(x), self.order)
+        if self.bare:
+            a = np.zeros((len(x), self.order, self.order))
+            b = np.zeros((len(x), self.order))
+        else:
+            a, b = _plant(plant, len(x), self.order)
         c, d = np.zeros_like(b), np.zeros(len(x))
         br, dr = np.zeros_like(b), np.zeros_like(d)
-        coords = iter(x.T)
-        start = 2
-        for path, (sensors, poles, zeros) in enumerate(self.paths):
-            p, kp = _factors(poles, coords, len(x))
-            z, kz = _factors(zeros, coords, len(x))
-            weight = kp/kz
-            if path:
-                weight *= _gain(sensors[0], next(coords))
+        coords = self._coordinates(x)
+        start = 0 if self.bare else 2
+        for path in self.paths:
+            # Keep typed links attached to the same section when frequencies cross.
+            sort = self.shorthand or not (path.taps or self.links)
+            p, kp = _factors(path.poles, coords, len(x), sort=sort)
+            z, kz = _factors(path.zeros, coords, len(x), sort=sort)
+            weight = kp/kz * next(coords)
             # Each additional sensor can drive every controller state independently.
             out = np.zeros_like(c)
             feed = np.zeros_like(d)
-            _inject(sensors[0], 1., out, feed)
+            _inject(path.sensor, 1., out, feed)
             # Integrate sensor error, not feedback alone. Never retune for a load corner.
             ref = 0.
-            if "i" in poles or "l" in poles:
-                ref = -1/NOMINAL.load_ohm if sensors[0] == "i" else -1.
-            elif not path:
-                dr.fill(-1.)
+            if path.reference == "error":
+                ref = -1/NOMINAL.load_ohm if path.sensor == "current" else -1.
+            elif path.reference == "comparator":
+                dr -= 1.
             scales = []
             for k in range(0, len(p), 2):
                 pair, top = p[k:k+2], z[k:k+2]
@@ -239,18 +376,16 @@ class Architecture:
                 for h in range(j-i+1):
                     a[:, j, i+h] = -w*den[h]
                     out[:, i+h] = num[h] - direct*den[h]
-            for sensor in sensors[1:]:
+            for sensor in path.taps:
                 for i, w in enumerate(scales, start):
-                    _inject(sensor, _gain(sensor, next(coords))*w, a[:, i], b[:, i])
-                _inject(sensor, _gain(sensor, next(coords)), out, feed)
+                    _inject(sensor, next(coords)*w, a[:, i], b[:, i])
+                _inject(sensor, next(coords), out, feed)
             c += weight[:, None]*out
             d += weight*feed
             dr += weight*ref
             start += len(p)
         for source, dest in self.links:
-            # Signed transconductance/capacitance rate, with fine resolution near zero.
-            rate = 2*np.pi*4e6*np.sinh(12*(2*next(coords)-1))/np.sinh(12.)
-            a[:, 2+dest, 2+source] += rate
+            a[:, 2+dest, 2+source] += next(coords)
         return (a, b, c, d), (br, dr)
 
 
@@ -264,10 +399,10 @@ def _consistent(matrices, loop, delay, hz):
     return np.isclose(direct, loop.response(hz), rtol=1e-6, atol=1e-12).all(axis=1)
 
 def _inject(sensor, gain, state, direct):
-    if sensor == "u":
+    if sensor == "bridge":
         direct += gain
     else:
-        state[:, 0 if sensor == "i" else 1] += gain
+        state[:, 0 if sensor == "current" else 1] += gain
 
 
 def _coefficients(roots, w):

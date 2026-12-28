@@ -4,21 +4,22 @@ import json
 import moocore
 import numpy as np
 
-from .search import SCALES, Front, scores
+from .search import Front, scales_for, scores
 
 
 class Archive:
     """One fidelity and plant set. Do not mix nominal and worst-corner scores."""
 
-    def __init__(self, *, corners=False):
-        self.names = tuple(SCALES) if corners else tuple(SCALES)[:-1]
+    def __init__(self, *, corners=False, scales=None):
+        self.scales = scales_for(corners) if scales is None else scales
+        self.names = tuple(self.scales)
         self.fronts = {}
         self.elites = {}
 
     def update(self, space, points, result):
         if set(result.objectives) != set(self.names):
             raise ValueError("incompatible archive objectives")
-        f, cv = scores(result, self.names)
+        f, cv = scores(result, self.names, self.scales)
         ok = cv == 0
         front = self.fronts.setdefault(space, Front(points[:0], f[:0]))
         front.update(points[ok], f[ok])
@@ -33,7 +34,7 @@ class Archive:
                 self.elites[key] = quality, points[i].copy(), f[i].copy()
 
     def merge(self, other):
-        if self.names != other.names:
+        if self.names != other.names or self.scales != other.scales:
             raise ValueError("incompatible archive objectives")
         for space, front in other.fronts.items():
             if space in self.fronts:
@@ -59,7 +60,7 @@ class Archive:
     def rows(self):
         """Minimize realized order as well as performance, without pruning niches."""
         designs = {}
-        lo, hi = np.array([SCALES[k] for k in self.names]).T
+        lo, hi = np.array([self.scales[k] for k in self.names]).T
         for space, front in self.fronts.items():
             for x, f in zip(front.points, front.values, strict=True):
                 designs[space, tuple(x)] = (f, None)

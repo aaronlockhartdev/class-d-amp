@@ -5,8 +5,7 @@ import numpy as np
 
 from socd import SolverOptions, StabilityStatus
 
-from .architecture import Architecture
-from .space import NOMINAL, Space
+from .space import NOMINAL
 
 # Cover low-frequency competing modes without scanning every subharmonic down to DC.
 DEFAULT_OPTIONS = SolverOptions(frequency_range_hz=(1e4, 1e6), cuda_workspace_mib=512)
@@ -40,8 +39,6 @@ class Requirements:
         left, right = self.stability_duty_range
         if not low <= left < .5 < right <= high < 1:
             raise ValueError("stability_duty_range must span idle inside characterization_duty_range within (0, 1)")
-        if low > .25 or high < .75:
-            raise ValueError("characterization_duty_range must cover the 0.5 peak THD test")
         for name in ("max_spectral_radius", "min_edge_slope", "min_threshold_clearance", "target_frequency_hz"):
             value = getattr(self, name)
             if name == "target_frequency_hz" and value is None:
@@ -66,7 +63,7 @@ _DEFAULT_REQUIREMENTS = Requirements()
 
 @dataclass(frozen=True)
 class Evaluation:
-    objectives: dict[str, np.ndarray]  # minimize each column
+    objectives: dict[str, np.ndarray]  # direction set by objective scale
     constraints: dict[str, np.ndarray]  # finite and <= 0
     diagnostics: dict[str, np.ndarray]
 
@@ -108,13 +105,72 @@ def _stable_depth(sw):
     return 2*np.minimum(.5-low, high-.5)
 
 
-THD_TESTS = tuple((f, a) for f in (1e3, 6e3) for a in (.25, .5))
-IMD_TONES = (19e3, 20e3)
-IMD_LEVELS = (.15, .2)
-BANDWIDTH_HZ = 22e3
+@dataclass(frozen=True, kw_only=True)
+class Measurements:
+    """Bridge peak levels. Both fidelity levels use the same test conditions."""
+    thd: tuple[tuple[float, float], ...] = tuple((f, a) for f in (1e3, 6e3) for a in (.25, .5))
+    imd_tones: tuple[float, float] = (19e3, 20e3)
+    imd_levels: tuple[float, ...] = (.15, .2)
+    bandwidth_hz: float = 22e3
+    thd_target_db: float = -110.
+    imd_target_db: float = -115.
+
+    def __post_init__(self):
+        for name, ndim in (("thd", 2), ("imd_tones", 1), ("imd_levels", 1)):
+            a = np.asarray(getattr(self, name))
+            if (a.ndim != ndim or not a.size or a.dtype.kind not in "fiu"
+                    or (ndim == 2 and a.shape[1] != 2) or not np.all(np.isfinite(a) & (a > 0))):
+                raise ValueError(f"invalid {name} test conditions")
+            object.__setattr__(self, name, tuple(map(tuple, a.tolist())) if ndim == 2 else tuple(a.tolist()))
+        if len(self.imd_tones) != 2 or self.imd_tones[0] >= self.imd_tones[1]:
+            raise ValueError("expected two increasing IMD tones")
+        if not np.isfinite([self.bandwidth_hz, self.thd_target_db, self.imd_target_db]).all() or (
+                self.bandwidth_hz < max(self.imd_tones[1], 2 * max(f for f, _ in self.thd))):
+            raise ValueError("expected finite targets and bandwidth covering the tones and second harmonics")
+
+    def distortion(self, thd, imd):
+        return np.maximum(thd - self.thd_target_db, imd - self.imd_target_db)
 
 
-def _evaluate(loop, mode, options, req):
+DEFAULT_TESTS = Measurements()
+
+
+@dataclass(frozen=True)
+class Objective:
+    """A metric in physical units. A higher best than reference means maximize."""
+    metric: str
+    best: float
+    reference: float
+
+    def __post_init__(self):
+        if not self.metric or self.best == self.reference or not np.isfinite([self.best, self.reference]).all():
+            raise ValueError("an objective needs a metric and two distinct finite scale endpoints")
+
+
+@dataclass(frozen=True)
+class Problem:
+    space: object
+    objectives: tuple[Objective, ...]
+    requirements: Requirements = _DEFAULT_REQUIREMENTS
+    measurements: Measurements = DEFAULT_TESTS
+    plants: tuple = (NOMINAL,)
+
+    def __post_init__(self):
+        object.__setattr__(self, "objectives", tuple(self.objectives))
+        object.__setattr__(self, "plants", tuple(self.plants))
+        if not self.plants or not self.objectives or len(self.scales) != len(self.objectives):
+            raise ValueError("need plants and distinct objectives")
+
+    @property
+    def scales(self):
+        return {o.metric: (o.best, o.reference) for o in self.objectives}
+
+    def evaluate(self, points, *, mode="screen", options=DEFAULT_OPTIONS):
+        return evaluate(self.space, points, plants=self.plants, requirements=self.requirements,
+                        measurements=self.measurements, objectives=self.objectives, mode=mode, options=options)
+
+
+def _evaluate(loop, mode, options, req, tests):
     lo, hi = req.idle_frequency_range_hz
     result = loop.characterize(
         req.characterization_duty_range, include_duties=req.stability_duty_range,
@@ -123,8 +179,9 @@ def _evaluate(loop, mode, options, req):
     )
     sw = result.sweep
     idle = result.idle_frequency_hz
-    thd = [result.estimate_distortion(f, m, bandwidth_hz=BANDWIDTH_HZ).thd_db for f, m in THD_TESTS]
-    imd = [result.estimate_imd(IMD_TONES, (a, a), bandwidth_hz=BANDWIDTH_HZ).imd_db for a in IMD_LEVELS]
+    thd = [result.estimate_distortion(f, m, bandwidth_hz=tests.bandwidth_hz).thd_db for f, m in tests.thd]
+    imd = [result.estimate_imd(tests.imd_tones, (a, a), bandwidth_hz=tests.bandwidth_hz).imd_db
+           for a in tests.imd_levels]
     left, right = req.stability_duty_range
     normal = (sw.duties >= left) & (sw.duties <= right)
     # The frequency factor min |G| is duty-independent. Reuse the wide scan's audio grid.
@@ -178,19 +235,36 @@ def _evaluate(loop, mode, options, req):
     return Evaluation(objectives, constraints, diagnostics)
 
 
-def evaluate(space: Space | Architecture, points, *, plants=(NOMINAL,), requirements: Requirements = _DEFAULT_REQUIREMENTS,
-             mode="screen", options=DEFAULT_OPTIONS):
+def evaluate(space, points, *, plants=(NOMINAL,), requirements: Requirements = _DEFAULT_REQUIREMENTS,
+             mode="screen", options=DEFAULT_OPTIONS, measurements=DEFAULT_TESTS, objectives=None):
+    """Scan each corner once, then project the shared measurements onto the search objectives."""
+    low, high = requirements.characterization_duty_range
+    peak = max(max(a for _, a in measurements.thd), 2 * max(measurements.imd_levels))
+    if peak > min(1 - 2*low, 2*high - 1) + 1e-15:
+        raise ValueError("characterization_duty_range must cover the measurement amplitudes")
+    result = _corners(space, points, plants, requirements, mode, options, measurements)
+    if objectives is None:
+        return result
+    metrics = result.diagnostics | result.objectives
+    metrics["distortion_db"] = measurements.distortion(metrics["thd_db"], metrics["imd_db"])
+    metrics["audio_gain_db"] = -metrics["negative_audio_gain_db"]
+    if any(o.metric not in metrics for o in objectives):
+        raise ValueError("objective unavailable for these measurements or plants")
+    return Evaluation({o.metric: metrics[o.metric] for o in objectives}, result.constraints, metrics)
+
+
+def _corners(space, points, plants, requirements, mode, options, tests):
     """One batched scan per plant. Never average away a failed corner or a NaN."""
     if not options.stability or not plants:
         raise ValueError("screening requires stability and at least one plant")
     rows = []
     for plant in plants:
-        if isinstance(space, Architecture):
+        if hasattr(space, "screen_batch"):
             loop, failed = space.screen_batch(points, plant)
-            result = _evaluate(loop, mode, options, requirements)
+            result = _evaluate(loop, mode, options, requirements, tests)
             result.constraints["unresolved_realization"] = failed
         else:
-            result = _evaluate(space.decode(points, plant), mode, options, requirements)
+            result = _evaluate(space.decode(points, plant), mode, options, requirements, tests)
         rows.append(result)
     if len(rows) == 1:
         return rows[0]

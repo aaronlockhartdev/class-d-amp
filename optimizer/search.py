@@ -14,9 +14,7 @@ from pymoo.decomposition.tchebicheff import Tchebicheff
 from pymoo.operators.crossover.sbx import SBX
 from pymoo.operators.selection.tournament import TournamentSelection
 
-from .architecture import Architecture
 from .screen import Evaluation
-from .space import Space
 
 METHODS = ("sobol", "nsga2", "nsga3", "moead", "gde3", "cmaes")
 # Shared physical scales, not per-run extrema. Smaller is better in every column.
@@ -27,9 +25,13 @@ SCALES = {
 }
 
 
-def scores(result, names):
+def scales_for(corners):
+    return dict(SCALES) if corners else {k: v for k, v in SCALES.items() if k != "idle_spread_hz"}
+
+
+def scores(result, names, scales=SCALES):
     """Finite search inputs. Missing data must never create a feasible individual."""
-    lo, hi = np.array([SCALES[k] for k in names]).T
+    lo, hi = np.array([scales[k] for k in names]).T
     values = np.column_stack([result.objectives[k] for k in names])
     violations = np.column_stack(list(result.constraints.values()))
     cv = np.where(np.isfinite(violations), np.maximum(violations, 0), 1.).sum(axis=1)
@@ -88,14 +90,17 @@ def _tournament(pop, pairs, random_state, **kwargs):
 class Search:
     """One order/family/seed. Ask once, evaluate the full batch, then tell in row order."""
 
-    def __init__(self, space: Space | Architecture, method: str, *, population=64, seed=229, corners=False):
+    def __init__(self, space, method: str, *, population=64, seed=229, corners=False, scales=None):
+        if not space.dimension:
+            raise ValueError("a search requires at least one variable parameter")
         if method not in METHODS:
             raise ValueError(f"unknown method {method!r}")
         if population < 16 or population & (population-1) or seed < 0:
             raise ValueError("use a power-of-two population >= 16 and a nonnegative seed")
         self.space, self.method, self.seed = space, method, seed
         self.population = population
-        self.names = tuple(SCALES) if corners else tuple(SCALES)[:-1]
+        self.scales = scales_for(corners) if scales is None else scales
+        self.names = tuple(self.scales)
         n = len(self.names)
         self.front = Front(np.empty((0, space.dimension)), np.empty((0, n)))
         self.generation = self.passed = 0
@@ -142,7 +147,7 @@ class Search:
             raise ValueError("tell requires the outstanding batch in its original order")
         if set(result.objectives) != set(self.names) or result.feasible.shape != (self.population,):
             raise ValueError("evaluation does not match the search population or corner count")
-        f, cv = scores(result, self.names)
+        f, cv = scores(result, self.names, self.scales)
         if self.method in ("cmaes", "moead"):
             # Both optimizers lack native constraints. Map feasible coordinates into
             # (0,1); any violation is worse in every direction, even before first success.
@@ -164,9 +169,13 @@ class Search:
     def _cma_update(self, x, bounded):
         # Equal budgets for balanced, distortion, gain and margin preferences.
         weights = np.ones((4, len(self.names)))
-        weights[1, :2] = 4.
-        weights[2, 2] = 8.
-        weights[3, 3:5] = 4.
+        if self.names == tuple(scales_for("idle_spread_hz" in self.names)):
+            weights[1, :2] = 4.
+            weights[2, 2] = 8.
+            weights[3, 3:5] = 4.
+        else:
+            for i in range(1, 4):
+                weights[i, (i-1) % len(self.names)] = 1. + 3*i
         if not self.generation:
             self._strategies = []
             seeds = np.random.SeedSequence(self.seed).generate_state(len(weights))

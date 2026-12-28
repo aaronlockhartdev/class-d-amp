@@ -5,10 +5,10 @@ import numpy as np
 
 from socd import TransientStatus
 
-from .screen import BANDWIDTH_HZ, DEFAULT_OPTIONS, IMD_LEVELS, IMD_TONES, THD_TESTS
+from .screen import DEFAULT_OPTIONS, DEFAULT_TESTS
 
 
-def switching(space, point, plant, requirements, options=DEFAULT_OPTIONS):
+def switching(space, point, plant, requirements, options=DEFAULT_OPTIONS, *, measurements=DEFAULT_TESTS):
     """Use a test reference path, not a claim about the eventual input circuit."""
     options = replace(options, backend="cpu", harmonics=max(1500, options.harmonics))
     target = requirements.target_frequency_hz or np.mean(requirements.idle_frequency_range_hz)
@@ -38,15 +38,15 @@ def switching(space, point, plant, requirements, options=DEFAULT_OPTIONS):
                     row[name] = TransientStatus(check.status[i]).name.lower()
 
         # Match the screen's *output* amplitudes using the averaged input response.
-        frequencies = [f for f, _ in THD_TESTS] + list(IMD_TONES)
+        frequencies = [f for f, _ in measurements.thd] + list(measurements.imd_tones)
         gain = np.abs(amp.response(frequencies, **select))
         if not np.all(np.isfinite(gain) & (gain > 0)):
             return row
-        measure = {**select, "bandwidth_hz": BANDWIDTH_HZ, "cycles": 16}
-        thd = [amp.distortion(f, a/gain[i], **measure) for i, (f, a) in enumerate(THD_TESTS)]
-        imd = [amp.imd(IMD_TONES, a/gain[-2:], **measure) for a in IMD_LEVELS]
-        errors = [abs(r.amplitudes[0]/a - 1) for r, (_, a) in zip(thd, THD_TESTS, strict=True)]
-        errors.extend(abs(r.amplitudes[:2]/a - 1).max() for r, a in zip(imd, IMD_LEVELS, strict=True))
+        measure = {**select, "bandwidth_hz": measurements.bandwidth_hz, "cycles": 16}
+        thd = [amp.distortion(f, a/gain[i], **measure) for i, (f, a) in enumerate(measurements.thd)]
+        imd = [amp.imd(measurements.imd_tones, a/gain[-2:], **measure) for a in measurements.imd_levels]
+        errors = [abs(r.amplitudes[0]/a - 1) for r, (_, a) in zip(thd, measurements.thd, strict=True)]
+        errors.extend(abs(r.amplitudes[:2]/a - 1).max() for r, a in zip(imd, measurements.imd_levels, strict=True))
         row.update(carrier_error=np.max(errors), min_rate_hz=np.min([r.switching_frequency_hz for r in thd+imd]),
                    max_gap_s=np.max([r.max_switching_gap_s for r in thd+imd]))
         # Reject obvious off-mode results, not a proof of lock for arbitrary stimuli.

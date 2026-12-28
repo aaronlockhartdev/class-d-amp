@@ -10,7 +10,14 @@ import numpy as np
 
 from .architecture import Architecture
 from .archive import Archive
-from .screen import DEFAULT_OPTIONS, Evaluation, Requirements, evaluate
+from .screen import (
+    DEFAULT_OPTIONS,
+    DEFAULT_TESTS,
+    Evaluation,
+    Problem,
+    Requirements,
+    evaluate,
+)
 from .search import METHODS, SCALES, Front, Search, scores
 from .space import NOMINAL, Plant, Space
 from .verify import switching
@@ -45,7 +52,7 @@ def _csv(path, rows):
     temp.replace(path)
 
 
-def _switching(path, space, x, chosen, plants, requirements, options):
+def _switching(path, space, x, chosen, plants, requirements, options, measurements):
     jobs = [(i, j) for i in chosen for j in range(len(plants))]
     if path.exists():
         with path.open(newline="") as file:
@@ -53,18 +60,19 @@ def _switching(path, space, x, chosen, plants, requirements, options):
         if [(int(r["candidate"]), int(r["plant"])) for r in rows] != jobs:
             raise ValueError(f"{path}: switching replay diverged")
     else:
-        rows = [{"candidate": i, "plant": j, **switching(space, x[i], plants[j], requirements, options)}
+        rows = [{"candidate": i, "plant": j, **switching(space, x[i], plants[j], requirements, options,
+                                                        measurements=measurements)}
                 for i, j in jobs]
         _csv(path, rows)
     good = np.array([r["status"] == "ok" for r in rows]).reshape(len(chosen), -1)
     return int(good.all(axis=1).sum())
 
 
-def _recheck(path, space, points, requirements, plants, options, mode):
+def _recheck(path, space, points, requirements, plants, options, mode, scoring):
     if path.exists():
         return _load(path, points)
     start = perf_counter()
-    result = evaluate(space, points, requirements=requirements, mode=mode, plants=plants, options=options)
+    result = evaluate(space, points, requirements=requirements, mode=mode, plants=plants, options=options, **scoring)
     seconds = perf_counter() - start
     _save(path, points, result, seconds)
     return result, seconds
@@ -79,26 +87,40 @@ def _neighbors(space, center, population, seed, radius):
     return x
 
 
+def optimize(directory, problem: Problem, method, **budget):
+    """Run an experiment with one shared measurement and objective definition at every fidelity."""
+    return run(directory, problem.space, method, requirements=problem.requirements, plants=problem.plants,
+               measurements=problem.measurements, objectives=problem.objectives, **budget)
+
+
 def run(directory, space, method, *, population, generations, seed, requirements, options=DEFAULT_OPTIONS,
-        plants=(NOMINAL,), resume=False, verify=0, simulate=0, refine=0, radius=.04, archives=None):
+        plants=(NOMINAL,), resume=False, verify=0, simulate=0, refine=0, radius=.04, archives=None,
+        measurements=DEFAULT_TESTS, objectives=None):
     """Replay completed batches without simulation. Extend only the generation count."""
     if refine < 0 or not 0 < radius <= 1:
         raise ValueError("need nonnegative refinement count and radius in (0, 1]")
     global_plants = plants[:1] if refine else plants
-    search = Search(space, method, population=population, seed=seed, corners=len(global_plants) > 1)
-    stages = {"global": Archive(corners=len(global_plants) > 1)}
+    scales = None if objectives is None else {o.metric: (o.best, o.reference) for o in objectives}
+    scoring = {"measurements": measurements, "objectives": objectives}
+    search = Search(space, method, population=population, seed=seed, corners=len(global_plants) > 1, scales=scales)
+    stages = {"global": Archive(scales=search.scales)}
     if refine:
-        stages["local"] = Archive(corners=len(plants) > 1)
+        stages["local"] = Archive(corners=len(plants) > 1, scales=scales)
     if verify:
-        stages["adaptive"] = Archive(corners=len(plants) > 1)
+        stages["adaptive"] = Archive(corners=len(plants) > 1, scales=scales)
     if generations < 1 or verify < 0:
         raise ValueError("need a positive generation count and nonnegative verification budget")
     if not 0 <= simulate <= verify:
         raise ValueError("switching budget must be between zero and the adaptive verification budget")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=resume)
-    config = json.dumps({"space": asdict(space), "method": method, "seed": seed, "population": population,
-                         "requirements": asdict(requirements), "options": asdict(options), "scales": SCALES,
+    # Preserve the compact-form manifest for replay of pre-typed experiments.
+    model = ({"feedback": space.feedback} if isinstance(space, Architecture) and space.shorthand
+             else asdict(space))
+    config = json.dumps({"space": model, "method": method, "seed": seed, "population": population,
+                         "requirements": asdict(requirements), "options": asdict(options), "scales": scales or SCALES,
+                         **({"measurements": asdict(measurements), "custom_objectives": scales is not None}
+                            if scales or measurements != DEFAULT_TESTS else {}),
                          "plants": [asdict(p) for p in plants],
                          **({"reference": "sensor-error-v2"} if isinstance(space, Architecture)
                             and space.error_feedback else {}),
@@ -119,7 +141,7 @@ def run(directory, space, method, *, population, generations, seed, requirements
             result, seconds = _load(path, x)
             search.tell(x, result)
         else:
-            result = evaluate(space, x, requirements=requirements, options=options, plants=global_plants)
+            result = evaluate(space, x, requirements=requirements, options=options, plants=global_plants, **scoring)
             search.tell(x, result)
             seconds = perf_counter() - start
             _save(path, x, result, seconds)
@@ -129,9 +151,13 @@ def run(directory, space, method, *, population, generations, seed, requirements
                         "feasible": search.passed, "front": len(search.front.points),
                         "hypervolume": search.front.hypervolume, "seconds": elapsed})
     _csv(directory / "history.csv", history)
-    lo, hi = np.array([SCALES[k] for k in search.names]).T
+    lo, hi = np.array([search.scales[k] for k in search.names]).T
     table = np.column_stack((search.front.values*(hi-lo)+lo, search.front.points))
     header = [*search.names, *(f"x{i}" for i in range(space.dimension))]
+    if isinstance(space, Architecture):
+        header.extend(f"value.{name}" for name, _, _ in space.parameters)
+        if len(table):
+            table = np.column_stack((table, *space.values(search.front.points).values()))
     np.savetxt(directory / "pareto.csv", table, delimiter=",", header=",".join(header), comments="")
     summary = {"order": space.order, "feedback": space.feedback, "seed": seed, "method": method, **history[-1]}
     front = search.front
@@ -142,7 +168,7 @@ def run(directory, space, method, *, population, generations, seed, requirements
         for i, center in enumerate(centers):
             x = _neighbors(space, center, population, seed+i+1, radius)
             path = directory / f"local-{generations}-{i}.npz"
-            result, elapsed = _recheck(path, space, x, requirements, plants, options, "screen")
+            result, elapsed = _recheck(path, space, x, requirements, plants, options, "screen", scoring)
             seconds += elapsed
             passes += int(result.feasible.sum())
             local.update(space, x, result)
@@ -157,9 +183,9 @@ def run(directory, space, method, *, population, generations, seed, requirements
             path = directory / f"adaptive-{generations}-{verify}.npz"
             fine = replace(options, harmonics=max(1500, options.harmonics),
                            cuda_workspace_mib=max(1024, options.cuda_workspace_mib))
-            result, seconds = _recheck(path, space, x, requirements, plants, fine, "adaptive")
+            result, seconds = _recheck(path, space, x, requirements, plants, fine, "adaptive", scoring)
             stages["adaptive"].update(space, x, result)
-            f, cv = scores(result, stages["adaptive"].names)
+            f, cv = scores(result, stages["adaptive"].names, stages["adaptive"].scales)
             passed = int((cv == 0).sum())
             verified = stages["adaptive"].fronts[space]
         summary.update(rechecked=len(x), passed=passed, adaptive_hv=verified.hypervolume, adaptive_seconds=seconds)
@@ -170,7 +196,7 @@ def run(directory, space, method, *, population, generations, seed, requirements
                 volume = np.prod(np.maximum(1. - f[chosen], 0.), axis=1)
                 chosen = chosen[np.argsort(-volume, kind="stable")[:simulate]]
                 path = directory / f"switching-{generations}-{verify}-{simulate}.csv"
-                count = _switching(path, space, x, chosen, plants, requirements, options)
+                count = _switching(path, space, x, chosen, plants, requirements, options, measurements)
                 summary.update(simulated=len(chosen), on_target=count)
     if archives is not None:
         for stage, archive in stages.items():
@@ -183,12 +209,14 @@ def run(directory, space, method, *, population, generations, seed, requirements
 
 def main():
     parser = argparse.ArgumentParser(description="Benchmark batched feedback search methods with equal screen budgets.")
-    parser.add_argument("directory", type=Path, help="new directory for checkpoints, history and Pareto CSVs")
+    parser.add_argument("directory", nargs="?", type=Path, help="new directory for checkpoints, history and Pareto CSVs")
+    parser.add_argument("--describe", action="store_true", help="explain --architecture coordinates without running")
     parser.add_argument("--resume", action="store_true", help="replay or extend runs in this directory")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
     parser.add_argument("--orders", nargs="+", type=int, choices=range(3, 13))
     parser.add_argument("--feedback", nargs="+", choices=("voltage", "mixed"))
-    parser.add_argument("--architecture", action="append", default=[], help="e.g. v-rc-rc+i-r-r; repeat for more")
+    parser.add_argument("--architecture", action="append", default=[],
+                        help="e.g. 'voltage: poles=origin,real zeros=real,real' or v-ir-rr; repeat for more")
     parser.add_argument("--enumerate-voltage", nargs="+", type=int, choices=range(3, 13), default=[],
                         help="all proper minimum-phase root-count structures at each specified order")
     parser.add_argument("--ordinary-only", action="store_true",
@@ -217,6 +245,14 @@ def main():
         spaces = [Architecture(spec) for spec in args.architecture]
         for order in args.enumerate_voltage:
             spaces.extend(Architecture.voltage_structures(order, integrators=not args.ordinary_only))
+        if args.describe:
+            if not spaces or args.orders or args.feedback:
+                parser.error("--describe needs --architecture or --enumerate-voltage, not baseline spaces")
+            for space in spaces:
+                print(space.feedback, space.describe(), sep="\n")
+            return
+        if args.directory is None:
+            parser.error("supply a run directory or use --describe")
         if not spaces or args.orders or args.feedback:
             spaces.extend(Space(order, family) for order in args.orders or [5]
                           for family in args.feedback or ["voltage"])
