@@ -14,6 +14,7 @@ from pymoo.decomposition.tchebicheff import Tchebicheff
 from pymoo.operators.crossover.sbx import SBX
 from pymoo.operators.selection.tournament import TournamentSelection
 
+from .architecture import Architecture
 from .screen import Evaluation
 from .space import Space
 
@@ -60,6 +61,8 @@ class Front:
 
     def shortlist(self, size):
         """Start with the best individual volume, then spread over objective space."""
+        if size <= 0:
+            return self.points[:0]
         if size >= len(self.points):
             return self.points
         priority = np.prod(np.maximum(1. - self.values, 0.), axis=1)
@@ -85,7 +88,7 @@ def _tournament(pop, pairs, random_state, **kwargs):
 class Search:
     """One order/family/seed. Ask once, evaluate the full batch, then tell in row order."""
 
-    def __init__(self, space: Space, method: str, *, population=64, seed=229, corners=False):
+    def __init__(self, space: Space | Architecture, method: str, *, population=64, seed=229, corners=False):
         if method not in METHODS:
             raise ValueError(f"unknown method {method!r}")
         if population < 16 or population & (population-1) or seed < 0:

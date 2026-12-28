@@ -104,6 +104,66 @@ count once.
   Recheck batches are saved as `adaptive-<generations>-<N>.npz`. They still use
   estimated distortion. Confirm promising tradeoffs by switching simulation.
 
+### Global search, local refinement and order
+
+```bash
+uv run --locked --group search python -m optimizer.benchmark study \
+  --orders 3 5 --architecture v-r-r --architecture v-rc-rc \
+  --architecture v-r-r+i-r-r --architecture v-r-r+u-r-r \
+  --architecture v-r-r+i-r-r+u-r-r --architecture viu-r-r \
+  --architecture v-r-r+v-c-c --architecture v-rcccr-rcccr \
+  --methods moead cmaes --seeds 229 \
+  --population 64 --generations 6 --refine 3 --radius 0.04 \
+  --corner '{"load_ohm":3}' --corner '{"load_ohm":6}' --verify 4 --switching 1
+```
+
+With `--refine N`, the global search evaluates **nominal only**. Each run then
+chooses up to N distinct parents from its feasible front and behavioral
+elites using the same volume and distance rule as verification. Around each
+parent it samples one new scrambled Sobol population in the intersection
+of the unit cube and ±`--radius` per coordinate. The first row is the parent.
+All local rows face **all** plants; the parent gets no free pass. An empty
+global archive skips refinement. Adaptive and switching checks now draw
+from the local front. Without `--refine`, the global search still sees all
+plants and there is no local stage.
+
+The example budgets 384 nominal screens plus up to 192 local screens per
+run, each local screen costing three plant evaluations. The `local_*` summary
+columns account for the second budget. `local-<generations>-<parent>.npz`
+checkpoints replay under the same configuration. Use a new directory for
+changes to the refinement settings or corners.
+
+The CLI merges runs **within the invocation** by stage. See
+`global-archive.csv`, `local-archive.csv` and `adaptive-archive.csv` for
+nonempty stages. Each holds the per-structure fronts plus one feasible elite
+per behavioral cell, even when dominated. Read `coordinates` as JSON and
+reconstruct with `Space(order, feedback)` for the two baseline families or
+`Architecture(feedback)` otherwise.
+
+- `pareto=True` means nondominated across structures with **total realized
+  order minimized as an extra objective**. A higher order must buy something
+  to beat a simpler design. Order includes both LC states, counts shared
+  states once and retains hidden or cancelled states. It is constant within
+  a run, so it does not dilute selection or enter the per-run hypervolume.
+  Order is not a component count or a measure of implementation cost.
+- A nonempty `cell` identifies an elite. Cells are specific to the order and
+  feedback structure; the JSON fields are the 25 kHz nominal idle bin, 0.02
+  stable modulation bin (both zero-based), and stable-competitor flag. Highest
+  individual volume wins, with smaller summed scaled objectives breaking ties.
+  Occupying a cell is not a performance requirement.
+- Stages use separate archives. Even adaptive scores are estimated distortion,
+  not switching measurements. The switching CSV remains a separate check.
+
+In a single-seed CUDA run of the example, 2,612 of 7,680 nominal screens
+passed. The local stage passed 1,544 of 3,200 candidates on all three plants.
+58 of 68 adaptive rechecks passed, and 17 of 17 selected switching checks
+stayed on target by the criteria below. The adaptive archive retained 55
+designs from nine structures, 45 on the order-aware front. The shared-state
+`viu-r-r` structure had no nominal passes here. That is not an infeasibility
+proof: even the free order-10 voltage structure had only two nominal passes
+and one method found neither. Do not infer a performance limit or a winning
+architecture from this small run.
+
 ### Corner search and switching checks
 
 ```bash
@@ -284,10 +344,67 @@ by a common positive factor doesn't change its decisions.
    coordinates set `r` from −15 to +15 mΩ and `k` from −0.00025 to +0.00025.
    The batched state-space realization shares a single inductor and capacitor.
 
-These are baseline sampling ranges, not electrical limits. This search doesn't
-cover all pole/zero counts, independent controllers per sensor or component
-realizations. Compare orders separately; more states do not imply more useful
-dynamics, particularly near cancellations.
+These are the original baseline spaces. The ranges are not electrical limits.
+
+### Free pole-zero and sensor structures
+
+Use `Architecture` instead of `Space` to remove the prescribed lead section,
+pole/zero pairing and equal-degree restriction. Each population still has
+one fixed structure. Use `+` for independent paths summed at the comparator.
+The two LC states and transport delay are always shared.
+
+| Example | Total order | Meaning |
+| --- | ---: | --- |
+| `v-rc-rc` | 5 | One real pole and one complex pair; independent zeros |
+| `v-rrc-Rc` | 6 | Strictly proper with one right-half-plane real zero |
+| `v-r-r+i-r-r` | 4 | Separate capacitor-voltage and inductor-current filters |
+| `v-r-r+u-r-r` | 4 | Separate post-filter and bridge (pre-filter) paths |
+| `v-r-r+i-c-r+u-0-0` | 5 | Three sensors, including a static bridge tap |
+| `viu-rc-rc` | 5 | Three inputs to the **same** three controller states |
+| `v-r-r+v-c-c` | 5 | Voltage core plus additive correction, both always active |
+
+Each block is `sensors-poles-zeros`. Start with `v` (voltage). The first sensor
+in a block drives its specified transfer function. The first block has unit
+DC gain unless it contains an integrator. Later blocks have signed relative
+weights. Each block must be proper **without** using the LC poles.
+
+Coordinates in [0, 1] are consumed left to right, block by block:
+
+1. Poles, then zeros, in written order. `r` takes a log frequency (1 kHz–4 MHz).
+   `c` takes a log natural frequency in the same range then a log Q (0.51–16)
+   for a conjugate pair. Uppercase `R` and `C` reflect **zeros** into the right
+   half-plane. `0` means no roots. Pole `l` is a leaky integrator (1 Hz–1 kHz);
+   `i` is an ideal integrator (2π·1000/s, no coordinate). An uncancelled
+   integrating state that drifts off idle fails the DC-equilibrium check.
+2. One gain per block after the first. The signed map is
+   `limit * sinh(6*(2*x-1))/sinh(6)`, with limits 2 for voltage, 0.1 Ω for
+   current and 0.01 for bridge voltage.
+3. For each additional sensor **within** a block, one independent injection
+   weight per state, then a direct weight, using the same map. State injection
+   is scaled by the section's angular frequency and the block output scale
+   applies to the whole block. These weights are realization-specific.
+
+Single voltage paths keep their factored roots during screening. Parallel and
+shared-state paths use the physical state equations. The latter are checked
+against their factored response at 12 frequencies; unresolved rows fail
+`unresolved_realization` rather than stopping the population. Switching
+verification checks the generalized realization again at 128 frequencies.
+These checks cannot rule out every ill-conditioned design.
+
+```python
+from optimizer import Architecture, evaluate
+
+space = Architecture("v-r-r+i-r-r")
+points = space.sobol(7, seed=229)
+print(space.order, space.dimension, evaluate(space, points).feasible.sum())
+```
+
+`Architecture.voltage_structures(order)` enumerates all proper single-path
+combinations of real and conjugate-pair **counts** using `r,c` only. There
+are 720 across total orders 3–12. Use `--enumerate-voltage 3 4` for the first
+ten. This is a separate population per structure, not structural mutation.
+`--architecture` accepts an explicit structure and can be repeated. Supply
+`--orders` or `--feedback` as well to include baseline populations.
 
 ## Requirements
 

@@ -6,9 +6,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from optimizer import Evaluation, Requirements, Space
+from optimizer import Architecture, Evaluation, Plant, Requirements, Space
 
 if find_spec("pymoo"):
+    from optimizer.archive import Archive
     from optimizer.benchmark import run
     from optimizer.search import METHODS, SCALES, Front, Search, scores
 
@@ -18,7 +19,10 @@ def synthetic(space, points, **kwargs):
     a, b = points[:, :2].T
     values = (-100 + 10*a, -90 - 20*b, -40 - 5*a, 5*b, -.9 + .1*a)
     objectives = dict(zip(list(SCALES)[:5], values, strict=True))
-    return Evaluation(objectives, {"limit": a + b - 1.5}, {})
+    if len(kwargs.get("plants", ())) > 1:
+        objectives["idle_spread_hz"] = a*1e5
+    diagnostics = {"idle_hz": 4e5 + a*2e5, "stable_modulation": .9 - .1*a, "stable_competitor": b > .5}
+    return Evaluation(objectives, {"limit": a + b - 1.5}, diagnostics)
 
 
 @unittest.skipUnless(find_spec("pymoo"), "requires the search dependency group")
@@ -98,8 +102,6 @@ class AlgorithmTests(unittest.TestCase):
                     run(folder, **{**kwargs, "seed": 230}, generations=5, resume=True)
 
     def test_switching_requires_adaptive_passes_and_all_corners(self):
-        from optimizer import Plant
-
         kwargs = {"space": Space(3), "method": "sobol", "population": 16, "generations": 1, "seed": 229,
                   "requirements": Requirements(), "plants": (Plant(), Plant(8.)), "verify": 3, "simulate": 1}
         with TemporaryDirectory() as tmp, patch("optimizer.benchmark.switching") as check:
@@ -114,8 +116,71 @@ class AlgorithmTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run(folder, **{**kwargs, "verify": 0})
 
+    def test_order_is_a_cross_architecture_objective_not_a_penalty(self):
+        archive = Archive()
+        # Equal performance at orders 3 and 4. Order 5 buys a real improvement.
+        for space, score in [(Space(3), -100.), (Architecture("v-r-r+i-r-r"), -100.), (Space(5), -110.)]:
+            points = np.full((3, space.dimension), .5)
+            points[:, 0] = [.1, .2, .3]
+            result = synthetic(space, points)
+            for name, values in result.objectives.items():
+                values[:] = score if name == "thd_db" else values[0]
+            result.objectives["thd_db"][1:] += [1, 2]
+            result.diagnostics["idle_hz"][:] = [410e3, 540e3, 545e3]
+            result.diagnostics["stable_modulation"][:] = .9
+            other = Archive()
+            other.update(space, points, result)
+            archive.merge(other)
+        rows = archive.rows()
+        self.assertEqual({r["order"] for r in rows if r["pareto"]}, {3, 5})
+        self.assertEqual(len(rows), 6)  # Two niches per structure, including dominated ones.
+        self.assertTrue(all(r["cell"] for r in rows))
+        self.assertEqual(len(archive.centers(Space(3), 2)), 2)
+        self.assertNotIn(-98., [r["thd_db"] for r in rows])
+
+    def test_refinement_is_local_and_replayable(self):
+        space = Architecture("v-r-r+i-r-r")
+        plants = (Plant(), Plant(6.))
+        kwargs = {"space": space, "method": "moead", "population": 16, "generations": 2, "seed": 229,
+                  "requirements": Requirements(), "plants": plants, "refine": 2, "verify": 4}
+        with TemporaryDirectory() as tmp, patch("optimizer.benchmark.evaluate", side_effect=synthetic) as check:
+            folder = Path(tmp) / "run"
+            archives = {}
+            summary = run(folder, archives=archives, **kwargs)
+            self.assertEqual(summary["local_evaluations"], 32)
+            self.assertEqual(set(archives), {"global", "local", "adaptive"})
+            self.assertEqual([call.kwargs["plants"] for call in check.call_args_list],
+                             [plants[:1], plants[:1], plants, plants, plants])
+            centers = archives["global"].centers(space, 2)
+            for i, center in enumerate(centers):
+                x = check.call_args_list[2+i].args[1]
+                np.testing.assert_array_equal(x[0], center)
+                self.assertTrue(((0 <= x) & (x <= 1)).all())
+                self.assertLessEqual(abs(x-center).max(), .04)
+            check.reset_mock()
+            replay = {}
+            self.assertEqual(summary, run(folder, archives=replay, resume=True, **kwargs))
+            for key, archive in archives.items():
+                self.assertEqual(archive.rows(), replay[key].rows())
+            check.assert_not_called()
+            with self.assertRaises(ValueError):
+                run(folder, radius=.1, resume=True, **kwargs)
+
+    def test_empty_archive_does_not_launch_refinement(self):
+        def failed(*args, **kwargs):
+            result = synthetic(*args, **kwargs)
+            result.constraints["limit"][:] = np.nan
+            return result
+
+        with TemporaryDirectory() as tmp, patch("optimizer.benchmark.evaluate", side_effect=failed) as check:
+            summary = run(Path(tmp)/"empty", Space(3), "sobol", population=16, generations=1, seed=1,
+                          requirements=Requirements(), refine=2, verify=3, simulate=1)
+            self.assertEqual(check.call_count, 1)
+            self.assertEqual(summary["local_evaluations"], 0)
+            self.assertEqual(summary["simulated"], 0)
+
     def test_multi_plant_search(self):
-        from optimizer import Plant, evaluate
+        from optimizer import evaluate
 
         search = Search(Space(3), "nsga3", population=16, corners=True)
         points = search.ask()

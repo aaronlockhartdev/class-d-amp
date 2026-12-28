@@ -5,6 +5,7 @@ import numpy as np
 
 from socd import SolverOptions, StabilityStatus
 
+from .architecture import Architecture
 from .space import NOMINAL, Space
 
 # Cover low-frequency competing modes without scanning every subharmonic down to DC.
@@ -72,7 +73,8 @@ class Evaluation:
     @property
     def stable(self):
         c = self.constraints
-        return ~(c["missing_mode"] | c["unstable"] | c["unverified_stability"])
+        return ~(c["missing_mode"] | c["unstable"] | c["unverified_stability"]
+                 | c.get("unresolved_realization", False))
 
     @property
     def retry(self):
@@ -176,12 +178,20 @@ def _evaluate(loop, mode, options, req):
     return Evaluation(objectives, constraints, diagnostics)
 
 
-def evaluate(space: Space, points, *, plants=(NOMINAL,), requirements: Requirements = _DEFAULT_REQUIREMENTS,
+def evaluate(space: Space | Architecture, points, *, plants=(NOMINAL,), requirements: Requirements = _DEFAULT_REQUIREMENTS,
              mode="screen", options=DEFAULT_OPTIONS):
     """One batched scan per plant. Never average away a failed corner or a NaN."""
     if not options.stability or not plants:
         raise ValueError("screening requires stability and at least one plant")
-    rows = [_evaluate(space.decode(points, plant), mode, options, requirements) for plant in plants]
+    rows = []
+    for plant in plants:
+        if isinstance(space, Architecture):
+            loop, failed = space.screen_batch(points, plant)
+            result = _evaluate(loop, mode, options, requirements)
+            result.constraints["unresolved_realization"] = failed
+        else:
+            result = _evaluate(space.decode(points, plant), mode, options, requirements)
+        rows.append(result)
     if len(rows) == 1:
         return rows[0]
     nominal = rows[0]

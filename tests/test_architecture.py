@@ -1,0 +1,119 @@
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from optimizer import Architecture, Plant, evaluate
+
+
+def frequency(x):
+    return 2*np.pi*1e3*4000**x
+
+
+def quad(s, x, q):
+    t = s/frequency(x)
+    return 1 + t/(.51*(16/.51)**q) + t*t
+
+
+class ArchitectureTests(unittest.TestCase):
+    def test_free_roots_and_properness(self):
+        f = np.geomspace(20., 1e7, 128)
+        s = 2j*np.pi*f
+        plant = Plant()
+        lc = 1+s*plant.inductance_h*(1/plant.load_ohm+s*plant.capacitance_f)
+        x = np.array([.4, .62, .37, .1, .44, .01, .81])
+        # Two reals and a complex pole pair; one RHP zero and a complex pair.
+        space = Architecture('v-rrc-Rc')
+        self.assertEqual((space.order, space.dimension), (6, 7))
+        poles = (1+s/frequency(x[0]))*(1+s/frequency(x[1]))*quad(s, *x[2:4])
+        zeros = (1-s/frequency(x[4]))*quad(s, *x[5:])
+        expected = zeros/poles/lc*np.exp(-s*plant.delay_s)
+        np.testing.assert_allclose(space.decode([x]).response(f)[0], expected, rtol=1e-9)
+        np.testing.assert_allclose(space.amplifier(x).loop.response(f), expected, rtol=1e-9)
+        for spec in ['v-r-c', 'v-r-r+i-0-r', 'v-0-0', 'v-cccccc-0', 'i-r-r', 'v-x-0', 'vii-c-c',
+                     'v-r-', 'v-r-i', 'v-r-r+u-R-0']:
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                Architecture(spec)
+        with self.assertRaises(ValueError):
+            space.decode([x[:-1]])
+
+    def test_root_count_enumeration_and_realizations(self):
+        for order in range(3, 13):
+            structures = Architecture.voltage_structures(order)
+            n = order - 2
+            self.assertEqual(len(set(structures)), (n//2 + 1)*sum(i//2+1 for i in range(n+1)))
+            for space in structures:
+                self.assertEqual(space.order, order)
+            for space in (structures[0], structures[-1]):
+                x = np.linspace(.31, .68, space.dimension)
+                f = [20, 1e3, 1e5, 5e5]
+                np.testing.assert_allclose(space.decode([x]).response(f)[0], space.amplifier(x).loop.response(f),
+                                           atol=1e-12, rtol=1e-6)
+
+    def test_extreme_cancellation_is_not_a_switching_result(self):
+        space = Architecture('v-ccccc-ccccc')
+        point = [1.]*10 + [0.]*10
+        np.testing.assert_allclose(space.decode([point]).response(0.), [1.])
+        with self.assertRaises((ArithmeticError, np.linalg.LinAlgError)):
+            space.amplifier(point)
+
+    def test_independent_sensor_paths_and_parallel_correction(self):
+        space = Architecture('v-r-r+i-c-r+u-r-0+v-r-0')
+        self.assertEqual(space.order, 7)
+        x = space.sobol(2, 45)
+        f = np.geomspace(20., 1e6, 80)
+        s = 2j*np.pi*f
+        for plant in (Plant(2.), Plant(8.)):
+            load = 1/plant.load_ohm + s*plant.capacitance_f
+            lc = 1+s*plant.inductance_h*load
+            for row, actual in zip(x, space.decode(x, plant).response(f), strict=True):
+                p, z, a, q, b, gi, c, gu, v, gv = row
+                weights = np.sinh(6*(2*np.array([gi, gu, gv])-1))/np.sinh(6.)
+                voltage = (1+s/frequency(z))/(1+s/frequency(p)) + 2*weights[2]/(1+s/frequency(v))
+                current = .1*weights[0]*(1+s/frequency(b))/quad(s, a, q)
+                bridge = .01*weights[1]/(1+s/frequency(c))
+                expected = ((voltage+current*load)/lc + bridge)*np.exp(-s*plant.delay_s)
+                np.testing.assert_allclose(actual, expected, rtol=1e-8)
+                np.testing.assert_allclose(space.amplifier(row, plant).loop.response(f), expected, rtol=1e-8)
+
+    def test_shared_state_sensor_injection(self):
+        space = Architecture('viu-r-r')
+        self.assertEqual((space.order, space.dimension), (3, 6))
+        # Both extra sensors drive the single shared low-pass state and the output independently.
+        x = [[.7, .4, 1., .5, .5, 1.]]
+        p, z = frequency(.7), frequency(.4)
+        s = 2j*np.pi*np.array([20., 1e3, 2e4, 1e6])
+        y = 1/4 + s*680e-9
+        expected = ((1+s/z + .1*y*(1-p/z))/(1+s/p)/(1+s*30e-6*y) + .01*p/z)
+        np.testing.assert_allclose(space.decode(x).response(s.imag/(2*np.pi))[0],
+                                   expected*np.exp(-s*150e-9), rtol=1e-9)
+
+    def test_unresolved_pencil_only_rejects_affected_rows(self):
+        from socd import Loop
+
+        space = Architecture("v-r-r+i-r-r")
+        points = space.sobol(2, 111)
+        expected = evaluate(space, points)
+        actual = Loop.__init__
+
+        def fail_on_second(loop, a, b, c, d, delay):
+            if a.ndim == 3 and len(a) == len(points) and c[1].any():
+                raise np.linalg.LinAlgError("bad pencil")
+            if a.ndim == 2 and a[2, 2] == -frequency(points[1, 0]):
+                raise np.linalg.LinAlgError("bad pencil")
+            actual(loop, a, b, c, d, delay)
+
+        with patch.object(Loop, "__init__", fail_on_second):
+            result = evaluate(space, points)
+        np.testing.assert_array_equal(result.constraints["unresolved_realization"], [False, True, False, False])
+        self.assertFalse(result.feasible[1])
+        self.assertFalse(result.stable[1])
+        for k, v in expected.objectives.items():
+            np.testing.assert_allclose(result.objectives[k][[0, 2, 3]], v[[0, 2, 3]])
+
+    def test_integrator_is_not_a_leaky_pole(self):
+        ideal = Architecture('v-i-r')
+        leaky = Architecture('v-l-r')
+        self.assertIn(0., ideal.decode([[.4]]).poles)
+        self.assertTrue((leaky.decode([[.4, .4]]).poles.real < 0).all())
+        self.assertFalse(evaluate(ideal, [[.4]]).feasible.item())

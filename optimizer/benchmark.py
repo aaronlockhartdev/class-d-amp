@@ -8,6 +8,8 @@ from time import perf_counter
 
 import numpy as np
 
+from .architecture import Architecture
+from .archive import Archive
 from .screen import DEFAULT_OPTIONS, Evaluation, Requirements, evaluate
 from .search import METHODS, SCALES, Front, Search, scores
 from .space import NOMINAL, Plant, Space
@@ -58,10 +60,37 @@ def _switching(path, space, x, chosen, plants, requirements, options):
     return int(good.all(axis=1).sum())
 
 
+def _recheck(path, space, points, requirements, plants, options, mode):
+    if path.exists():
+        return _load(path, points)
+    start = perf_counter()
+    result = evaluate(space, points, requirements=requirements, mode=mode, plants=plants, options=options)
+    seconds = perf_counter() - start
+    _save(path, points, result, seconds)
+    return result, seconds
+
+
+def _neighbors(space, center, population, seed, radius):
+    """Sample a bounded box without clipping a cloud of duplicates onto the faces."""
+    lo = np.maximum(center-radius, 0.)
+    hi = np.minimum(center+radius, 1.)
+    x = lo + (hi-lo)*space.sobol(population.bit_length()-1, seed)
+    x[0] = center  # Re-test the parent on all corners.
+    return x
+
+
 def run(directory, space, method, *, population, generations, seed, requirements, options=DEFAULT_OPTIONS,
-        plants=(NOMINAL,), resume=False, verify=0, simulate=0):
+        plants=(NOMINAL,), resume=False, verify=0, simulate=0, refine=0, radius=.04, archives=None):
     """Replay completed batches without simulation. Extend only the generation count."""
-    search = Search(space, method, population=population, seed=seed, corners=len(plants) > 1)
+    if refine < 0 or not 0 < radius <= 1:
+        raise ValueError("need nonnegative refinement count and radius in (0, 1]")
+    global_plants = plants[:1] if refine else plants
+    search = Search(space, method, population=population, seed=seed, corners=len(global_plants) > 1)
+    stages = {"global": Archive(corners=len(global_plants) > 1)}
+    if refine:
+        stages["local"] = Archive(corners=len(plants) > 1)
+    if verify:
+        stages["adaptive"] = Archive(corners=len(plants) > 1)
     if generations < 1 or verify < 0:
         raise ValueError("need a positive generation count and nonnegative verification budget")
     if not 0 <= simulate <= verify:
@@ -70,7 +99,8 @@ def run(directory, space, method, *, population, generations, seed, requirements
     directory.mkdir(parents=True, exist_ok=resume)
     config = json.dumps({"space": asdict(space), "method": method, "seed": seed, "population": population,
                          "requirements": asdict(requirements), "options": asdict(options), "scales": SCALES,
-                         "plants": [asdict(p) for p in plants]}, indent=2)
+                         "plants": [asdict(p) for p in plants],
+                         **({"refine": refine, "radius": radius} if refine else {})}, indent=2)
     manifest = directory / "config.json"
     if manifest.exists():
         if manifest.read_text() != config or (directory / f"{generations:06d}.npz").exists():
@@ -87,10 +117,11 @@ def run(directory, space, method, *, population, generations, seed, requirements
             result, seconds = _load(path, x)
             search.tell(x, result)
         else:
-            result = evaluate(space, x, requirements=requirements, options=options, plants=plants)
+            result = evaluate(space, x, requirements=requirements, options=options, plants=global_plants)
             search.tell(x, result)
             seconds = perf_counter() - start
             _save(path, x, result, seconds)
+        stages["global"].update(space, x, result)
         elapsed += seconds
         history.append({"generation": generation+1, "evaluations": (generation+1)*population,
                         "feasible": search.passed, "front": len(search.front.points),
@@ -101,24 +132,34 @@ def run(directory, space, method, *, population, generations, seed, requirements
     header = [*search.names, *(f"x{i}" for i in range(space.dimension))]
     np.savetxt(directory / "pareto.csv", table, delimiter=",", header=",".join(header), comments="")
     summary = {"order": space.order, "feedback": space.feedback, "seed": seed, "method": method, **history[-1]}
+    front = search.front
+    if refine:
+        local = stages["local"]
+        centers = stages["global"].centers(space, refine)
+        seconds = passes = 0
+        for i, center in enumerate(centers):
+            x = _neighbors(space, center, population, seed+i+1, radius)
+            path = directory / f"local-{generations}-{i}.npz"
+            result, elapsed = _recheck(path, space, x, requirements, plants, options, "screen")
+            seconds += elapsed
+            passes += int(result.feasible.sum())
+            local.update(space, x, result)
+        front = local.fronts.get(space, Front(np.empty((0, space.dimension)), np.empty((0, len(local.names)))))
+        summary.update(local_evaluations=len(centers)*population, local_feasible=passes,
+                       local_hv=front.hypervolume, local_seconds=seconds)
     if verify:
-        x = search.front.shortlist(verify)
-        verified = Front(x[:0], search.front.values[:0])
+        x = front.shortlist(verify)
+        verified = Front(x[:0], front.values[:0])
         passed, seconds = 0, 0.
         if len(x):
             path = directory / f"adaptive-{generations}-{verify}.npz"
-            if path.exists():
-                result, seconds = _load(path, x)
-            else:
-                start = perf_counter()
-                result = evaluate(space, x, requirements=requirements, mode="adaptive", plants=plants,
-                                  options=replace(options, harmonics=max(1500, options.harmonics),
-                                                  cuda_workspace_mib=max(1024, options.cuda_workspace_mib)))
-                seconds = perf_counter() - start
-                _save(path, x, result, seconds)
-            f, cv = scores(result, search.names)
+            fine = replace(options, harmonics=max(1500, options.harmonics),
+                           cuda_workspace_mib=max(1024, options.cuda_workspace_mib))
+            result, seconds = _recheck(path, space, x, requirements, plants, fine, "adaptive")
+            stages["adaptive"].update(space, x, result)
+            f, cv = scores(result, stages["adaptive"].names)
             passed = int((cv == 0).sum())
-            verified.update(x[cv == 0], f[cv == 0])
+            verified = stages["adaptive"].fronts[space]
         summary.update(rechecked=len(x), passed=passed, adaptive_hv=verified.hypervolume, adaptive_seconds=seconds)
         if simulate:
             summary.update(simulated=0, on_target=0)
@@ -129,6 +170,12 @@ def run(directory, space, method, *, population, generations, seed, requirements
                 path = directory / f"switching-{generations}-{verify}-{simulate}.csv"
                 count = _switching(path, space, x, chosen, plants, requirements, options)
                 summary.update(simulated=len(chosen), on_target=count)
+    if archives is not None:
+        for stage, archive in stages.items():
+            if stage in archives:
+                archives[stage].merge(archive)
+            else:
+                archives[stage] = archive
     return summary
 
 
@@ -137,8 +184,13 @@ def main():
     parser.add_argument("directory", type=Path, help="new directory for checkpoints, history and Pareto CSVs")
     parser.add_argument("--resume", action="store_true", help="replay or extend runs in this directory")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
-    parser.add_argument("--orders", nargs="+", type=int, choices=range(3, 13), default=[5])
-    parser.add_argument("--feedback", nargs="+", choices=("voltage", "mixed"), default=["voltage"])
+    parser.add_argument("--orders", nargs="+", type=int, choices=range(3, 13))
+    parser.add_argument("--feedback", nargs="+", choices=("voltage", "mixed"))
+    parser.add_argument("--architecture", action="append", default=[], help="e.g. v-rc-rc+i-r-r; repeat for more")
+    parser.add_argument("--enumerate-voltage", nargs="+", type=int, choices=range(3, 13), default=[],
+                        help="all proper minimum-phase root-count structures at each specified order")
+    parser.add_argument("--refine", type=int, default=0, help="local populations per run; apply corners locally")
+    parser.add_argument("--radius", type=float, default=.04, help="local half-width in unit coordinates")
     parser.add_argument("--seeds", nargs="+", type=int, default=[229, 230, 231])
     parser.add_argument("--population", type=int, default=64)
     parser.add_argument("--generations", type=int, default=10, help="includes the shared initial Sobol batch")
@@ -155,9 +207,17 @@ def main():
         parser.error("use 0 <= --switching <= --verify")
     if args.population < 16 or args.population & (args.population-1):
         parser.error("population must be a power of two >= 16")
-    if any(len(set(group)) != len(group) for group in (args.orders, args.feedback, args.seeds, args.methods)):
-        parser.error("duplicate runs: check orders, feedback families, seeds and methods")
+    if args.refine < 0 or not 0 < args.radius <= 1:
+        parser.error("use --refine >= 0 and 0 < --radius <= 1")
     try:
+        spaces = [Architecture(spec) for spec in args.architecture]
+        for order in args.enumerate_voltage:
+            spaces.extend(Architecture.voltage_structures(order))
+        if not spaces or args.orders or args.feedback:
+            spaces.extend(Space(order, family) for order in args.orders or [5]
+                          for family in args.feedback or ["voltage"])
+        if any(len(set(group)) != len(group) for group in (spaces, args.seeds, args.methods)):
+            raise ValueError("duplicate search spaces, seeds or methods")
         requirements = Requirements(**args.requirements)
         plants = (NOMINAL, *(Plant(**corner) for corner in args.corner))
         if len(set(plants)) != len(plants):
@@ -167,28 +227,38 @@ def main():
         parser.error(str(exc))
     options = replace(DEFAULT_OPTIONS, backend=args.backend)
     summaries = []
+    archives = {}
     print("order feedback seed method  feasible/budget  front  hypervolume  seconds"
-          + ("  recheck  adaptive HV" if args.verify else ""))
-    for order in args.orders:
-        for family in args.feedback:
-            space = Space(order, family)
-            # Compile the backend before timing any method.
-            if not args.resume:
-                evaluate(space, space.sobol(1, args.seeds[0]), requirements=requirements, options=options, plants=plants)
-            for seed in args.seeds:
-                for method in args.methods:
-                    dest = args.directory / f"{order}-{family}-{seed}-{method}"
-                    row = run(dest, space, method, population=args.population, generations=args.generations,
-                              seed=seed, requirements=requirements, options=options, resume=args.resume,
-                              verify=args.verify, plants=plants, simulate=args.switching)
-                    summaries.append(row)
-                    extra = (f"  {row['passed']:3}/{row['rechecked']:<3} {row['adaptive_hv']:12.6f}"
-                             if args.verify else "")
-                    if args.switching:
-                        extra += f"  on target {row['on_target']}/{row['simulated']}"
-                    print(f"{order:5} {family:8} {seed:4} {method:7} {row['feasible']:6}/{row['evaluations']:<6} "
-                          f"{row['front']:6} {row['hypervolume']:12.6f} {row['seconds']:8.2f}{extra}", flush=True)
+          + ("  local pass/budget" if args.refine else "") + ("  recheck  adaptive HV" if args.verify else ""))
+    for space in spaces:
+        order, family = space.order, space.feedback
+        if not args.resume:
+            evaluate(space, space.sobol(1, args.seeds[0]), requirements=requirements, options=options)
+        for seed in args.seeds:
+            for method in args.methods:
+                dest = args.directory / f"{order}-{family}-{seed}-{method}"
+                row = run(dest, space, method, population=args.population, generations=args.generations,
+                          seed=seed, requirements=requirements, options=options, resume=args.resume,
+                          verify=args.verify, plants=plants, simulate=args.switching, refine=args.refine,
+                          radius=args.radius, archives=archives)
+                summaries.append(row)
+                extra = ""
+                if args.refine:
+                    extra += f"  {row['local_feasible']}/{row['local_evaluations']}"
+                if args.verify:
+                    extra += f"  {row['passed']:3}/{row['rechecked']:<3} {row['adaptive_hv']:12.6f}"
+                if args.switching:
+                    extra += f"  on target {row['on_target']}/{row['simulated']}"
+                print(f"{order:5} {family:8} {seed:4} {method:7} {row['feasible']:6}/{row['evaluations']:<6} "
+                      f"{row['front']:6} {row['hypervolume']:12.6f} {row['seconds']:8.2f}{extra}", flush=True)
     _csv(args.directory / "summary.csv", summaries)
+    for stage, archive in archives.items():
+        rows = archive.rows()
+        path = args.directory / f"{stage}-archive.csv"
+        if rows:
+            _csv(path, rows)
+        else:
+            path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

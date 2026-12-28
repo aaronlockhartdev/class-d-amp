@@ -84,7 +84,7 @@ class Matrix(NamedTuple):
         # Infinite eigenvalues can appear as large finite pairs after roundoff.
         zeros = zeros[np.argsort(abs(zeros))[:degree]]
         if not np.isfinite(zeros).all():
-            raise ValueError("cannot resolve the finite transmission zeros")
+            raise np.linalg.LinAlgError("cannot resolve the finite transmission zeros")
         return zeros * w, poles, gain
 
 

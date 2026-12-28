@@ -90,6 +90,12 @@ JSON plant overrides to optimize across loads and tolerances. Add `--switching 1
 to simulate the top adaptive pass at every plant, including startup and clipping
 checks. See the [order-10 study](optimizer/README.md#order-10-robustness-study).
 
+Compare [independent sensor paths and freely placed roots](optimizer/README.md#free-pole-zero-and-sensor-structures)
+with `--architecture v-r-r+i-r-r`. Add `--refine 3` to search nominally first,
+then test neighborhoods of up to three parents across all corners. The
+[combined archives](optimizer/README.md#global-search-local-refinement-and-order)
+minimize loop order alongside performance and retain distinct behavioral niches.
+
 ## Plotting
 
 Install `uv sync --locked --extra plot` for [Matplotlib views](docs/plotting.md).

@@ -24,6 +24,13 @@ class Plant:
 NOMINAL = Plant()
 
 
+def _coordinates(points, dimension):
+    x = np.asarray(points)
+    if (x.ndim != 2 or not len(x) or x.shape[1] != dimension or x.dtype.kind not in "fiu"
+            or not np.all((0 <= x) & (x <= 1))):
+        raise ValueError(f"expected nonempty rows of {dimension} coordinates in [0, 1]")
+    return x.astype(float, copy=False)
+
 @dataclass(frozen=True)
 class Space:
     order: int
@@ -44,11 +51,7 @@ class Space:
         return sampler.random_base2(power)[:, :self.dimension]
 
     def _sections(self, points):
-        x = np.asarray(points)
-        if (x.ndim != 2 or not len(x) or x.shape[1] != self.dimension or np.iscomplexobj(x)
-                or not np.all((0 <= x) & (x <= 1))):
-            raise ValueError(f"expected nonempty rows of {self.dimension} coordinates in [0, 1]")
-        x = x.astype(float, copy=False)
+        x = _coordinates(points, self.dimension)
         # Each entry is (pole frequency, zero frequency, pole Q, zero Q), in rad/s.
         sections = [(2*np.pi*220e3 * 3**x[:, 0], 2*np.pi*60e3 * 3.5**x[:, 1], None, None)]
         for j in range(2, 2*(self.order - 2), 4):
@@ -76,10 +79,14 @@ class Space:
     def amplifier(self, point, plant=NOMINAL):
         """One test realization: comparator injection, normalized bridge measurement."""
         sections, current, bridge = self._sections([point])
-        a, b, c, d = _matrices(plant, sections, self.order, current, bridge)
-        zero = np.zeros(self.order)
-        return Amplifier(a[0], np.column_stack((b[0], zero)), np.stack((c[0], zero)),
-                         [[d[0], -1.], [1., 0.]], plant.delay_s)
+        return _amplifier(_matrices(plant, sections, self.order, current, bridge), plant.delay_s)
+
+
+def _amplifier(matrices, delay):
+    a, b, c, d = matrices
+    zero = np.zeros_like(b[0])
+    return Amplifier(a[0], np.column_stack((b[0], zero)), np.stack((c[0], zero)),
+                     [[d[0], -1.], [1., 0.]], delay)
 
 
 def _roots(w, q):
@@ -101,15 +108,20 @@ def _voltage(plant, sections):
     return Loop.from_zpk(np.column_stack(zeros), np.column_stack(np.broadcast_arrays(*poles)), gain, plant.delay_s)
 
 
-def _matrices(plant, sections, order, current, bridge):
-    # One physical LC. Feed v_C + current*i_L + bridge*u through the same controller.
-    a = np.zeros((len(current), order, order))
-    b = np.zeros((len(current), order))
-    c = np.zeros_like(b)
+def _plant(plant, size, order):
+    a = np.zeros((size, order, order))
+    b = np.zeros((size, order))
     a[:, 0, 1] = -1/plant.inductance_h
     a[:, 1, 0] = 1/plant.capacitance_f
     a[:, 1, 1] = -1/(plant.load_ohm*plant.capacitance_f)
     b[:, 0] = 1/plant.inductance_h
+    return a, b
+
+
+def _matrices(plant, sections, order, current, bridge):
+    # One physical LC. Feed v_C + current*i_L + bridge*u through the same controller.
+    a, b = _plant(plant, len(current), order)
+    c = np.zeros_like(b)
     c[:, 0], c[:, 1], d = current, 1., bridge
     i = 2
     for wp, wz, qp, qz in sections:
