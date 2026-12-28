@@ -1,12 +1,19 @@
 [project]
 name = "socd"
 version = "0.1.0"
-description = "CPU simulation of self-oscillating Class-D amplifier loops"
+description = "Simulation of self-oscillating Class-D amplifier loops"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "numpy>=2.2.6",
     "numba>=0.61.2",
+]
+
+[project.optional-dependencies]
+cuda = [
+    "cupy-cuda13x>=14,<15; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cuda-nvrtc>=13,<14; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "nvidia-cuda-runtime>=13,<14; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 
 [build-system]

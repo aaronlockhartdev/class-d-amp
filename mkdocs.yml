@@ -1,0 +1,9 @@
+site_name: socd
+site_description: Simulation of self-oscillating Class-D amplifier loops
+theme: mkdocs
+nav:
+  - Getting started: index.md
+  - API reference: api.md
+  - Switching stability: stability.md
+  - Reference circuits: putzeys-validation.md
+  - Compute backends: backends.md

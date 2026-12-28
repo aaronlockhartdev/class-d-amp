@@ -5,8 +5,7 @@ import unittest
 import numpy as np
 from numpy.polynomial import Polynomial
 
-from socd import simulate
-
+from socd import Loop
 
 BAND = (1e3, 1e6)
 
@@ -25,7 +24,7 @@ def figure2(load_ohms):
 
 
 def periodic_voltage(num, den, delay, frequency, duty, phase):
-    """Figure 2's periodic response by exact step propagation, no Fourier series."""
+    """Periodic step response for a strictly proper loop with distinct, stable poles."""
     poles = den.roots()
     residues = -num(poles) / den.deriv()(poles)  # Include the comparator inversion.
     high, low = duty / frequency, (1 - duty) / frequency
@@ -43,10 +42,11 @@ class PutzeysTests(unittest.TestCase):
     def test_figure2_idle_and_delay_discrepancy(self):
         num, den = figure2(4)
         delays = [160e-9, 150e-9]
-        classical = simulate(num.coef, den.coef, delays, 0.5, frequency_range_hz=BAND, harmonics=1)
-        harmonic = simulate(num.coef, den.coef, delays, 0.5, frequency_range_hz=BAND, harmonics=400)
-        np.testing.assert_allclose(classical.frequency_hz[:, 0], [475922, 494085], atol=2, rtol=0)
-        np.testing.assert_allclose(harmonic.frequency_hz[:, 0], [449370, 466264], atol=2, rtol=0)
+        batch = Loop(num.coef, den.coef, delays)
+        classical = batch.solve(frequency_range_hz=BAND, harmonics=1)
+        harmonic = batch.solve(frequency_range_hz=BAND, harmonics=400)
+        for result, expected in [(classical, [475922, 494085]), (harmonic, [449370, 466264])]:
+            np.testing.assert_allclose([b.frequency_hz.item() for b in result.branches], expected, atol=2, rtol=0)
 
     def test_figure2_harmonics_match_time_domain(self):
         duties = [0.1, 0.3, 0.499, 0.5, 0.501, 0.7, 0.9]
@@ -54,9 +54,10 @@ class PutzeysTests(unittest.TestCase):
             num, den = figure2(load)
             for delay in [160e-9, 150e-9]:
                 with self.subTest(load=load, delay=delay):
-                    result = simulate(num.coef, den.coef, delay, duties,
-                                      frequency_range_hz=BAND, harmonics=600)
-                    for duty, f, dc in zip(duties, result.frequency_hz[0], result.dc_input[0]):
+                    result = Loop(num.coef, den.coef, delay).solve(
+                        duties, frequency_range_hz=BAND, harmonics=600,
+                    ).branches[0]
+                    for duty, f, dc in zip(duties, result.frequency_hz, result.dc_input):
                         # Edge equality and sampled comparator polarity between edges (Fig. 6).
                         phase = np.r_[0, duty, np.linspace(0.001, duty - 0.001, 64),
                                       np.linspace(duty + 0.001, 0.999, 64)]
@@ -68,13 +69,13 @@ class PutzeysTests(unittest.TestCase):
                         self.assertAlmostEqual(dc, mean - rise, delta=1e-8)
                     if delay == 150e-9:
                         # Approximate idle gains read from Fig. 12, with 3 Ω above 4 Ω.
-                        self.assertAlmostEqual(result.dc_gain[0, 3], idle_gain, delta=3)
+                        self.assertAlmostEqual(result.dc_gain[3], idle_gain, delta=3)
 
     def test_figure4_left_limit(self):
         duties = np.array([0.1, 0.2, 0.5, 0.8, 0.9])
         # H(s) = 1 - 1e6/s after accounting for the simulator's inversion.
         # The ideal integrator ramps between thresholds so f = 1e6*h*(1-h).
-        result = simulate([1e6, -1], [0, 1], 0, duties, frequency_range_hz=BAND, harmonics=3000)
-        np.testing.assert_allclose(result.frequency_hz[0], 1e6 * duties * (1 - duties), atol=40, rtol=0)
-        np.testing.assert_allclose(result.dc_input[0], 2 * duties - 1, atol=1e-10, rtol=0)
-        np.testing.assert_allclose(result.dc_gain[0], 1, atol=1e-9, rtol=0)
+        result = Loop([1e6, -1], [0, 1]).solve(duties, harmonics=3000).branches[0]
+        np.testing.assert_allclose(result.frequency_hz, 1e6 * duties * (1 - duties), atol=40, rtol=0)
+        np.testing.assert_allclose(result.dc_input, 2 * duties - 1, atol=1e-10, rtol=0)
+        np.testing.assert_allclose(result.dc_gain, 1, atol=1e-9, rtol=0)

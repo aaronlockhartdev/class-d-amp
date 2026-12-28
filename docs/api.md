@@ -1,0 +1,245 @@
+# API reference
+
+Import all names below from `socd`. Frequencies are in Hz, delays and decay
+times in seconds, phases in radians. The two switching levels are −1 and +1.
+
+## Loop
+
+- `Loop(numerator, denominator, delay=0.)` stores one or more circuits. Use finite
+  real coefficients in ascending powers of s and nonnegative delays.
+  The ratio must be proper with a nonzero denominator. Supply the feedback path
+  from switching node to comparator input. The simulator applies the minus
+  sign and pure delay once. Inputs are copied and coefficient arrays are read-only.
+- `Loop.from_zpk(zeros, poles, gain, delay=0.)` constructs
+  `gain × product(s − zero) / product(s − pole)`. Roots are in rad/s, not Hz.
+  Supply complex roots in conjugate pairs. Gain is the leading coefficient
+  ratio, not necessarily the DC gain. An empty root list is allowed.
+
+Both constructors broadcast rows. A root or coefficient vector is shared;
+a matrix gives one set per row. A scalar gain or delay is shared, a vector
+gives one value per row. Length-one batches broadcast without losing the batch
+axis. All rows share the duty grid and numerical options. For unequal orders
+use coefficient matrices with trailing zero padding. Do not pad root vectors
+with zeros: that adds actual roots at the origin.
+
+```python
+from socd import Loop
+
+# Two pole sets, shared zero, individual gains and shared delay.
+loops = Loop.from_zpk([-1e5], [[-2e5, -3e5], [-3e5, -4e5]], [1e5, 2e5], 160e-9)
+assert loops.solve().status.shape == (2, 1)
+```
+
+### Numerical options
+
+Both constructors accept these keyword-only defaults. Pass the same keywords
+to `solve` or `characterize` to override them without changing the loop.
+An omitted or `None` method option inherits the loop's value.
+
+| Field | Meaning |
+| --- | --- |
+| `frequency_range_hz=(1e3, 1e6)` | Positive increasing search limits. Include the idle root for characterization. Modes outside this band are invisible. |
+| `frequency_points=500` | At least two logarithmic samples. Extra samples are added near lightly damped poles, zeros and harmonic images. |
+| `harmonics=500` | Number of square-wave terms. Increase for narrow pulses or low relative degree. |
+| `frequency_rtol=1e-10` | Relative bracket tolerance in (0, 1). A tight root tolerance cannot compensate for missed brackets or harmonic truncation. |
+| `waveform_points=96` | Samples per switching interval for harmonic polarity, slope and clearance checks, and per constant-drive segment for time-domain polarity. Multiples of 16 from 16 through 256. Fewer samples can miss extra transitions. |
+| `max_logit_step=0.18` | Largest continuation step in log odds, from 0.001 through 1. Larger values reduce sampling but can break branch tracking. |
+| `stability=True` | Compute local return maps. False skips stability, not harmonic waveform validity checks. |
+| `backend="cpu"` | Use `"cpu"` or the experimental [`"cuda"` backend](backends.md). Unknown names raise `ValueError`; a missing CUDA installation does not trigger CPU fallback. |
+| `precision="double"` | `"mixed"` enables [guarded FP32 crossing detection](backends.md#guarded-mixed-precision) on CUDA. CPU always runs in double precision. |
+| `cuda_batch_size=None` | Positive maximum number of circuits in one GPU block of rows. Default: let the workspace decide. Ignored on CPU. |
+| `cuda_workspace_mib=128` | Integer budget in MiB per major GPU workspace, from 1 through 4096. Not a total VRAM limit. See [GPU tuning](backends.md#tuning-gpu-memory-and-throughput). |
+
+The CPU scan stores one real float64 table per active worker and resolution
+(8 bytes × harmonic count × frequency samples). Only the imaginary part
+of the dynamic response is needed to bracket roots.
+Very narrow resonances can substantially increase the frequency grid size.
+Reduce the batch or worker count if memory is constrained.
+
+## Methods
+
+Both operations evaluate each pair of complementary duties once per circuit.
+For the linear feedback path driven by ±1, exchanging pulse widths inverts
+the waveform and shifts its time origin. The DC input changes sign; the gain,
+frequency, smaller incoming slope, clearance and return-map spectrum do not.
+This symmetry does not imply that the two duties occur at the same applied
+input. It relies on the same delay and switching model for both edges.
+
+### solve
+
+`loop.solve(duties=0.5, *, include_invalid=False, ...) -> Solutions`
+
+Pass a scalar or a strictly increasing vector of duty fractions inside (0, 1).
+The scanner checks both crossing directions, without requiring an idle root.
+It inserts intermediate steps of at most `max_logit_step` in log odds, i.e. log(h/(1−h)), to link modes.
+Only requested samples are returned. Linking uses mutual nearest frequencies
+in log space with the same crossing direction and ratio in 0.8–1.25.
+Missing matches split a run. Use denser duties near folds; these identities
+are heuristic, not physical mode labels.
+
+- `duties` is the requested one-dimensional axis, even for one duty.
+- `status` has shape `(D,)` or `(N, D)` for a batch. Multiple valid roots
+  are a successful solve. A failed bracket refinement makes the status
+  `NOT_CONVERGED` even if other roots were found. Do not treat a partial
+  result as an exhaustive list.
+- `branches` is a list of [Sweep](#sweep) objects ordered by input row,
+  first requested duty and starting frequency. Each contains only its own
+  samples and a zero-based `loop_index`. No roots means an empty list.
+  By default invalid sampled waveforms are discarded before linking.
+  Use `include_invalid=True` to retain them with `valid=False`.
+
+### characterize
+
+`loop.characterize(duty_range=(0.05, 0.95), *, audio_band_hz=(20, 20000), target_frequency_hz=None, mode="adaptive", max_evaluations=500, ...) -> Characteristics`
+
+Both methods use the same root search. Each call runs independently.
+Characterization selects the valid idle root closest to `target_frequency_hz`
+(a positive scalar shared by all rows). The target does not impose stability
+or constrain the frequency away from idle. Without a target, multiple valid
+idle roots set `selection_required` and suppress selected metrics for that row.
+At each step away from idle, continuation seeks the nearest valid frequency
+with the same crossing direction within a ratio of 0.8–1.25. An unavailable
+branch leaves a gap; the other detected branches remain available.
+
+Additional characterization options:
+
+| Option | Effect |
+| --- | --- |
+| `duty_points=9` | Uniform seed samples including both bounds (at least 2). Idle and continuation points are added, not counted against this number. |
+| `max_evaluations=500` | Per-circuit adaptive budget for distinct duties at or below 0.5, including idle and continuation steps. Must fit the folded seed grid. Does not cap root iterations. |
+| `min_duty_step=1e-4` | Stop subdividing intervals this wide or narrower, in duty fraction (strictly between 0 and 1). Not a promise of uniform spacing. |
+| `refinement_scale=1.0` | Positive multiplier for adaptive interpolation tolerances. Below 1 probes smaller deviations; above 1 accepts larger ones. Does not relax the coarse/fine convergence tests, stability classifications or unconditional near-boundary probes. |
+| `audio_points=256` | Logarithmic samples (at least 2) for the audio-band gain minimum, plus resonance landmarks. Independent of the switching-frequency grid. |
+
+`mode="screen"` ignores the adaptive budget, minimum step and refinement scale.
+Changing sampling density can change measured extrema even if both scans report convergence.
+
+Require `0 < low < high < 1`. Analyze both endpoints and the interior; only
+samples inside the requested interval enter extrema and fits. Even for a
+one-sided interval, idle is solved to select the branch. Idle and intermediate
+steps outside the range consume budget but are not included in the sweep.
+The audio band must be a positive increasing pair.
+
+Both modes start with `duty_points` uniformly spaced points including both limits,
+plus idle and intermediate log-odds steps. A sample can contribute its
+complement too if that duty is in range. Both compare the requested
+frequency scan to a finer one with twice the grid intervals and
+`2 * harmonics + 1` terms. Both use identical gain derivatives and weighted fits.
+
+- `mode="screen"` uses just this seed grid.
+- `mode="adaptive"` probes midpoints, then subdivides where frequency, DC
+  gain, slope or threshold clearance depart from linear interpolation, or
+  the branch is lost. With `refinement_scale=1`, relative interpolation tolerances
+  are 0.01% for frequency, 0.1% for gain and 0.5% for slope and clearance.
+  Refinement stops at `min_duty_step` or the budget.
+
+With stability enabled (the default), adaptive sampling also follows the
+selected branch's spectral radius, the largest multiplier magnitude.
+It subdivides when the stability status changes or the midpoint radius
+departs from linear interpolation by more than 0.001 at the default scale. Near the stability
+boundary, the tolerance tightens to 10% of the smallest sampled distance
+from 1, down to 0.00001. Within 0.01 of 1, intervals wider than 0.001 duty
+get additional probes even if the radius looks linear.
+
+These probes count toward `max_evaluations`. Check
+`diagnostics.refinement_complete` and the sweep's `stability_status`.
+An unsupported or unresolved point is not evidence of stability. A narrow
+peak between probes can still go undetected. Competing modes are evaluated
+at the sampled duties but do not drive refinement; select one with
+`target_frequency_hz` to refine it instead.
+
+## Sweep
+
+Branch measurements have shape `(D,)` even for one sample. The selected
+`Characteristics.sweep` has shape `(D,)` or `(N, D)` for a batch and
+`loop_index=None`. The `duty_range` property gives the first and last
+returned duty, not physical limits. Characterization batches use NaN padding
+for different sample counts; mask by `np.isfinite(sweep.duties[i])`.
+
+| Field | Interpretation |
+| --- | --- |
+| `status`, `valid` | SolveStatus and whether it is OK. This is a sampled waveform check, not a stability guarantee. |
+| `frequency_hz` | Harmonic switching frequency. |
+| `dc_input` | Mean minus the common comparator edge voltage (Putzeys Eq. 12 polarity). The solver averages the two edge voltages to avoid bias from finite root tolerance. |
+| `dc_gain` | Incremental output/input ratio: 2 divided by the derivative of dc_input with duty. Implicit differentiation includes the change of frequency. NaN for undefined slopes or discontinuities. |
+| `edge_slope_per_period` | Smaller incoming signed secant slope from the last 0.5% of each interval, normalized voltage per period. |
+| `threshold_clearance` | Least sampled signed gap over the middle 90% of both intervals. An invalid diagnostic candidate can instead report the first violation on the canonical cycle and NaN slope. |
+| `stability_status`, `stable` | StabilityStatus and whether it is STABLE. False can also mean inconclusive or skipped. |
+| `refined_frequency_hz` | Locally corrected time-domain switching rate for stability, not used in the harmonic summaries. |
+| `multipliers` | Complex return-map spectrum with an extra final axis of length order − 1. Unordered; shorter spectra padded with NaN in a batch. |
+| `spectral_radius` | Largest multiplier modulus per cycle. Zero for a first-order loop with an empty section spectrum. |
+| `decay_time_s` | Stable dominant mode e-folding time, −1/(refined frequency × ln radius), or zero for zero radius. Not a bound on transient amplification. |
+
+Unavailable numerical outputs are NaN. For arrays use
+`SolveStatus(sweep.status[j]).name` or compare directly against enum members.
+
+### SolveStatus
+
+Both scanners refine sign-changing brackets with up to eight safeguarded
+secant steps, then bisection (64 iterations total). They check scaled edge
+mismatch and test comparator polarity at `waveform_points` samples per interval.
+
+| Code | Meaning |
+| --- | --- |
+| `OK` | At least one valid root in an enumeration, or a successful individual measurement. |
+| `NO_BRACKET` | No qualifying bracket detected. Check band and grid. |
+| `NOT_CONVERGED` | Nonfinite response or failed root refinement. |
+| `INVALID_WAVEFORM` | Incorrect sampled polarity, slope or clearance. |
+| `AMBIGUOUS` | Characterization needs an idle selection. `solve()` returns all modes instead. |
+| `BRANCH_LOST` | Candidate outside continuation window or duty not reached after failure. Also used at padded slots. |
+
+### StabilityStatus
+
+| Code | Meaning |
+| --- | --- |
+| `STABLE` | Spectral radius below 1 by more than 1e-6. |
+| `UNSTABLE` | Above 1 by more than 1e-6. |
+| `MARGINAL` | Within 1e-6 of 1. Linearization is inconclusive. |
+| `INVALID_WAVEFORM` | Harmonic or time-domain waveform or edge polarity failed. |
+| `UNSUPPORTED_LOOP` | Not strictly proper, not a supported minimal stable simple-pole model, or modal factorization failed. |
+| `UNSUPPORTED_DELAY` | Delay reaches or exceeds a switching interval. |
+| `UNRESOLVED` | Failed local period refinement, nearly tangent crossing, or numerical failure. Check harmonic resolution and conditioning. |
+| `SKIPPED` | Stability disabled, or no cycle available to analyze. |
+
+See [switching stability](stability.md) for the return map and its assumptions.
+
+## Characteristics and Diagnostics
+
+Summaries are scalars or one value per batch row. Check `full_duty_coverage`
+**and** `converged` before ranking. Neither implies local stability.
+
+| Field | Interpretation |
+| --- | --- |
+| `duty_range`, `sweep` | Requested bounds and the selected fine-resolution measurements. Inspect the actual grid for missing samples. |
+| `branches` | Valid runs on the fine grid, including alternative modes. No extra frequency search. |
+| `selection_required` | Multiple valid fine-grid idle modes and no target. Inspect `solve().branches` to choose one. |
+| `has_competitor` | At least one other valid sampled cycle at a duty where the selected mode was found. |
+| `has_stable_competitor` | At least one such cycle classified stable. False is inconclusive if stability was skipped or unresolved, or no mode was selected. This does not test reachability or equal input voltage. |
+| `full_duty_coverage` | Completed sampling and a valid fine-grid cycle at every evaluated duty in range. Not a proof between samples. |
+| `converged` | Completed refinement and agreement at all in-range samples. Does not check stability convergence. |
+| `idle_frequency_hz` | Fine estimate at 0.5, even when outside the requested interval. |
+| `min_frequency_hz`, `max_frequency_hz` | Sampled switching frequency extrema. |
+| `min_edge_slope`, `min_threshold_clearance` | Minimum incoming slope per period and minimum voltage gap. |
+| `peak_dc_nonlinearity` | Maximum absolute dc_input residual from a line fitted against duty with trapezoidal spacing weights. Not THD. |
+| `dc_gain_ripple_db` | 20 log10(max/min positive gain). |
+| `min_audio_loop_gain_db`, `min_audio_loop_gain_frequency_hz` | Worst sampled G magnitude times minimum positive gain in dB, and its audio frequency. Requires audio band below half the minimum switching rate. |
+| `max_spectral_radius`, `max_decay_time_s` | Worst sampled local stability metrics. Require every value to be available; decay time requires every cycle to be stable. |
+| `worst_duty` | Dictionary keyed by extremum name. Ripple has two locations, `min_dc_gain` and `max_dc_gain`. Report the first sample tied within `1e-8` relative tolerance (also `1e-12` absolute for DC nonlinearity). The metric itself retains the actual extremum. |
+
+Incomplete coverage suppresses interval summaries. Inspect `diagnostics` for
+the cause. `Diagnostics.evaluations` counts distinct evaluated duties including
+continuation to idle, not the length of the restored sweep. For a symmetric
+range, N evaluations give 2N − 1 returned duties. For a range excluding idle,
+the sweep omits out-of-range continuation. Count finite `sweep.duties` for
+the number of returned points. `refinement_complete` indicates budget completion.
+`frequency_change_hz`, `dc_input_change`, `dc_gain_change` are absolute
+coarse/fine differences aligned to the sweep. The per-duty `converged` mask
+requires agreement within 0.01% for frequency, 0.1% for gain, 0.5% for slope
+and clearance, and offset change within 0.1% of the fine threshold clearance.
+These are resolution checks, not rigorous error bounds.
+
+`estimated_crossover_hz` and `estimated_phase_margin_rad` are duty-wise
+continuous-time diagnostics for G times dc_gain and pure delay. They require
+stable poles, positive DC loop gain above unity and a single detected
+downward unity crossing below half the switching rate. They ignore sampling
+and aliasing. Use the return map instead for local switching stability.

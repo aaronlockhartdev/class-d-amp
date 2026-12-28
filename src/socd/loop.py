@@ -1,0 +1,136 @@
+"""Physical circuits and per-analysis numerical defaults."""
+from dataclasses import dataclass, field, fields
+from typing import Literal
+
+import numpy as np
+from numpy.polynomial import polynomial as poly
+from numpy.typing import ArrayLike
+
+from ._branches import branches
+from ._characterize import characterize
+from ._symmetry import expand_branches, fold
+from .results import Characteristics, Solutions
+from .settings import _duties, _Precision, _real_array, _Settings
+
+
+@dataclass(frozen=True, eq=False)
+class Loop(_Settings):
+    """One feedback path or a broadcast batch, with immutable numerical defaults.
+
+    Supply real coefficients in ascending powers of s, excluding inversion and
+    delay. A matrix or delay vector preserves a batch axis, even for one row.
+    """
+    numerator: ArrayLike
+    denominator: ArrayLike
+    delay: ArrayLike = 0.
+    _single: bool = field(init=False, repr=False)
+
+    def __post_init__(self):
+        super().__post_init__()
+        num, den, delay = (_real_array(getattr(self, name), name).copy()
+                           for name in ("numerator", "denominator", "delay"))
+        if num.ndim not in (1, 2) or den.ndim not in (1, 2) or delay.ndim > 1 or np.any(delay < 0):
+            raise ValueError("expected coefficient vectors or matrices and nonnegative scalar or vector delay")
+        object.__setattr__(self, "_single", num.ndim == den.ndim == 1 and delay.ndim == 0)
+        num, den, delay = np.atleast_2d(num), np.atleast_2d(den), np.atleast_1d(delay)
+        n, = np.broadcast_shapes(num.shape[:1], den.shape[:1], delay.shape)
+        num_degree = np.max(np.where(num != 0, np.arange(num.shape[1]), -1), axis=1)
+        den_degree = np.max(np.where(den != 0, np.arange(den.shape[1]), -1), axis=1)
+        if np.any(den_degree < 0) or np.any(num_degree > den_degree):
+            raise ValueError("each transfer function must be proper with a nonzero denominator")
+        for name, value in (("numerator", num), ("denominator", den), ("delay", delay)):
+            array = np.broadcast_to(value, (n, *value.shape[1:]))
+            object.__setattr__(self, name, array[0] if self._single else array)
+
+    @property
+    def _circuits(self):
+        return np.atleast_2d(self.numerator), np.atleast_2d(self.denominator), np.atleast_1d(self.delay)
+
+    def _options(self, **overrides):
+        return _Settings(**{f.name: getattr(self, f.name) if overrides[f.name] is None else overrides[f.name]
+                            for f in fields(_Settings)})
+
+    def solve(self, duties: ArrayLike = 0.5, *, include_invalid: bool = False,
+              backend: str | None = None, precision: _Precision | None = None, stability: bool | None = None,
+              harmonics: int | None = None, frequency_range_hz: tuple[float, float] | None = None,
+              frequency_points: int | None = None, frequency_rtol: float | None = None,
+              waveform_points: int | None = None, max_logit_step: float | None = None,
+              cuda_batch_size: int | None = None, cuda_workspace_mib: int | None = None) -> Solutions:
+        """Find all detected modes, not just those connected to idle.
+
+        Duties must increase strictly inside (0, 1). Each branch retains its
+        source row. Check status for missing roots and unresolved brackets.
+        include_invalid also exposes rejected comparator waveforms.
+        """
+        settings = self._options(backend=backend, precision=precision, stability=stability, harmonics=harmonics,
+                                 frequency_range_hz=frequency_range_hz, frequency_points=frequency_points,
+                                 frequency_rtol=frequency_rtol, waveform_points=waveform_points,
+                                 max_logit_step=max_logit_step, cuda_batch_size=cuda_batch_size,
+                                 cuda_workspace_mib=cuda_workspace_mib)
+        h = _duties(duties).copy()
+        axis, folded = fold(h)
+        scan = settings._backend.scan(self._circuits, axis, settings)
+        n = len(scan.roots)
+        runs = branches(self._circuits, scan, settings, [axis] * n, include_invalid)
+        if h[-1] > .5:
+            runs = expand_branches(runs, [h] * n, [folded] * n)
+        codes = scan.status[0][:, np.searchsorted(scan.duties[0], folded)]
+        h.flags.writeable = False
+        return Solutions(h, runs, codes[0] if self._single else codes)
+
+    def characterize(self, duty_range: tuple[float, float] = (.05, .95), *,
+                     audio_band_hz: tuple[float, float] = (20., 20_000.),
+                     target_frequency_hz: float | None = None, mode: Literal["adaptive", "screen"] = "adaptive",
+                     max_evaluations: int = 500, duty_points: int = 9, min_duty_step: float = 1e-4,
+                     refinement_scale: float = 1., audio_points: int = 256,
+                     backend: str | None = None, precision: _Precision | None = None, stability: bool | None = None,
+                     harmonics: int | None = None, frequency_range_hz: tuple[float, float] | None = None,
+                     frequency_points: int | None = None, frequency_rtol: float | None = None,
+                     waveform_points: int | None = None, max_logit_step: float | None = None,
+                     cuda_batch_size: int | None = None, cuda_workspace_mib: int | None = None) -> Characteristics:
+        """Compare two resolutions and summarize one idle-connected mode per row.
+
+        A target selects the closest valid idle mode in Hz, not the most stable.
+        Check selection_required, full_duty_coverage and converged before ranking.
+        Screen samples a fixed grid. Adaptive also probes and refines intervals,
+        including changes in the selected mode's stability when enabled.
+        """
+        settings = self._options(backend=backend, precision=precision, stability=stability, harmonics=harmonics,
+                                 frequency_range_hz=frequency_range_hz, frequency_points=frequency_points,
+                                 frequency_rtol=frequency_rtol, waveform_points=waveform_points,
+                                 max_logit_step=max_logit_step, cuda_batch_size=cuda_batch_size,
+                                 cuda_workspace_mib=cuda_workspace_mib)
+        return characterize(self, settings, duty_range, audio_band_hz, target_frequency_hz, mode,
+                            max_evaluations, duty_points, min_duty_step, refinement_scale, audio_points)
+
+    @classmethod
+    def from_zpk(cls, zeros: ArrayLike, poles: ArrayLike, gain: ArrayLike, delay: ArrayLike = 0., *,
+                 backend: str = _Settings.backend, precision: _Precision = _Settings.precision,
+                 stability: bool = _Settings.stability,
+                 harmonics: int = _Settings.harmonics, frequency_points: int = _Settings.frequency_points,
+                 frequency_range_hz: tuple[float, float] = _Settings.frequency_range_hz,
+                 frequency_rtol: float = _Settings.frequency_rtol, waveform_points: int = _Settings.waveform_points,
+                 max_logit_step: float = _Settings.max_logit_step, cuda_batch_size: int | None = None,
+                 cuda_workspace_mib: int = _Settings.cuda_workspace_mib) -> "Loop":
+        """Build gain × ∏(s − zero) / ∏(s − pole), with roots in rad/s.
+
+        Vector roots are shared; matrix rows and gain/delay vectors broadcast.
+        Supply conjugate pairs within each row. Empty root vectors are allowed.
+        """
+        def coefficients(roots):
+            roots = np.asarray(roots, dtype=complex)
+            if roots.ndim not in (1, 2) or not len(np.atleast_2d(roots)) or not np.isfinite(roots).all():
+                raise ValueError("roots must be finite vectors or matrices")
+            values = np.stack([poly.polyfromroots(row) for row in np.atleast_2d(roots)])
+            if not np.allclose(values.imag, 0, atol=1e-12 * np.maximum(1., abs(values.real))):
+                raise ValueError("complex roots must occur in conjugate pairs")
+            return values.real[0] if roots.ndim == 1 else values.real
+
+        gain = _real_array(gain, "gain")
+        if gain.ndim > 1:
+            raise ValueError("gain must be a finite real scalar or vector")
+        return cls(gain[..., None] * coefficients(zeros), coefficients(poles), delay,
+                   backend=backend, precision=precision, stability=stability, harmonics=harmonics,
+                   frequency_range_hz=frequency_range_hz,
+                   frequency_points=frequency_points, frequency_rtol=frequency_rtol, waveform_points=waveform_points,
+                   max_logit_step=max_logit_step, cuda_batch_size=cuda_batch_size, cuda_workspace_mib=cuda_workspace_mib)

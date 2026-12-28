@@ -1,43 +1,49 @@
 # socd
 
-CPU-only steady-state simulation of self-oscillating Class-D amplifier loops,
-based on [Bruno Putzeys’ harmonic analysis](https://www.hypex.nl/media/3f/62/4a/1682342035/Globally%20modulated%20self-oscillating%20amplifier.pdf).
-Requires Python 3.13. Run `uv sync --locked` to install from this checkout.
+Simulation of self-oscillating Class-D amplifiers based on
+[Bruno Putzeys’ harmonic analysis](https://www.hypex.nl/media/3f/62/4a/1682342035/Globally%20modulated%20self-oscillating%20amplifier.pdf).
+Use Python 3.13 and `uv sync --locked` for CPU (NumPy and Numba).
+For experimental [CUDA acceleration](docs/backends.md) on Linux x86-64,
+install with `uv sync --locked --extra cuda` and pass `backend="cuda"` to `Loop` or either method.
 
 ```python
-from socd import simulate
+from socd import Loop
 
-# Historical notebook circuit: loaded LC filter and feedback network.
-result = simulate(
+loop = Loop(
     numerator=[0.18, 7.7088e-7, 7.2867168e-13],
-    denominator=[1.0, 1.178868e-5, 5.436534768e-11, 1.009909296e-16, 3.6725052672e-23],
+    denominator=[1, 1.178868e-5, 5.436534768e-11, 1.009909296e-16, 3.6725052672e-23],
     delay=160e-9,
-    duty_cycles=[0.1, 0.2, 0.3, 0.4, 0.5],
-    frequency_range_hz=(1e3, 1e6),
-    harmonics=300,
 )
-print((result.frequency_hz[0] / 1e3).round(2))
-# [233.19 341.9  404.76 438.52 449.24]
+idle, = loop.solve().branches  # This example has one valid mode.
+print(round(idle.frequency_hz.item()), idle.stable.item())  # 449239 True
+
+for branch in loop.solve([0.1, 0.2, 0.3, 0.4, 0.5]).branches:
+    print((branch.frequency_hz / 1000).round(2))  # [233.19 341.9 404.76 438.52 449.24]
+
+result = loop.characterize(duty_range=(0.05, 0.95))
+if result.full_duty_coverage and result.converged:
+    print(result.max_spectral_radius, result.worst_duty["max_spectral_radius"])
 ```
 
-Pass the transfer function from the switching node to the comparator input,
-**excluding** comparator inversion and the propagation delay. Coefficients
-are in ascending powers of `s`; delay is in seconds. For a batch, pass one
-coefficient row per loop and either one delay per loop or a shared scalar. A
-single coefficient row is shared across the batch. All output arrays have
-shape `(loops, duty_cycles)`, including for a single loop or duty cycle.
+Coefficients use ascending powers of `s`. Supply the switching-node-to-comparator
+path **without** inversion or delay. Delay is in seconds.
 
-- `frequency_hz`: highest downward crossing of zero on the unwrapped phase branch in the search band.
-- `dc_input`: normalized DC input offset, using the polarity of Putzeys’ Eq. (12) and Figure 11.
-- `dc_gain`: slope of normalized average output versus `dc_input` (`2 / (d dc_input / d duty)`), estimated from neighboring duties. Undefined gain is `NaN`.
-- `phase_margin_rad`: peak sampled phase in the nonnegative region immediately before that crossing. This is a property of the harmonic criterion, not a general stability margin.
+- `solve(duties=0.5)` finds all detected modes, including unstable ones.
+  Each branch has its own duty axis. Check `solutions.status` for missing or unresolved roots.
+- `characterize()` samples **5–95% duty** by default. If `selection_required`
+  is true, pass `target_frequency_hz` to select the nearest idle mode. Inspect
+  `result.branches` for alternatives. Sampling is not proof over every duty.
+- `Loop` and `Loop.from_zpk` broadcast circuit rows and delays. Numerical defaults
+  belong to the loop; override them per call, e.g. `loop.solve(harmonics=1000)`.
+  Use `stability=False` to skip return maps.
+- Opt into [guarded mixed precision](docs/backends.md#guarded-mixed-precision)
+  with `loop.characterize(backend="cuda", precision="mixed")`. Double precision is the default.
+- [Tune GPU batching](docs/backends.md#tuning-gpu-memory-and-throughput) with
+  `cuda_batch_size` and `cuda_workspace_mib` without reducing numerical resolution.
 
-No crossing found is reported as `NaN`, not proof the loop cannot oscillate.
-Check convergence by increasing `harmonics` and `frequency_points`, and choose
-a search band that covers the expected switching frequencies. This is not a
-transient simulator or an optimizer. The example is a historical regression
-case, not a reproduction of the paper’s reference circuit.
-See [Putzeys validation](docs/putzeys-validation.md) for the paper’s circuits,
-the 150 ns versus 160 ns discrepancy, and the time-domain cross-check.
+[Getting started](docs/index.md) · [API reference](docs/api.md) ·
+[Switching stability](docs/stability.md) · [Putzeys validation](docs/putzeys-validation.md)
 
-Run the tests with `uv run --locked python -m unittest discover -s tests`.
+Run tests with `uv run --locked python -W error -m unittest discover -s tests`.
+Preview the MkDocs site with `uvx mkdocs@1.6.1 serve` or build it with
+`uvx mkdocs@1.6.1 build --strict`.

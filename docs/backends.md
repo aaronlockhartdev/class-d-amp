@@ -1,0 +1,197 @@
+# Compute backends
+
+CPU is the default. Select CUDA with `Loop(num, den, backend="cuda")`
+or override the backend per call. Importing `socd` and constructing a `Loop` do not
+load Numba or CuPy. The first analysis may compile numerical kernels.
+
+## Experimental CUDA backend
+
+On Linux x86-64, use an NVIDIA GPU and a driver compatible with CUDA 13.
+The optional extra includes CuPy, NVRTC and the runtime, so no system CUDA
+toolkit is needed. Include the extra on subsequent `uv run` commands too.
+
+```bash
+uv sync --locked --extra cuda
+SOCD_TEST_CUDA=1 uv run --locked --extra cuda python -W error -m unittest discover -s tests
+```
+
+For an existing loop, call `loop.solve(backend="cuda")` or
+`loop.characterize(backend="cuda")`. Missing
+packages, driver errors or kernel failures propagate to the caller.
+
+**GPU work:** `solve()` and both characterization modes keep the
+double-precision harmonic tables on the GPU. CUDA sums the weighted edge
+responses, finds sign changes in either direction, and refines each bracket
+with one thread block. The same block computes DC input, implicit gain,
+slope and clearance, checking `waveform_points` phases on each side of the switching cycle.
+Only compact root records and failure flags return to the host. CPU and CUDA
+can differ in the last digits because their summation orders differ.
+
+**Adaptive grids:** The CPU schedules midpoint checks in breadth-first
+rounds, using the same refinement rules and independent per-row evaluation
+budgets as the CPU-only backend. CUDA evaluates the new duties at both
+resolutions without rebuilding or downloading the response tables. Rows
+can stop at different depths.
+
+**Complementary duties:** Before calling either backend, the interface
+maps each requested duty h to `min(h, 1-h)` and removes duplicates. This
+works for both methods, including asymmetric ranges and direct feedthrough.
+Only these canonical points and their continuation and refinement samples
+need harmonic analysis, branch linking and [return maps](stability.md).
+The interface restores the requested sides before fitting DC linearity
+and locating extrema. The duty budget counts actual evaluations, not copies.
+
+**Host work:** Mode selection, branch linking, stability and summary metrics
+run on the CPU. Stability uses compiled time-domain propagation and batches
+the eigenvalue calculations for the resolved cycles in each branch.
+
+## Guarded mixed precision
+
+Double precision is the default. Set `backend="cuda", precision="mixed"` on
+`Loop`, `Loop.from_zpk`, `solve` or `characterize` to speed up the initial
+search for sign changes. For example, compare
+`batch.characterize(backend="cuda", precision="mixed")` with the same call
+using `precision="double"`. No Tensor Cores are required. CPU calculations
+remain double precision for either setting.
+
+CUDA keeps the response table and weights in FP64. It computes tentative
+edge signs in FP32 and estimates rounding error from the sum of the absolute
+terms and the harmonic count. It recomputes uncertain or nonfinite sums,
+their neighbors and both endpoints of every candidate bracket in FP64.
+Root refinement, waveform checks, gain and stability never use FP32 values.
+For scans with at least 2²⁰ harmonics per frequency, the backend uses the
+double-precision scan directly.
+
+Mixed precision uses one extra byte per edge-grid cell for provisional signs.
+Benchmark your own workload: small scans or many nearly cancelling sums may
+not benefit. The FP64 rechecks sum in a different order from the default
+kernel, so results need not be bit-identical. Confirm borderline candidates
+in double precision. Neither setting detects crossings between grid points
+when the sampled signs do not change.
+
+## Tuning GPU memory and throughput
+
+Pass the whole population in one call. The backend splits it into batches
+without changing the output order. Two settings control the split:
+
+- `cuda_batch_size` caps circuits processed together, not threads per block.
+  Omit it to use the largest batch allowed by the workspace.
+- `cuda_workspace_mib` defaults to 128. Each of the combined response tables,
+  edge workspace and harmonic weights has this budget. The widest resonance
+  grid and adaptive duty budget affect how many rows fit. This is **not**
+  a cap on total VRAM: buffers coexist, and CuPy may reserve freed memory.
+
+For example, the default two-resolution tables without extra landmarks need
+`8 × (500 × 500 + 999 × 1001)` bytes per circuit. At 128 MiB that allows
+13 circuits; setting `cuda_batch_size=64` alone won't increase that.
+Raise the workspace to 640 MiB to fit 64 of those circuits. If even one
+row does not fit, increase the budget or reduce resolution. A GPU round
+supports at most 524,280 evaluated duties per row.
+
+Start with defaults, then time the same batch with e.g.
+`batch.characterize(backend="cuda", cuda_batch_size=64, cuda_workspace_mib=640)`.
+Try smaller batches for populations with very different refinement depths:
+the longest row determines the width of a GPU round. Use CuPy's current
+device context or `CUDA_VISIBLE_DEVICES` to select a GPU. Warm up after
+changing `waveform_points`, which specializes the refinement kernel.
+
+Tune batching separately from [sampling resolution](api.md#numerical-options).
+Changing batch limits should only affect resources, not accuracy. Fewer
+harmonics or coarser grids can miss modes or unstable intervals even when
+the sampled points pass the convergence checks. Keep full precision for
+finalists and compare against a denser run.
+
+## Screening an optimization population
+
+Pass a matrix of coefficients (or pole/zero rows) for each generation,
+rather than looping over candidates in Python. One call can also cover
+multiple load or delay corners per candidate; group the results by input
+row yourself. A sequential optimizer may have only one candidate ready.
+
+For a first pass, call `batch.characterize(mode="screen", backend="cuda")`.
+Check `full_duty_coverage`, `converged` and `selection_required` before
+comparing metrics. Unconverged candidates need more resolution, not
+necessarily rejection. Rerun finalists using adaptive sampling. Only use
+`stability=False` if you're not making stability decisions.
+
+The normal CPU suite runs the shared contract tests. `SOCD_TEST_CUDA=1` repeats
+them on the real GPU in both precision modes, including independent edge-voltage and analytic ramp
+checks, mixed batches, competing modes, absent roots and budget exhaustion.
+It also checks device tables against NumPy and forces a partial final block.
+GPU tests are opt-in and fail rather than skip when requested without CUDA.
+
+## Boundary for a new implementation
+
+The private `Backend` protocol and module registry live in
+`src/socd/_backends/__init__.py`. Register a module there, not in `Loop`.
+Load device dependencies only inside that backend. Do not silently switch
+backends when the requested device is unavailable.
+
+The interface validates inputs, broadcasts rows, folds complementary
+duties, links branches, restores the requested domain, checks coarse/fine
+agreement, computes weighted fits and extrema, and constructs the public
+results. A backend implements three operations:
+
+| Operation | Work |
+| --- | --- |
+| `scan` | Enumerate all crossings and check waveforms. Characterization also selects and refines a mode over two resolutions. |
+| `stability_arrays` | Refine cycles and classify return maps, or report skipped/unsupported points. |
+| `frequency_metrics` | Compute audio-band minima and continuous-time crossover diagnostics. Zero counts exclude failed rows. |
+
+Inputs and outputs are host NumPy arrays. A circuit batch is a tuple of
+numerator and denominator matrices and a delay vector. Broadcast rows can
+be read-only with zero stride. Keep the row axis even for one circuit.
+CPU and CUDA share scan planning, status classification and continuation.
+Both use the same adaptive scheduler. The CUDA kernels implement the same
+numerical criteria as the CPU.
+The scan returns one packed array per circuit with each root's duty, frequency,
+DC input, gain, slope, clearance and crossing direction, sorted by duty then
+frequency. Plain solves retain a scan status per duty even without roots.
+Characterization also returns coarse and fine selected metrics, with NaN
+padding and a separate duty budget per row. With stability enabled, each
+adaptive round computes return maps for new selected roots before scheduling
+the next round. The scan returns those maps' diagnostics aligned with the
+sorted duties. The interface reuses them and computes stability for the other
+roots when linking branches. Separate calls do not cache numerical results. Missing numerical
+values are NaN, never zero. Preserve the [status codes](api.md#solvestatus)
+and keep numerical convergence separate from waveform validity and stability.
+
+## Measuring end-to-end throughput
+
+From a checkout with the CUDA extra installed, run this with
+`PYTHONPATH=tests uv run --locked --extra cuda python`. It varies coefficients
+and delay for each row and includes both resolutions, transfers, branch
+linking and summary metrics. Initial JIT compilation is excluded.
+
+```python
+from statistics import median
+from timeit import repeat
+
+import numpy as np
+from test_simulator import DENOMINATOR, NUMERATOR
+from socd import Loop
+
+x = np.linspace(-1, 1, 128)
+num = np.tile(NUMERATOR, (len(x), 1))
+den = np.tile(DENOMINATOR, (len(x), 1))
+num[:, 1] *= 1 + .04*x
+den[:, 3] *= 1 - .02*x
+batch = Loop(num, den, 160e-9 + 15e-9*x)
+
+def analyze(backend, mode):
+    return batch.characterize(mode=mode, backend=backend)  # includes stability
+
+for mode in ("screen", "adaptive"):
+    cpu, gpu = analyze("cpu", mode), analyze("cuda", mode)
+    np.testing.assert_array_equal(cpu.sweep.status, gpu.sweep.status)
+    np.testing.assert_array_equal(cpu.sweep.stability_status, gpu.sweep.stability_status)
+    np.testing.assert_array_equal(cpu.converged, gpu.converged)
+    np.testing.assert_allclose(cpu.dc_gain_ripple_db, gpu.dc_gain_ripple_db, atol=1e-9)
+    for backend in ("cpu", "cuda"):
+        seconds = median(repeat(lambda: analyze(backend, mode), number=1, repeat=3))
+        print(mode, backend, round(len(x) / seconds), "loops/s")
+```
+
+Keep the band, harmonic count, stability flag and duty interval identical
+when comparing timings. Multipliers are unordered: a reordered conjugate
+pair is not a different cycle.
