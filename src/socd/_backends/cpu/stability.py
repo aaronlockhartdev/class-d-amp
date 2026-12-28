@@ -62,11 +62,19 @@ def _cycle(modes, duty, frequency, delay, matrix, points):
         # Free evolution, then correct the next event time at fixed threshold.
         jac *= np.exp(p * width)[:, None]
         for j in range(jac.shape[1]):
-            jac[:, j] -= velocity * np.sum(c * jac[:, j]) / slope
+            change = 0j
+            for k in range(p.size):
+                change += c[k] * jac[k, j]
+            for k in range(p.size):
+                jac[k, j] -= velocity[k] * change / slope
 
+    # Scalar accumulation avoids a temporary vector for every matrix element.
     for i in range(matrix.shape[0]):
         for j in range(matrix.shape[1]):
-            matrix[i, j] = np.sum(basis[:, i].conj() * jac[:, j])
+            value = 0j
+            for k in range(p.size):
+                value += basis[k, i].conjugate() * jac[k, j]
+            matrix[i, j] = value
     if not np.isfinite(matrix).all():
         return StabilityStatus.UNRESOLVED, None
     return None, 1 / period
@@ -146,6 +154,7 @@ def _matrix_cycle(model, duty, frequency, delay, matrix, points, voltage=None):
         return StabilityStatus.UNRESOLVED, None, None
     basis = np.linalg.qr(c[:, None], mode="complete")[0][:, 1:]
     jac = basis
+    lag_step = expm(aug * (delay / points)) if delay else None
     for start, end, u, width, transition in ((rise, fall, 1, high, h), (fall, rise, -1, low, l)):
         switch = lag[:n, :n] @ start - lag[:n, n] * u
         if constrained:
@@ -153,7 +162,7 @@ def _matrix_cycle(model, duty, frequency, delay, matrix, points, voltage=None):
         for x, drive, duration in ((start, -u, delay), (switch, u, width - delay)):
             if not duration:
                 continue
-            step = expm(aug * (duration / points))
+            step = lag_step if drive == -u else expm(aug * (duration / points))
             # Include the right limit of the bridge jump, not a continuous crossing.
             first = 0 if drive == u and (delay or d) else 1
             if not _polarity(step, x, c, drive, d, threshold, u, first, points, voltage or 0.):
@@ -178,10 +187,20 @@ def _polarity(step, x, c, drive, d, threshold, u, first, points, voltage):
     state[:x.size] = x
     state[-1] = voltage
     state[x.size] = drive
+    following = np.empty_like(state)
     for j in range(points):
-        if j >= first and not u * (np.sum(c * state[:x.size]) + d * drive - threshold) < 0:
-            return False
-        state = step @ state
+        if j >= first:
+            value = 0.
+            for k in range(x.size):
+                value += c[k] * state[k]
+            if not u * (value + d * drive - threshold) < 0:
+                return False
+        for k in range(state.size):
+            value = 0.
+            for i in range(state.size):
+                value += step[k, i] * state[i]
+            following[k] = value
+        state, following = following, state
     return True
 
 

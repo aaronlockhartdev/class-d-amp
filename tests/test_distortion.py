@@ -3,7 +3,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
-from reference_loops import AES_FIRST, NCORE, direct_input, fixture_loop
+from reference_loops import AES_FIRST, NCORE, direct_input, fixture_loop, reconstructed
 
 from socd import Amplifier, Intermodulation, Loop, SolverOptions
 
@@ -88,6 +88,21 @@ class DistortionTests(unittest.TestCase):
         self.assertAlmostEqual(measured.imd_db, -110.74, delta=.1)
         self.assertAlmostEqual(estimate.imd_db, measured.imd_db, delta=.3)
 
+    def test_population_matches_individual_spectra_on_ragged_grids(self):
+        factors = [1., 1., 1.2]
+        n, d, delay = reconstructed(NCORE)
+        batch = fixture_loop(n, d, delay*np.array(factors))
+        for mode in ("screen", "adaptive"):
+            check = batch.characterize((.1, .9), mode=mode, target_frequency_hz=500e3)
+            self.assertTrue(check.converged.all())
+            if mode == "adaptive":
+                self.assertTrue(np.isnan(check.sweep.duties).any())
+            for name, args in (("estimate_distortion", (6000., .5)), ("estimate_imd", ((19e3, 20e3), (.2, .2)))):
+                actual = getattr(check, name)(*args)
+                for row, factor in enumerate(factors):
+                    one = fixture_loop(n, d, delay*factor).characterize((.1, .9), mode=mode, target_frequency_hz=500e3)
+                    expected = getattr(one, name)(*args)
+                    np.testing.assert_allclose(actual.amplitudes[row], expected.amplitudes, rtol=1e-8, atol=1e-15)
     def test_invalid_rows_are_not_silent_successes(self):
         batch = fixture_loop([[1], [0]], [1, 1.5e-6, .5e-12], 300e-9)
         result = batch.characterize((.2, .8)).estimate_imd((19000, 20000), (.2, .2))

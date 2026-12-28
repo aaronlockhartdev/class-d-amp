@@ -9,7 +9,6 @@ from scipy.optimize import brentq, minimize_scalar
 from ._backends.cpu.stability import _classify_radius, periodic
 from ._backends.cpu.transient import matches_target
 from ._transient import _on_section, _positive
-from .loop import Loop
 from .results import (
     Classification,
     OperatingPoint,
@@ -48,6 +47,7 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
     constrained = None
     n = modes.b.size
     forcing = modes.input_b * voltage
+    scale = max(abs(threshold), abs(modes.d))
     left = null_space(modes.a.T)
     if left.size:
         # Project A mean(x) + B mean(u) + Br r = 0 onto the left nullspace.
@@ -61,11 +61,9 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
         constrained = .5 * (1 + mean)
         shift = np.zeros(n)
     else:
-        shift = np.linalg.solve(modes.a, -forcing)
-    scale = abs(threshold)
-    if constrained is None:
+        shift, rail = np.linalg.solve(modes.a, -np.column_stack((forcing, modes.b))).T
         for u in (-1, 1):
-            x = shift - np.linalg.solve(modes.a, modes.b * u)
+            x = shift + rail * u
             y = modes.c @ x + modes.d * u
             x = x * modes.scale
             scale = max(scale, abs(y))
@@ -76,9 +74,26 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
     unresolved = False
     pending = np.array([delay]) if delay else np.empty(0)
     c = modes.c
-    # Refine just this row, not its entire population. Only the AC path
-    # supplies the frequency seeds; the original states verify every orbit.
-    ac = Loop._feedback((modes,), False, delay)
+    offset = c @ shift - threshold
+    drive_scale = np.sum(abs(c * modes.b))
+
+    # Every intersection on this circuit uses the same frequency response table.
+    # Build it lazily: the seed sweep may have found all points already.
+    probe = None
+
+    def frequencies(duty):
+        nonlocal probe, unresolved
+        if probe is None:
+            options = settings
+            if constrained is not None:
+                # The direct term needs more harmonics to seed the local periodic solve.
+                options = replace(settings, harmonics=max(settings.harmonics, 3000))
+            circuit = tuple(x[row:row+1] for x in amp.loop._circuits)
+            probe = options._backend.prepare_probe(circuit, options)
+        roots, failed = probe(min(duty, 1 - duty))
+        if failed:
+            unresolved = True
+        return roots
 
     def orbit(h, seed):
         nonlocal unresolved
@@ -90,9 +105,8 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
             return np.nan, None
         x, level = result
         x = x + shift
-        error = level + c @ shift - threshold
-        amplitude = max(scale, np.sum(abs(c * x)))
-        amplitude = max(amplitude, abs(modes.d), np.sum(abs(c * modes.b)) / hz)
+        error = level + offset
+        amplitude = max(scale, np.sum(abs(c * x)), drive_scale / hz)
         if not np.isfinite(error) or not np.isfinite(amplitude):
             unresolved = True
             return np.nan, None
@@ -117,23 +131,17 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
                    for p in points):
             points.append(point)
 
-    def check_scan(result, i=0):
-        nonlocal unresolved
-        if np.any(np.atleast_2d(result.status)[i] == SolveStatus.NOT_CONVERGED):
-            unresolved = True
-        return [b for b in result.branches if b.loop_index == i]
-
     if constrained is not None:
-        # The direct term converges slowly. Give the local periodic solve a
-        # sufficiently close seed without relaxing its mode-jump guard.
-        fine = replace(settings, harmonics=max(settings.harmonics, 3000))
-        for branch in check_scan(ac.solve(constrained, options=fine)):
-            error, point = orbit(constrained, branch.frequency_hz.item())
+        for seed in frequencies(constrained):
+            error, point = orbit(constrained, seed)
             if np.isfinite(error) and point is None:
                 unresolved = True
             add(point)
     else:
-        for branch in check_scan(scan, row):
+        unresolved = np.any(np.atleast_2d(scan.status)[row] == SolveStatus.NOT_CONVERGED).item()
+        for branch in scan.branches:
+            if branch.loop_index != row:
+                continue
             h, f = branch.duties, branch.frequency_hz
             samples = [orbit(x, y) for x, y in zip(h, f, strict=True)]
             for _, point in samples:
@@ -147,9 +155,9 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
                 if j < h.size and duty == h[j]:
                     return samples[j]
                 estimate = np.interp(duty, h, f)
-                roots = check_scan(ac.solve(duty, options=settings))
-                if roots:
-                    seed = min((b.frequency_hz.item() for b in roots), key=lambda freq: abs(freq - estimate))
+                roots = frequencies(duty)
+                if roots.size:
+                    seed = roots[np.argmin(abs(roots - estimate))]
                     if .8 < seed / estimate < 1.25:
                         return orbit(duty, seed)
                 unresolved = True

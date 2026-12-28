@@ -78,6 +78,18 @@ class BackendContract(unittest.TestCase):
         np.testing.assert_array_equal(result.valid, [False, True, False])
         self.assertAlmostEqual(result.refined_frequency_hz[1], 250000)
 
+    def test_repeated_probes_match_full_scans(self):
+        loop = fixture_loop(*reconstructed(NCORE))
+        probe = self.settings._backend.prepare_probe(loop._circuits, self.settings)
+        for duty in (.5, .1, .3, .5):
+            frequencies, failed = probe(duty)
+            scan = loop.solve(duty, options=self.settings)
+            self.assertEqual(failed, scan.status.item() == SolveStatus.NOT_CONVERGED)
+            np.testing.assert_allclose(frequencies, [b.frequency_hz.item() for b in scan.branches], rtol=1e-9)
+        strict = replace(self.settings, frequency_rtol=1e-20)
+        roots, failed = strict._backend.prepare_probe(LOOP._circuits, strict)(.5)
+        self.assertTrue(failed)
+        self.assertFalse(roots.size)
     def test_common_input_modes(self):
         amp = direct_input(NCORE)
         result = amp.solve(input_voltage=.1, options=self.settings)
@@ -288,7 +300,7 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
             # Two rows per block for the two-resolution scan, then one last row.
             with patch.object(cuda, "_response", wraps=cuda._response) as response:
                 r = batch.characterize((.3, .7), options=replace(settings, cuda_batch_size=2), mode="screen")
-            self.assertEqual(response.call_count, 6)
+            self.assertEqual(response.call_count, 3)  # Nested grids share one response per block.
             ref = batch.characterize((.3, .7), options=replace(settings, backend="cpu"), mode="screen")
             np.testing.assert_allclose(r.sweep.frequency_hz, ref.sweep.frequency_hz, rtol=1e-9)
             np.testing.assert_array_equal(r.sweep.status, ref.sweep.status)

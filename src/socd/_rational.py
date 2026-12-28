@@ -35,7 +35,18 @@ def roots(row):
 
 
 def evaluate(s, row):
-    value = row[-1]
-    for root in roots(row):
-        value = value * (s - root)
+    """Evaluate one row or broadcast a batch over a shared frequency grid."""
+    if row.ndim == 1:
+        value = row[-1]
+        for root in roots(row):
+            value = value * (s - root)
+        return value
+    value = row[:, -1, None]
+    for root in row[:, :-1].T:
+        value = value * np.where(np.isfinite(root[:, None]), s - root[:, None], 1.)
     return value
+
+
+def response(s, num, den, delay):
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return evaluate(s, num) / evaluate(s, den) * np.exp(-s * np.asarray(delay)[:, None])

@@ -112,12 +112,6 @@ def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge):
 
 
 @njit(cache=True)
-def modal_segment(p, c, x, drive, voltage, threshold, decision, limit, tol, on_edge):
-    dt = _first(p, c, x, drive, threshold, decision, limit, tol, on_edge)
-    return dt, _advance(p, x, drive, min(dt, limit)) if dt > 0 else x
-
-
-@njit(cache=True)
 def _value(coeff, t):
     value = coeff[-1]
     for k in range(coeff.size - 2, -1, -1):
@@ -126,7 +120,7 @@ def _value(coeff, t):
 
 
 @njit(cache=True)
-def _window(terms, aug, x, drive, voltage, remaining, norm):
+def _window(terms, aug, x, drive, voltage, remaining, norm, offsets, columns):
     # Action of the augmented exponential on [x; drive; voltage]. With ||A dt||inf <= 4
     # the omitted tail is below 2*4**32/33! times the first increment's norm.
     dt = min(remaining, 4 / norm) if norm else remaining
@@ -134,7 +128,8 @@ def _window(terms, aug, x, drive, voltage, remaining, norm):
     for k in range(1, terms.shape[0]):
         for i in range(x.size):
             v = (aug[i, -2] * drive + aug[i, -1] * voltage) if k == 1 else 0.
-            for j in range(x.size):
+            for entry in range(offsets[i], offsets[i+1]):
+                j = columns[entry]
                 v += aug[i, j] * terms[k - 1, j]
             terms[k, i] = v * (dt / k)
     return dt
@@ -149,7 +144,7 @@ def _state(terms, fraction):
 
 
 @njit(cache=True)
-def matrix_segment(aug, c, x, drive, voltage, threshold, decision, limit, tol, on_edge):
+def matrix_segment(aug, c, x, drive, voltage, threshold, decision, limit, tol, on_edge, workspace):
     """First crossing in the real matrix exponential, including growing modes."""
     if not x.size:
         return (0. if decision * threshold < 0 else np.inf), x
@@ -176,26 +171,26 @@ def matrix_segment(aug, c, x, drive, voltage, threshold, decision, limit, tol, o
         if not np.isfinite(y[0]):
             return np.nan, x
         return dt, y
-    norm = np.max(np.sum(np.abs(aug[:-2, :-2]), axis=1))
-    terms = np.empty((33, x.size))
-    f = np.empty(terms.shape[0])
+    norm, offsets, columns, terms, f = workspace
     eps = 64 * np.finfo(np.float64).eps
     t = 0.
     for _ in range(8192):
-        dt = _window(terms, aug, x, drive, voltage, limit - t, norm)
-        if not dt > 0 or not np.isfinite(terms).all():
+        dt = _window(terms, aug, x, drive, voltage, limit - t, norm, offsets, columns)
+        if not dt > 0:
             return np.nan, x
         for k in range(f.size):
             value = 0.
             for j in range(x.size):
                 value += c[j] * terms[k, j]
+            if not np.isfinite(value):
+                return np.nan, x
             f[k] = decision * value
         f[0] -= decision * threshold
         noise = eps * (abs(threshold) + np.sum(np.abs(c * x)))
         if on_edge or (t == 0 and abs(f[0]) <= noise):
             f[0] = 0.
             on_edge = False
-        if not np.isfinite(f).all():
+        if not np.isfinite(f[0]):
             return np.nan, x
         if f[0] > 0:
             return (0. if t == 0 else np.nan), x
@@ -286,7 +281,13 @@ def matches_target(events, rises, last, delay, target):
 @njit(cache=True, nogil=True)
 def run(p, c, direct, delay, x, drive, pending, steps, duration, tol, max_events, target=None):
     # Specialize on array rank; a dispatcher argument leaves process-local keys in Numba's disk cache.
-    segment = modal_segment if p.ndim == 1 else matrix_segment
+    if p.ndim == 2:
+        # Only the nonzero state couplings recur in every Taylor coefficient.
+        a = p[:-2, :-2]
+        norm = np.max(np.sum(np.abs(a), axis=1)) if x.size else 0.
+        offsets = np.zeros(x.size + 1, np.int64)
+        offsets[1:] = np.cumsum(np.sum(a != 0, axis=1))
+        workspace = norm, offsets, np.nonzero(a)[1], np.empty((33, x.size)), np.empty(33)
     # Constant transport delay preserves FIFO order, even for sub-delay pulses.
     switches = [t for t in pending]
     head = 0
@@ -302,12 +303,18 @@ def run(p, c, direct, delay, x, drive, pending, steps, duration, tol, max_events
         bridge = switches[head] if head < len(switches) else np.inf
         change = steps[step + 1, 0] if step + 1 < len(steps) else np.inf
         deadline = min(bridge, change, duration)
-        dt, following = segment(p, c, x, drive, steps[step, 2], steps[step, 1] - direct * drive,
-                                decision, deadline - t, tol, on_edge)
+        threshold = steps[step, 1] - direct * drive
+        span = deadline - t
+        if p.ndim == 1:
+            dt = _first(p, c, x, drive, threshold, decision, span, tol, on_edge)
+            following = _advance(p, x, drive, min(dt, span)) if dt > 0 else x
+        else:
+            dt, following = matrix_segment(p, c, x, drive, steps[step, 2], threshold,
+                                           decision, span, tol, on_edge, workspace)
         if np.isnan(dt):
             status = TransientStatus.UNRESOLVED
             break
-        at = deadline if dt >= deadline - t else min(deadline, t + dt)
+        at = deadline if dt >= span else min(deadline, t + dt)
         crossing = np.isfinite(dt)
         jump = at == bridge and direct != 0
         if at == change or jump:

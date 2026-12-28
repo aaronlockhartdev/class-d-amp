@@ -7,7 +7,7 @@ from numpy.typing import ArrayLike
 
 from ._branches import branches
 from ._characterize import characterize
-from ._rational import evaluate, factors, system_rows
+from ._rational import factors, response, system_rows
 from ._state_space import Matrix, realizations
 from ._symmetry import expand_branches, fold
 from .results import (
@@ -87,11 +87,10 @@ class Loop:
         f = _real_array(frequency_hz, "frequency_hz")
         if f.ndim > 1 or np.any(f < 0):
             raise ValueError("expected a nonnegative frequency or frequency vector")
-        s = 2j * np.pi * f
-        with np.errstate(divide="ignore", invalid="ignore"):
-            response = np.array([evaluate(s, n) / evaluate(s, d) * np.exp(-s * t)
-                                 for n, d, t in zip(*self._circuits[:3], strict=True)])
-        return response[0] if self._single else response
+        values = response(2j * np.pi * f, *self._circuits[:3])
+        if f.ndim == 0:
+            values = values[:, 0]
+        return values[0] if self._single else values
 
     def _scan(self, axis, settings, **options):
         circuits = self._circuits

@@ -8,7 +8,7 @@ from scipy.fft import next_fast_len
 from scipy.interpolate import CubicHermiteSpline
 
 from ._backends.cpu.transient import run
-from ._rational import evaluate
+from ._rational import response
 from ._transient import _periodic_state, _positive
 from .results import Distortion, Intermodulation, TransientStatus
 from .settings import _band, _real_array
@@ -85,20 +85,28 @@ def estimate(result, lines):
     duties, inputs, gains = map(np.atleast_2d, (sweep.duties, sweep.dc_input, sweep.dc_gain))
     peaks = np.full((len(duties), lines.bins.size), np.nan)
     usable = np.atleast_1d(result.converged) & (lines.hz.max() < np.atleast_1d(result.min_frequency_hz)/2)
-    for i, (num, den, delay) in enumerate(zip(*result._feedback, strict=True)):
-        if not usable[i]:
-            continue
-        mask = np.isfinite(duties[i])
-        gain = gains[i, mask]
-        if not (gain > 0).all():
-            continue
-        curve = CubicHermiteSpline(2*duties[i, mask]-1, inputs[i, mask], 1/gain)
-        k = curve(0., 1)
-        residual = curve(modulation) - k * modulation
-        products = (2/count) * np.fft.rfft(residual)[lines.bins[n:]]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            feedback = evaluate(s, num) / evaluate(s, den) * np.exp(-s * delay)
-            peaks[i] = np.r_[lines.drive, abs(products / (feedback + k))]
+    usable &= ((gains > 0) | np.isnan(duties)).all(axis=1)
+    # Screened rows share a grid; adaptive rows need not. Batch identical splines
+    # and FFTs, bounding the temporary samples even for long two-tone periods.
+    if not usable.any():
+        return lines.result(peaks[0] if sweep.duties.ndim == 1 else peaks)
+    groups = {}
+    for i in np.flatnonzero(usable):
+        groups.setdefault(duties[i].tobytes(), []).append(i)
+    batch = max(1, 2**20 // count)
+    feedback = response(s, *result._feedback)
+    for group in groups.values():
+        width = np.isfinite(duties[group[0]]).sum()
+        x = 2*duties[group[0], :width] - 1
+        for start in range(0, len(group), batch):
+            rows = group[start:start+batch]
+            curve = CubicHermiteSpline(x, inputs[rows, :width], 1/gains[rows, :width], axis=1)
+            k = curve(0., 1)[:, None]
+            residual = curve(modulation) - k * modulation
+            products = (2/count) * np.fft.rfft(residual)[:, lines.bins[n:]]
+            peaks[rows, :n] = lines.drive
+            with np.errstate(divide="ignore", invalid="ignore"):
+                peaks[rows, n:] = abs(products / (feedback[rows] + k))
     return lines.result(peaks[0] if sweep.duties.ndim == 1 else peaks)
 
 
@@ -163,8 +171,9 @@ def measure(amp, lines, target, ramp, settle, cycles, options):
         raise ValueError("distortion requires at least two cycles and the CPU backend")
     duration, omega = cycles / lines.base, 2*np.pi*lines.hz[:lines.drive.size]
     peaks, rates, gaps = [], [], []
+    delays = amp._circuits[2]
     for i, idle in enumerate(amp._idle(target, options)):
-        model, delay = amp._systems[i], amp._circuits[2][i]
+        model, delay = amp._systems[i], delays[i]
         if lines.hz.max() >= idle.refined_frequency_hz.item()/2:
             raise ValueError("all lines must be below half the idle switching frequency")
         seed = _periodic_state(model, .5, idle.refined_frequency_hz.item(), delay,

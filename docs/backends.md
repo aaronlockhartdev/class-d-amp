@@ -33,7 +33,9 @@ can differ in the last digits because their summation orders differ.
 **Adaptive grids:** The CPU schedules midpoint checks in breadth-first
 rounds, using the same refinement rules and independent per-row evaluation
 budgets as the CPU-only backend. CUDA evaluates the new duties at both
-resolutions without rebuilding or downloading the response tables. Rows
+resolutions without rebuilding or downloading the response tables. On a
+regular grid both backends take the coarse table from the fine one. Extra
+resonance samples can break this nesting, so those grids are evaluated separately. Rows
 can stop at different depths.
 
 **Complementary duties:** Before calling either backend, the interface
@@ -131,11 +133,12 @@ backends when the requested device is unavailable.
 The interface validates inputs, broadcasts rows, folds complementary
 duties, links branches, restores the requested domain, checks coarse/fine
 agreement, computes weighted fits and extrema, and constructs the public
-results. A backend implements three operations:
+results. A backend implements four operations:
 
 | Operation | Work |
 | --- | --- |
 | `scan` | Enumerate all crossings and check waveforms. Characterization also selects and refines a mode over two resolutions. |
+| `prepare_probe` | Keep one circuit’s harmonic table for successive duty probes during a fixed-input search. Return frequencies and a failure flag, not a new sweep per probe. |
 | `stability_arrays` | Refine cycles and classify return maps, or report skipped/unsupported points. |
 | `frequency_metrics` | Compute audio-band minima and continuous-time crossover diagnostics. Zero counts exclude failed rows. |
 
@@ -174,16 +177,23 @@ from statistics import median
 from timeit import repeat
 
 import numpy as np
-from test_simulator import LOOP
+from reference_loops import AES_SECOND, fixture_loop, reconstructed
 from socd import Loop, SolverOptions
 
 x = np.linspace(-1, 1, 128)
-zeros = LOOP.zeros * (1 + .04*x[:, None])
-poles = LOOP.poles * (1 - .02*x[:, None])
-batch = Loop.from_zpk(zeros, poles, LOOP.gain, 160e-9 + 15e-9*x)
+loop = fixture_loop(*reconstructed(AES_SECOND))
+zeros = loop.zeros * (1 + .04*x[:, None])
+poles = loop.poles * (1 - .02*x[:, None])
+batch = Loop.from_zpk(zeros, poles, loop.gain, loop.delay*(1 + .05*x))
 
 def analyze(backend, mode):
-    return batch.characterize(mode=mode, options=SolverOptions(backend=backend))  # includes stability
+    return batch.characterize((.18, .82), mode=mode, target_frequency_hz=5e5,
+                              options=SolverOptions(backend=backend))
+
+def estimates(result):
+    return ([result.estimate_distortion(f, .5).thd_db for f in (1000, 6000)] +
+            [result.estimate_imd((19000, 20000), (a, a), bandwidth_hz=22000).imd_db
+             for a in (.15, .20)])
 
 for mode in ("screen", "adaptive"):
     cpu, gpu = analyze("cpu", mode), analyze("cuda", mode)
@@ -191,6 +201,8 @@ for mode in ("screen", "adaptive"):
     np.testing.assert_array_equal(cpu.sweep.stability_status, gpu.sweep.stability_status)
     np.testing.assert_array_equal(cpu.converged, gpu.converged)
     np.testing.assert_allclose(cpu.dc_gain_ripple_db, gpu.dc_gain_ripple_db, atol=1e-9)
+    estimates(gpu)  # warm up
+    print(mode, "four estimates (ms)", 1000 * median(repeat(lambda: estimates(gpu), number=1, repeat=3)))
     for backend in ("cpu", "cuda"):
         seconds = median(repeat(lambda: analyze(backend, mode), number=1, repeat=3))
         print(mode, backend, round(len(x) / seconds), "loops/s")
@@ -199,3 +211,63 @@ for mode in ("screen", "adaptive"):
 Keep the band, harmonic count, stability flag and duty interval identical
 when comparing timings. Multipliers are unordered: a reordered conjugate
 pair is not a different cycle.
+## Optimizer hot paths
+
+For a generation, batch candidate × load × tolerance rows. Screen once, then
+compute several distortion estimates from that result. Spend adaptive checks
+on a shortlist. Use driven switching tests on finalists, not as a substitute
+for cheap population-level screening.
+
+The example above gives these **warmed** timings on a Ryzen 7 9800X3D and
+RTX 4070 Ti (128 perturbed AES second-prototype loops, 18–82% duty, stability
+on, double precision, median of three). All rows converged. The last column
+is separate work on the CPU, not part of the throughput figures.
+
+| Mode | CPU loops/s | CUDA loops/s | Four estimates per batch |
+| --- | ---: | ---: | ---: |
+| Screen | 329 | 1,057 | 3.6 ms |
+| Adaptive | 132 | 339 | 4.2 ms |
+
+### Where the time goes
+
+Times below are for the **whole 128-row batch**. CUDA events measure kernels;
+CPU profiling measures host work. These are separate runs, not additive
+percentages. In particular, host time in CuPy `nonzero` and `get` includes
+waiting for device work. It is not all transfer overhead.
+
+| Computation | Screen / adaptive | Parallelism and limits |
+| --- | --- | --- |
+| Factored response tables | 54 / 52 ms GPU | **High, already CUDA**: independent circuit × harmonic × frequency. Largest screen kernel. Coarse and fine grids share samples. |
+| Edge sums | 10 / 58 ms GPU | **High, already CUDA**: duty × frequency, reducing over harmonics. Guarded mixed precision took about 6 / 24 ms including FP64 repairs. |
+| Bracket refinement, DC derivatives, waveform checks | 18 / 115 ms GPU | **High, already CUDA**: one block per bracket with parallel harmonic and phase work. Successive root iterations remain sequential. |
+| Return maps and eigenvalues | About 22 / 123 ms extra wall time with stability enabled | **High across cycles**: independent circuit × duty × mode. Currently CPU. At adaptive resolution, periodic solves and small eigensystems each took about 55 ms. Group by order and realization before considering batched GPU kernels. |
+| Adaptive scheduling, branch linking | CPU, workload dependent | **Moderate** across circuits; each round needs the previous samples. Multiple modes increase matching work. Avoid one host/device synchronization per candidate. |
+| Linearity, gain, frequency metrics and estimated THD/IMD | CPU | **High**, but little time to save here. Shared duty grids already batch spline evaluation and FFTs. Long common periods and dissimilar adaptive grids change this balance. |
+
+The most promising **new** GPU work for adaptive checking is the return map,
+including its small eigenvalue problems. Benchmark the full path against CPU
+before committing to a port: matrix sizes are small, and stability results
+are needed before scheduling the next round. For higher screen throughput,
+focus on the existing FP64 response kernel first. Changing the FP32 sign
+search cannot accelerate table generation.
+
+### Finalist-only work
+
+On the same host, one reconstructed Ncore amplifier with direct comparator
+injection and a 500 kHz target took about 67 ms for switched 1 kHz THD
+(0.25 peak) and 37 ms for 19/20 kHz IMD (0.1 peak each, 22 kHz bandwidth).
+Most time went into evolving the switching trajectory, not extracting the
+spectrum. Startup, overload recovery and these measurements have **high
+parallelism across independent trajectories**, but **low parallelism in time**:
+each event determines the next. Different event counts also cause GPU lanes
+to diverge. These operations currently run on CPU.
+
+Fixed-input enumeration at 0.1 took about 72 ms on that circuit. Within one
+search the backend reuses a frequency table for successive intersection
+probes. Separate circuits are independent; root finding on one branch is
+sequential. For a recovery constraint, reuse a known stable target with
+`amp.recovery` and reserve enumeration for investigating competing modes.
+
+These workloads are not a performance guarantee for arbitrary candidates.
+Profile again with the optimizer's actual rejection rate, orders, resonance
+landmarks and number of load corners.

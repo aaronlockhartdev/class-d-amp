@@ -8,9 +8,9 @@ from numba import njit
 from ..results import SolveStatus
 from .cpu import frequency_metrics, stability_arrays
 from .cpu.harmonics import _root_status
-from .cpu.scan import _continuation, _plan, _rounds, _select, _sorted
+from .cpu.scan import _continuation, _landmarks, _plan, _rounds, _select, _sorted
 
-__all__ = ["frequency_metrics", "scan", "stability_arrays"]
+__all__ = ["frequency_metrics", "prepare_probe", "scan", "stability_arrays"]
 
 try:
     import cupy as cp
@@ -63,6 +63,17 @@ def _response(module, params, grid, harmonics, landmarks):
         *params, grid, np.int32(width), np.int32(harmonics), np.int32(out.size), out,
     ))
     return out, grid, cp.asarray(lengths)
+
+
+def _tables(module, params, grids, landmarks):
+    # Landmark insertion can break the even-column nesting of the grids.
+    if len(grids) == 1 or any(x.size for x in landmarks):
+        return [_response(module, params, grid, h, landmarks) for grid, h in grids]
+    grid, harmonics = grids[0]
+    full = _response(module, params, *grids[1], landmarks)
+    coarse = (cp.ascontiguousarray(full[0][:, :harmonics, ::2]),
+              cp.ascontiguousarray(full[1][:, ::2]), cp.full(len(landmarks), grid.size, dtype=cp.int32))
+    return [coarse, full]
 
 
 def _crossings(module, params, table, grid, lengths, duties, count, settings):
@@ -134,6 +145,23 @@ def _collect(roots, bad, samples, starts, ends, parents, data, status, target, s
     return packed
 
 
+def prepare_probe(circuit, settings):
+    module = _module(settings.waveform_points)
+    grid, h = settings._grid(), settings.harmonics
+    landmarks = [_landmarks(circuit[0][0], circuit[1][0], *settings.frequency_range_hz, h)]
+    _, _, params = next(_blocks(circuit, [(grid, h)], landmarks, 1, 0, settings))
+    table = _response(module, params, grid, h, landmarks)
+
+    def probe(duty):
+        # The FP64 edge kernel reads full eight-duty tiles.
+        duties = cp.asarray([[duty, 0., 0., 0., 0., 0., 0., 0.]])
+        roots, bad = _crossings(module, params, *table, duties, np.int32(1), settings)
+        valid = roots[np.isfinite(roots[:, 1])]
+        return valid[np.isfinite(valid[:, 4]), 1], bool(bad.item() or len(valid) != len(roots))
+
+    return probe
+
+
 def scan(circuits, duties, settings, *, target=np.nan, mode=None, budget=500,
          min_duty_step=1e-4, refinement_scale=1.):
     seed, grids, landmarks, result = _plan(circuits, duties, settings, mode, budget)
@@ -142,7 +170,7 @@ def scan(circuits, duties, settings, *, target=np.nan, mode=None, budget=500,
     blocks = _blocks(circuits, grids, landmarks, seed.size, budget if adaptive else 0, settings)
     for start, stop, params in blocks:
         # Both resolutions stay resident across all midpoint refinement rounds.
-        tables = [_response(module, params, grid, h, landmarks[start:stop]) for grid, h in grids]
+        tables = _tables(module, params, grids, landmarks[start:stop])
         samples = result.duties[start:stop]
         data = result.metrics[:, :, start:stop]
         status = result.status[:, start:stop]

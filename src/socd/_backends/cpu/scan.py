@@ -30,6 +30,18 @@ def _landmarks(num, den, low, high, harmonics=1):
     return np.unique(points[(points >= low) & (points <= high)])
 
 
+def prepare_probe(circuit, settings):
+    num, den, delay = (x[0] for x in circuit[:3])
+    landmarks = _landmarks(num, den, *settings.frequency_range_hz, settings.harmonics)
+    table = _prepare(num, den, delay, settings._grid(), landmarks, settings.harmonics, settings.frequency_rtol)
+
+    def probe(duty):
+        status = np.empty(1, np.int8)
+        roots, = _sample_round(table, np.array([duty]), status, settings.waveform_points)
+        return roots[np.isfinite(roots[:, 3]), 0], status[0] == SolveStatus.NOT_CONVERGED
+
+    return probe
+
 def _plan(circuits, duties, settings, mode, budget):
     nums, dens, delays = circuits[:3]
     grid = settings._grid()
@@ -44,7 +56,9 @@ def _plan(circuits, duties, settings, mode, budget):
     harmonics = settings.harmonics
     grids = [(grid, harmonics)]
     if mode is not None:
-        grids.append((np.geomspace(grid[0], grid[-1], 2 * grid.size - 1), 2 * harmonics + 1))
+        fine = np.geomspace(grid[0], grid[-1], 2 * grid.size - 1)
+        fine[::2] = grid  # Exactly nested: shared samples need only one table evaluation.
+        grids.append((fine, 2 * harmonics + 1))
     landmarks = [_landmarks(n, d, *settings.frequency_range_hz, grids[-1][1]) for n, d in zip(nums, dens)]
     n = delays.size
     samples = np.full((n, budget), np.nan)
@@ -224,12 +238,16 @@ def _continuation(step, first, end, parents):
 @njit(cache=True)
 def _evaluate_round(num, den, delay, grid, fine, landmarks, harmonics, rtol, points, samples,
                     data, status, target, first, end, parents, workspace):
-    tables = [_prepare(num, den, delay, grid, landmarks, harmonics, rtol, workspace, first == 0)]
+    nested = data.shape[0] == 2 and not landmarks.size
+    tables = [_prepare(num, den, delay, grid, landmarks, harmonics, rtol, workspace, first == 0 and not nested)]
     if data.shape[0] == 2:
         rest = workspace[tables[0][6].size:]
         tables.append(_prepare(num, den, delay, fine, landmarks, 2 * harmonics + 1, rtol, rest, first == 0))
-    for level in range(len(tables)):
-        records = _sample_round(tables[level], samples[first:end], status[level, first:end], points)
+        if nested and first == 0:
+            coarse_response, fine_response = tables[0][6], tables[1][6]
+            coarse_response[:] = fine_response[:harmonics, ::2]
+    for level, table in enumerate(tables):
+        records = _sample_round(table, samples[first:end], status[level, first:end], points)
         if len(tables) == 2:
             for step in range(first, end):
                 j, anchor = _continuation(step, first, end, parents)

@@ -1,4 +1,5 @@
 """Private compute contract. Only host arrays cross the backend boundary."""
+from collections.abc import Callable
 from importlib import import_module
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
@@ -39,6 +40,10 @@ class Backend(Protocol):
              target: float = np.nan, mode: str | None = None, budget: int = 500,
              min_duty_step: float = 1e-4, refinement_scale: float = 1.) -> Scan:
         """Scan canonical duties <= 0.5. Characterization also selects a mode at two resolutions."""
+        ...
+
+    def prepare_probe(self, circuit: Circuits, settings: "SolverOptions") -> Callable[[float], tuple[np.ndarray, bool]]:
+        """One circuit, many successive canonical duties. Return valid frequencies and a failure flag."""
         ...
 
     def stability_arrays(self, circuits: Circuits, duties: np.ndarray, frequencies: np.ndarray,

@@ -2,7 +2,6 @@
 from operator import index
 
 import numpy as np
-from numpy.polynomial.polynomial import polyval
 
 from ._branches import branches, selected_sweep
 from ._symmetry import expand_branches, expand_grid, fold
@@ -89,26 +88,19 @@ def characterize(loop, settings, bounds, audio, target, mode, budget,
         locations[name] = shape(np.where(valid, h[rows, tied.argmax(axis=1)], np.nan))
         return shape(np.where(valid, value, np.nan))
 
-    residual = np.full_like(h, np.nan)
-    ripple = np.full(len(rows), np.nan)
-    count_inside = (~padding).sum(axis=1)
-    for i in rows:
-        if not coverage[i]:
-            continue
-        m = count_inside[i]
-        duty = h[i, :m]
-        dc, gain = fine[1:3, i, :m]
-        # Trapezoid weights prevent dense adaptive samples dominating the fit.
-        weights = np.sqrt(np.diff(np.r_[duty[0], (duty[:-1] + duty[1:]) / 2, duty[-1]]))
-        x = (duty - low) / (high - low)
-        fit = np.polynomial.polynomial.polyfit(x, dc, 1, w=weights)
-        residual[i, :m] = abs(dc - polyval(x, fit))
-        if not (np.isfinite(gain) & (gain > 0)).all():
-            continue
-        ripple[i] = 20 * np.log10(gain.max() / gain.min())
+    # Normalized endpoints are ±1/2, so trapezoidal weights sum to one and
+    # the weighted mean of x is zero. Repeated right endpoints add no area.
+    x = np.where(padding, .5, (h - low) / (high - low) - .5)
+    dc = np.where(padding, 0., fine[1])
+    intercept = np.trapezoid(dc, x, axis=1)
+    slope = np.trapezoid(x*dc, x, axis=1) / np.trapezoid(x*x, x, axis=1)
+    residual = abs(fine[1] - intercept[:, None] - slope[:, None]*x)
 
-    extremum("min_dc_gain", fine[2])
-    extremum("max_dc_gain", fine[2], True)
+    minimum = np.atleast_1d(extremum("min_dc_gain", fine[2]))
+    maximum = np.atleast_1d(extremum("max_dc_gain", fine[2], True))
+    ripple = np.full(len(rows), np.nan)
+    positive = minimum > 0
+    ripple[positive] = 20*np.log10(maximum[positive] / minimum[positive])
     locations["min_audio_loop_gain_db"] = shape(np.where(
         np.isfinite(audio_gain), locations["min_dc_gain"], np.nan
     ))
