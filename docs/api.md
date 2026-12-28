@@ -15,7 +15,15 @@ times in seconds, phases in radians. The two switching levels are −1 and +1.
   Supply complex roots in conjugate pairs. Gain is the leading coefficient
   ratio, not necessarily the DC gain. An empty root list is allowed.
 
-Both constructors broadcast rows. A root or coefficient vector is shared;
+- `Loop.from_state_space(A, B, C, D=0., delay=0.)` accepts real continuous-time
+  SISO systems, `dx/dt = A x + B u`, `y = C x + D u`. As above, u is the
+  bridge level; supply the path **before** inversion and delay. Use square
+  `A (n,n)`, vectors `B (n,)` and `C (n,)`, and scalar D. A B column, C row
+  and 1×1 D are also accepted. Prepend a batch axis to any of these shapes;
+  a two-dimensional column B or row C denotes one system. To make a batch
+  of one unambiguous, use `A (1,n,n)` or a length-one delay vector.
+
+All three constructors broadcast rows. A root or coefficient vector is shared;
 a matrix gives one set per row. A scalar gain or delay is shared, a vector
 gives one value per row. Length-one batches broadcast without losing the batch
 axis. All rows share the duty grid and numerical options. For unequal orders
@@ -30,9 +38,28 @@ loops = Loop.from_zpk([-1e5], [[-2e5, -3e5], [-3e5, -4e5]], [1e5, 2e5], 160e-9)
 assert loops.solve().status.shape == (2, 1)
 ```
 
+The harmonic search uses the equivalent rational path
+`G(s) = C (sI − A)⁻¹ B + D`, including on CUDA. The time-domain calculations
+keep the original states, including modes invisible at the output. A
+transfer function alone cannot recover a physical circuit's internal states.
+Use explicit matrices if those matter. Scaling and polynomial conditioning
+still limit high-order harmonic searches.
+
+```python
+from socd import Loop, SolveStatus
+
+# An integrator and instantaneous positive feedback (Figure 4).
+loop = Loop.from_state_space([[0.]], [1e6], [1.], D=-1.)
+branch, = loop.solve([0.3, 0.5]).branches
+assert branch.status[0] == SolveStatus.NO_DC_EQUILIBRIUM
+assert round(branch.refined_frequency_hz[1]) == 250000
+trace = loop.transient(20e-6, initial=(branch, 1))
+assert trace.final_state.x.shape == (1,)
+```
+
 ### Numerical options
 
-Both constructors accept these keyword-only defaults. Pass the same keywords
+All constructors accept these keyword-only defaults. Pass the same keywords
 to `solve` or `characterize` to override them without changing the loop.
 An omitted or `None` method option inherits the loop's value.
 
@@ -58,7 +85,7 @@ Reduce the batch or worker count if memory is constrained.
 
 ## Methods
 
-Both operations evaluate each pair of complementary duties once per circuit.
+`solve` and `characterize` evaluate each pair of complementary duties once per circuit.
 For the linear feedback path driven by ±1, exchanging pulse widths inverts
 the waveform and shifts its time origin. The DC input changes sign; the gain,
 frequency, smaller incoming slope, clearance and return-map spectrum do not.
@@ -92,7 +119,7 @@ are heuristic, not physical mode labels.
 
 `loop.characterize(duty_range=(0.05, 0.95), *, audio_band_hz=(20, 20000), target_frequency_hz=None, mode="adaptive", max_evaluations=500, ...) -> Characteristics`
 
-Both methods use the same root search. Each call runs independently.
+`solve` and `characterize` use the same root search. Each call runs independently.
 Characterization selects the valid idle root closest to `target_frequency_hz`
 (a positive scalar shared by all rows). The target does not impose stability
 or constrain the frequency away from idle. Without a target, multiple valid
@@ -148,6 +175,16 @@ peak between probes can still go undetected. Competing modes are evaluated
 at the sampled duties but do not drive refinement; select one with
 `target_frequency_hz` to refine it instead.
 
+### transient
+
+`loop.transient(duration, *, threshold=None, initial="rest", initial_output=1, time_tol_s=1e-15, max_events=100_000, backend=None) -> Transient | list[Transient]`
+
+Run for a positive duration in seconds. This CPU-only analysis searches for
+events in time without assuming a frequency, duty, or steady state.
+See [transient simulation](transients.md) for threshold polarity, initialization,
+batching, numerical limits and the `Transient`, `TransientState`, `TransientStatus`
+and `Waveform` fields.
+
 ## Sweep
 
 Branch measurements have shape `(D,)` even for one sample. The selected
@@ -158,7 +195,7 @@ for different sample counts; mask by `np.isfinite(sweep.duties[i])`.
 
 | Field | Interpretation |
 | --- | --- |
-| `status`, `valid` | SolveStatus and whether it is OK. This is a sampled waveform check, not a stability guarantee. |
+| `status`, `valid` | SolveStatus and whether it is OK. Sampled polarity and DC balance are necessary, not a stability guarantee. |
 | `frequency_hz` | Harmonic switching frequency. |
 | `dc_input` | Mean minus the common comparator edge voltage (Putzeys Eq. 12 polarity). The solver averages the two edge voltages to avoid bias from finite root tolerance. |
 | `dc_gain` | Incremental output/input ratio: 2 divided by the derivative of dc_input with duty. Implicit differentiation includes the change of frequency. NaN for undefined slopes or discontinuities. |
@@ -187,6 +224,17 @@ mismatch and test comparator polarity at `waveform_points` samples per interval.
 | `INVALID_WAVEFORM` | Incorrect sampled polarity, slope or clearance. |
 | `AMBIGUOUS` | Characterization needs an idle selection. `solve()` returns all modes instead. |
 | `BRANCH_LOST` | Candidate outside continuation window or duty not reached after failure. Also used at padded slots. |
+| `NO_DC_EQUILIBRIUM` | Harmonic candidate with no periodic mean state. Not a valid operating point. |
+
+A repeatable state requires `A mean(x) = −B (2h − 1)`. An ideal integrator
+driven directly by the bridge therefore requires 50% duty. An internal
+integrator with local feedback need not impose this restriction. When DC
+balance fails the harmonic curve stays visible, but `valid` is false,
+periodic initialization is rejected and characterization cannot report full
+coverage. This check applies even with `stability=False`. At idle, half-wave
+antisymmetry selects the zero-mean orbit; an integrator may also allow other
+DC offsets. The harmonic `dc_gain` is not a physical small-signal gain if
+neighboring duties require a bias input that the model does not have.
 
 ### StabilityStatus
 
@@ -196,7 +244,8 @@ mismatch and test comparator polarity at `waveform_points` samples per interval.
 | `UNSTABLE` | Above 1 by more than 1e-6. |
 | `MARGINAL` | Within 1e-6 of 1. Linearization is inconclusive. |
 | `INVALID_WAVEFORM` | Harmonic or time-domain waveform or edge polarity failed. |
-| `UNSUPPORTED_LOOP` | Not strictly proper, not a supported minimal stable simple-pole model, or modal factorization failed. |
+| `NO_DC_EQUILIBRIUM` | The candidate would drift in at least one state. |
+| `UNSUPPORTED_LOOP` | No continuous comparator section (e.g. a pure direct gain) or realization failed. |
 | `UNSUPPORTED_DELAY` | Delay reaches or exceeds a switching interval. |
 | `UNRESOLVED` | Failed local period refinement, nearly tangent crossing, or numerical failure. Check harmonic resolution and conditioning. |
 | `SKIPPED` | Stability disabled, or no cycle available to analyze. |

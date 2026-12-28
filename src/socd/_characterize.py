@@ -33,8 +33,8 @@ def characterize(loop, settings, bounds, audio, target, mode, budget,
     seed = np.unique(seed)
     backend = settings._backend
     axis, folded = fold(seed)
-    scan = backend.scan(circuits, axis, settings, target=target, mode=mode, budget=budget,
-                        min_duty_step=min_duty_step, refinement_scale=refinement_scale)
+    scan = loop._scan(axis, settings, target=target, mode=mode, budget=budget,
+                      min_duty_step=min_duty_step, refinement_scale=refinement_scale)
     h, data, codes, count, complete = scan[:5]
     idle = np.argmax(h == .5, axis=1)
     rows = np.arange(h.shape[0])
@@ -64,7 +64,8 @@ def characterize(loop, settings, bounds, audio, target, mode, budget,
     margin = np.where(padding, np.nan, np.take_along_axis(margin, indices, axis=1))
     base, fine = data
     df, dv, dg = abs(fine[:3] - base[:3])
-    agreement = ((df <= 1e-4 * fine[0]) & (dv <= 1e-3 * fine[4]) & np.isfinite(dg)
+    agreement = ((codes == SolveStatus.OK).all(axis=0)
+                 & (df <= 1e-4 * fine[0]) & (dv <= 1e-3 * fine[4]) & np.isfinite(dg)
                  & (dg <= 1e-3 * abs(fine[2]))
                  & np.isclose(base[3:5], fine[3:5], rtol=5e-3, atol=0).all(axis=0))
     converged = complete & (agreement | padding).all(axis=1)

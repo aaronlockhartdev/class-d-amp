@@ -56,7 +56,25 @@ class BackendContract(unittest.TestCase):
         np.testing.assert_allclose(result.frequency_hz, 1e6 * h * (1 - h), atol=40)
         np.testing.assert_allclose(result.dc_input, 2 * h - 1, atol=1e-10)
         np.testing.assert_allclose(result.dc_gain, 1, atol=1e-9)
-        np.testing.assert_array_equal(result.stability_status, StabilityStatus.UNSUPPORTED_LOOP)
+        drift = StabilityStatus.NO_DC_EQUILIBRIUM
+        np.testing.assert_array_equal(result.stability_status, [drift, StabilityStatus.STABLE, drift])
+        np.testing.assert_array_equal(result.valid, [False, True, False])
+        self.assertAlmostEqual(result.refined_frequency_hz[1], 250000)
+
+    def test_state_space_hidden_mode_survives_both_scans(self):
+        # The invisible second state cannot affect switching times but grows
+        # by exp(p*T) over a cycle. Reducing the transfer function loses it.
+        a = [np.diag([-1e5, p]) for p in (-2e5, 1e5)]
+        loop = Loop.from_state_space(a, [1e5, 0], [1, 0], delay=1e-6, **self.settings)
+        for br, pole in zip(loop.solve().branches, (-2e5, 1e5), strict=True):
+            np.testing.assert_allclose(br.spectral_radius, np.exp(pole / br.refined_frequency_hz))
+        for mode in ('screen', 'adaptive'):
+            r = loop.characterize((.4, .6), mode=mode)
+            for i, pole in enumerate((-2e5, 1e5)):
+                np.testing.assert_allclose(r.sweep.spectral_radius[i],
+                                           np.exp(pole / r.sweep.refined_frequency_hz[i]), rtol=1e-8)
+            self.assertTrue(r.sweep.stable[0, 0])
+            self.assertFalse(r.sweep.stable[1, 0])
 
     def test_ambiguity_reverse_crossing_and_rejected_candidate(self):
         loop = Loop(*reconstructed(NCORE))
@@ -297,7 +315,8 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
             loop = Loop([1e6, -1], [0, 1], backend="cuda", harmonics=3000)
             ref = loop.characterize()
             mixed = loop.characterize(precision="mixed")
-            self.assertTrue(mixed.full_duty_coverage)
+            self.assertFalse(mixed.full_duty_coverage)
+            self.assertFalse(mixed.converged)
             self.assertEqual(len(mixed.branches), 1)
             np.testing.assert_array_equal(mixed.sweep.duties, ref.sweep.duties)
             np.testing.assert_allclose(mixed.sweep.frequency_hz, ref.sweep.frequency_hz, rtol=1e-7)

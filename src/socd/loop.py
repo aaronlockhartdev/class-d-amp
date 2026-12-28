@@ -8,8 +8,16 @@ from numpy.typing import ArrayLike
 
 from ._branches import branches
 from ._characterize import characterize
+from ._state_space import Matrix
 from ._symmetry import expand_branches, fold
-from .results import Characteristics, Solutions
+from .results import (
+    Characteristics,
+    Solutions,
+    SolveStatus,
+    Sweep,
+    Transient,
+    TransientState,
+)
 from .settings import _duties, _Precision, _real_array, _Settings
 
 
@@ -24,6 +32,7 @@ class Loop(_Settings):
     denominator: ArrayLike
     delay: ArrayLike = 0.
     _single: bool = field(init=False, repr=False)
+    _systems: tuple[Matrix | None, ...] = field(init=False, repr=False)
 
     def __post_init__(self):
         super().__post_init__()
@@ -34,6 +43,7 @@ class Loop(_Settings):
         object.__setattr__(self, "_single", num.ndim == den.ndim == 1 and delay.ndim == 0)
         num, den, delay = np.atleast_2d(num), np.atleast_2d(den), np.atleast_1d(delay)
         n, = np.broadcast_shapes(num.shape[:1], den.shape[:1], delay.shape)
+        object.__setattr__(self, "_systems", (None,) * n)
         num_degree = np.max(np.where(num != 0, np.arange(num.shape[1]), -1), axis=1)
         den_degree = np.max(np.where(den != 0, np.arange(den.shape[1]), -1), axis=1)
         if np.any(den_degree < 0) or np.any(num_degree > den_degree):
@@ -44,11 +54,69 @@ class Loop(_Settings):
 
     @property
     def _circuits(self):
-        return np.atleast_2d(self.numerator), np.atleast_2d(self.denominator), np.atleast_1d(self.delay)
+        return (np.atleast_2d(self.numerator), np.atleast_2d(self.denominator),
+                np.atleast_1d(self.delay), self._systems)
+
+    @classmethod
+    def from_state_space(cls, A: ArrayLike, B: ArrayLike, C: ArrayLike, D: ArrayLike = 0.,
+                         delay: ArrayLike = 0., **settings) -> "Loop":
+        """Real SISO x' = A x + B u, y = C x + D u, before inversion and delay.
+
+        A is square; B and C are vectors (or a column and a row). A leading
+        batch axis broadcasts with D and delay. State coordinates are preserved.
+        """
+        a, b, c, d = (_real_array(x, name).copy() for x, name in zip((A, B, C, D), "ABCD"))
+        n = a.shape[-1] if a.ndim else 0
+        if d.shape[-2:] == (1, 1):
+            d = d[..., 0, 0]
+        if a.ndim not in (2, 3) or a.shape[-2] != n or d.ndim > 1:
+            raise ValueError("expected square A and scalar or vector D")
+        if b.shape[-2:] == (n, 1):
+            b = b[..., 0]
+        if c.shape[-2:] == (1, n):
+            c = c[..., 0, :]
+        if b.ndim not in (1, 2) or c.ndim not in (1, 2) or b.shape[-1] != n or c.shape[-1] != n:
+            raise ValueError("expected one input B and one output C matching A")
+        batch = np.broadcast_shapes(a.shape[:-2], b.shape[:-1], c.shape[:-1], d.shape)
+        shape = batch or (1,)
+        arrays = (np.broadcast_to(x, (*shape, *tail)) for x, tail in
+                  ((a, (n, n)), (b, (n,)), (c, (n,)), (d, ())))
+        systems = tuple(Matrix.balanced(*row) for row in zip(*arrays, strict=True))
+        num, den = np.array([s.coefficients() for s in systems]).transpose(1, 0, 2)
+        loop = cls(num if batch else num[0], den if batch else den[0], delay, **settings)
+        object.__setattr__(loop, "_systems", systems if batch else systems * len(loop._systems))
+        return loop
+
+    def _scan(self, axis, settings, **options):
+        circuits = self._circuits
+        scan = settings._backend.scan(circuits, axis, settings, **options)
+        # Harmonics omit DC; keep drifting candidates for inspection only.
+        for i, system in enumerate(self._systems):
+            balanced = circuits[1][i, 0] != 0 if system is None else system.dc_ok
+            if balanced:
+                continue
+            status = scan.status[:, i]
+            status[(status == SolveStatus.OK) & (scan.duties[i] != .5)] = SolveStatus.NO_DC_EQUILIBRIUM
+        return scan
 
     def _options(self, **overrides):
         return _Settings(**{f.name: getattr(self, f.name) if overrides[f.name] is None else overrides[f.name]
                             for f in fields(_Settings)})
+
+    def transient(self, duration: float, *, threshold: ArrayLike | None = None,
+                  initial: str | Sweep | tuple[Sweep, int] | TransientState | list = "rest",
+                  initial_output: int = 1, time_tol_s: float = 1e-15, max_events: int = 100_000,
+                  backend: str | None = None) -> Transient | list[Transient]:
+        """Free-running CPU simulation; batches return one event trace per circuit.
+
+        Threshold is a constant or (time, level) steps starting at zero. If omitted,
+        use zero at rest or retain the initial state's threshold. Start from rest,
+        a solved branch (with sample index for a sweep), or a previous final_state.
+        """
+        from ._transient import simulate
+
+        return simulate(self, duration, threshold, initial, initial_output, time_tol_s, max_events,
+                        self.backend if backend is None else backend)
 
     def solve(self, duties: ArrayLike = 0.5, *, include_invalid: bool = False,
               backend: str | None = None, precision: _Precision | None = None, stability: bool | None = None,
@@ -69,7 +137,7 @@ class Loop(_Settings):
                                  cuda_workspace_mib=cuda_workspace_mib)
         h = _duties(duties).copy()
         axis, folded = fold(h)
-        scan = settings._backend.scan(self._circuits, axis, settings)
+        scan = self._scan(axis, settings)
         n = len(scan.roots)
         runs = branches(self._circuits, scan, settings, [axis] * n, include_invalid)
         if h[-1] > .5:

@@ -30,7 +30,7 @@ Use `sweep.duties` directly as the horizontal axis. The DC gain at each root
 includes the effect of changing switching frequency. It does not depend on
 having adjacent duty samples. If several idle modes exist, inspect
 `solutions.branches` before choosing a target for characterization.
-See [competing modes](stability.md).
+See [competing modes](stability.md). Use [transient simulation](transients.md) to see which mode the circuit enters from rest or after a disturbance.
 
 ## Which duties are checked?
 
@@ -45,7 +45,7 @@ samples both endpoints, and reports the full interval. For the normalized
 Choose the limits to match the intended output swing.
 
 The ±1 model is symmetric: a 70% duty pulse is a shifted, inverted 30% pulse.
-Both methods solve the pair once and reverse the sign of the DC input for
+`solve` and `characterize` solve the pair once and reverse the sign of the DC input for
 the upper duty. The returned sweep still includes both points.
 
 ```python

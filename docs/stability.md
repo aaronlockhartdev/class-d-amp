@@ -71,9 +71,17 @@ drive u its value after t seconds is `u + (x − u) exp(p t)`. The comparator
 observes a weighted sum of these states, with row vector C determined by
 the partial fractions of G. A sign change of C does not change the section.
 
+For explicit matrices or paths unsuitable for the diagonal fast path, use the
+augmented exponential `exp([[A, B], [0, 0]] t)` acting on `[x, u]`. This works
+without inverting A or finding independent eigenvectors. Compose the delayed
+segments into the affine map `x_next = P x + q` and solve `(I − P) x = q`.
+At idle use the half-period equation `(I + P_half) x = −q_half` instead.
+The comparator sees the incoming level at each edge, so the voltage mismatch
+is `C (x_fall − x_rise) + 2D`. Check the outgoing side of the jump separately.
+
 During each interval the old drive persists for the propagation delay, then
-the new drive acts until the next event. For interval length w, the
-fixed-time state derivative is the diagonal matrix E of `exp(p w)`. If v is
+the new drive acts until the next event. For interval length w the fixed-time
+state derivative is E = exp(A w), diagonal for the modal path. If v is
 the state velocity immediately before the next decision, its time shift is
 `dt = −(C E dx)/(C v)`. The corrected perturbation is:
 
@@ -92,11 +100,14 @@ multiplier magnitude describes asymptotic decay **per cycle**. Compare
 
 ## Scope and checks
 
-- The modal calculation assumes a minimal, strictly proper rational path
-  with distinct left-half-plane poles. Direct terms, integrators, unstable
-  poles, repeated or very close poles (relative spacing below 1e-5) and
-  detected cancellations are unsupported. Use the harmonic solver alone
-  for those cases. The modal calculation uses NumPy, not SciPy.
+- Minimal, strictly proper loops with well-conditioned, distinct stable poles
+  use the modal fast path. Other coefficient inputs use a scaled companion
+  matrix. Explicit state-space models always use their supplied dynamics,
+  even when the transfer function would cancel an unstable pole.
+- The general path uses SciPy matrix exponentials and supports repeated,
+  closely spaced, unstable and zero poles. A failed DC balance, singular
+  periodic solve, grazing contact or jump-only reversal does not yield a
+  regular return map. Check the [status codes](api.md#stabilitystatus).
 - Delay must be shorter than **both** intervals. Otherwise multiple output
   events could be pending and the filter state alone is insufficient.
 - The local period correction is limited to 0.1% of the starting period.
@@ -109,3 +120,6 @@ multiplier magnitude describes asymptotic decay **per cycle**. Compare
 - These are local, constant-input results. They do not model clipping,
   pole knockout, saturation, startup or large disturbances. An unwanted
   stable mode merits a reachability test, not an automatic hardware verdict.
+
+[Transient simulation](transients.md) checks individual startup and overload
+scenarios. Its event search does not hold the switching intervals fixed.

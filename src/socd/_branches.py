@@ -56,6 +56,9 @@ def branches(circuits, scan, settings, grids, include_invalid=False):
             row = np.asarray(run).T
             circuit = tuple(x[i:i + 1] for x in circuits)
             codes = np.where(np.isfinite(row[4:5]), SolveStatus.OK, SolveStatus.INVALID_WAVEFORM).astype(np.int8)
+            cols = np.searchsorted(scan.duties[i], row[0])
+            drift = scan.status[-1, i, cols] == SolveStatus.NO_DC_EQUILIBRIUM
+            codes[0, drift & (codes[0] == SolveStatus.OK)] = SolveStatus.NO_DC_EQUILIBRIUM
             if scan.timing is None:
                 timing = settings._backend.stability_arrays(
                     circuit, row[:1], row[1:2], codes, settings.stability, settings.waveform_points,
@@ -63,7 +66,6 @@ def branches(circuits, scan, settings, grids, include_invalid=False):
                 values = [x[0] for x in timing]
             else:
                 # Only the selected mode drove refinement. Evaluate other roots once.
-                cols = np.searchsorted(scan.duties[i], row[0])
                 other = scan.metrics[-1, 0, i, cols] != row[1]
                 values = [x[i, cols] for x in scan.timing]
                 if other.any():

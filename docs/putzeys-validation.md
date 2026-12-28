@@ -27,6 +27,12 @@ For both delays and loads, the tests independently propagate each pole of the ci
 
 For `H(s) = 1 - 10⁶/s`, Fourier samples of the direct term land at the midpoint of each jump. The comparator sees the left limits instead: −1 at the rising edge and +1 at the falling edge for a unit direct term. The solver applies that correction before finding the crossing (Eq. 8). The independent time-domain result is `f = 10⁶ h(1-h) Hz`: at idle that is 250 kHz, and the solver gives 249.966 kHz at 3,000 harmonics. The residual error is from truncating the integrator’s harmonic sum.
 
+The off-idle curve assumes the integrator sees a zero-mean error: a bias
+cancels the mean bridge drive. The free-running model here changes only the
+comparator threshold, not the integrator input. For this circuit it flags
+off-idle harmonic points as `NO_DC_EQUILIBRIUM`. Both the transient and
+the refined return map reproduce 250 kHz at idle.
+
 ## Higher-order reconstructions
 
 The reference loops (`tests/reference_loops.py`) fit **published model plots**, not bench data. They are useful for testing the solver against sharp phase changes and multiple modes. They are not unique identifications of the amplifiers. The AES paper describes the prototypes in §6 and explicitly omits design details in §9.
@@ -48,7 +54,7 @@ uv run --no-project --with scipy python tests/fit_loops.py
 uv run --locked python -W error -m unittest discover -s tests
 ```
 
-The fit script (`tests/fit_loops.py`) prints parameters without overwriting fixtures. Only refitting needs SciPy. To try a circuit directly:
+The fit script (`tests/fit_loops.py`) prints parameters without overwriting fixtures. To try a circuit directly:
 
 ```sh
 PYTHONPATH=tests uv run --locked python - <<'PY'
@@ -74,7 +80,7 @@ The regression tests (`tests/test_reference_loops.py`) predict the absolute loop
 | Fig. 16, first prototype | 0.0091 | 0.0190 |
 | Fig. 20, second prototype | 0.0045 | 0.0068 |
 
-For [Putzeys' Ncore white paper](https://www.hypex.nl/media/41/a4/c1/1697639958/Ncore%20Technology.pdf), the fit assumes the §5.2 magnitude and §5.3 NC1200 prototype phase plots describe comparable loops, and interprets the black trace as idle. These assumptions are not confirmed by the paper. The wide search returns three idle modes; characterization without a target reports `selection_required`; separate bands isolate the reported ~26 and ~500 kHz crossings. Both pass an independent periodic step-response edge check. The crossings are visible in the fit data, not independent hardware validation. The model does not implement active stabilization or establish which mode is reachable after clipping.
+For [Putzeys' Ncore white paper](https://www.hypex.nl/media/41/a4/c1/1697639958/Ncore%20Technology.pdf), the fit assumes the §5.2 magnitude and §5.3 NC1200 prototype phase plots describe comparable loops, and interprets the black trace as idle. These assumptions are not confirmed by the paper. The wide search returns three idle modes; characterization without a target reports `selection_required`; separate bands isolate the reported ~26 and ~500 kHz crossings. Both pass an independent periodic step-response edge check. The crossings are visible in the fit data, not independent hardware validation. The [overload test](transients.md#overload-and-recovery) checks one release trajectory in this fitted model. The model omits active stabilization, so the result does not predict hardware recovery.
 
 ## Philips UcD patent
 

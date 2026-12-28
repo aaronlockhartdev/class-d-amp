@@ -9,7 +9,7 @@ def frequency_metrics(circuits, frequencies, gains, counts, audio, audio_points=
     crossover, margin = np.full((2, *frequencies.shape), np.nan)
     audio_gain, audio_frequency = np.full((2, len(counts)), np.nan)
     audio_grid = np.geomspace(*audio, audio_points)
-    for i, (num, den, delay) in enumerate(zip(*circuits)):
+    for i, (num, den, delay) in enumerate(zip(*circuits[:3])):
         m = counts[i]
         f, gain = frequencies[i, :m], gains[i, :m]
         if not m or not (np.isfinite(gain) & (gain > 0)).all():

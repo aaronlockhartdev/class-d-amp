@@ -4,11 +4,13 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 import numpy as np
 
+from .._state_space import Matrix
+
 if TYPE_CHECKING:
     from ..settings import _Settings
 
-type Circuits = tuple[np.ndarray, np.ndarray, np.ndarray]  # numerator, denominator, delay
 type Arrays = tuple[np.ndarray, ...]
+type Circuits = tuple[np.ndarray, np.ndarray, np.ndarray, tuple[Matrix | None, ...]]
 
 
 class Scan(NamedTuple):

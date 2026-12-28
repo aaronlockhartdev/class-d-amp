@@ -1,7 +1,8 @@
 # Compute backends
 
 CPU is the default. Select CUDA with `Loop(num, den, backend="cuda")`
-or override the backend per call. Importing `socd` and constructing a `Loop` do not
+or override the backend per call. [Transient simulation](transients.md) currently requires `backend="cpu"`.
+Importing `socd` and constructing a `Loop` do not
 load Numba or CuPy. The first analysis may compile numerical kernels.
 
 ## Experimental CUDA backend
@@ -35,7 +36,7 @@ can stop at different depths.
 
 **Complementary duties:** Before calling either backend, the interface
 maps each requested duty h to `min(h, 1-h)` and removes duplicates. This
-works for both methods, including asymmetric ranges and direct feedthrough.
+works for `solve` and `characterize`, including asymmetric ranges and direct feedthrough.
 Only these canonical points and their continuation and refinement samples
 need harmonic analysis, branch linking and [return maps](stability.md).
 The interface restores the requested sides before fitting DC linearity
@@ -138,8 +139,10 @@ results. A backend implements three operations:
 | `stability_arrays` | Refine cycles and classify return maps, or report skipped/unsupported points. |
 | `frequency_metrics` | Compute audio-band minima and continuous-time crossover diagnostics. Zero counts exclude failed rows. |
 
-Inputs and outputs are host NumPy arrays. A circuit batch is a tuple of
-numerator and denominator matrices and a delay vector. Broadcast rows can
+The circuit batch contains numerator and denominator matrices, a delay vector,
+and one optional balanced state-space realization per row. The harmonic kernels
+only consume the first three. The shared CPU return-map code uses the fourth
+to retain the supplied states. Broadcast rows can
 be read-only with zero stride. Keep the row axis even for one circuit.
 CPU and CUDA share scan planning, status classification and continuation.
 Both use the same adaptive scheduler. The CUDA kernels implement the same

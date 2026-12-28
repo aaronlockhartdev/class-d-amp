@@ -26,7 +26,7 @@ def _module(points):
 
 
 def _blocks(circuits, grids, landmarks, duties, budget, settings):
-    nums, dens, delays = circuits
+    nums, dens, delays = circuits[:3]
     leading = dens.shape[1] - 1 - np.argmax(dens[:, ::-1] != 0, axis=1)
     direct = np.zeros(delays.size)
     rows = np.flatnonzero(leading < nums.shape[1])
@@ -46,7 +46,7 @@ def _blocks(circuits, grids, landmarks, duties, budget, settings):
     for start in range(0, delays.size, step):
         stop = min(start + step, delays.size)
         num, den, delay, feedthrough = (
-            cp.asarray(np.ascontiguousarray(x[start:stop])) for x in (*circuits, direct)
+            cp.asarray(np.ascontiguousarray(x[start:stop])) for x in (*circuits[:3], direct)
         )
         params = num, np.int32(num.shape[1]), den, np.int32(den.shape[1]), delay, feedthrough
         yield start, stop, params

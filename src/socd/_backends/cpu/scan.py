@@ -6,8 +6,9 @@ from numpy.polynomial.polynomial import polyroots
 from ...results import SolveStatus
 from ...settings import _track
 from .. import Scan
+from .dynamics import _realization
 from .harmonics import _edge_grid, _response, _solve_duty
-from .stability import _analyze, _empty_timing, _realization
+from .stability import _analyze, _empty_timing
 
 
 def _landmarks(num, den, low, high, harmonics=1):
@@ -30,7 +31,7 @@ def _landmarks(num, den, low, high, harmonics=1):
 
 
 def _plan(circuits, duties, settings, mode, budget):
-    nums, dens, delays = circuits
+    nums, dens, delays = circuits[:3]
     grid = settings._grid()
     seed = _track(duties, settings.max_logit_step)
     if mode is None:
@@ -61,9 +62,9 @@ def _rounds(circuits, result, start, stop, duties, adaptive, points, min_duty_st
     ends = result.evaluations[start:stop]
     starts = np.zeros_like(ends)
     parents = np.empty((*result.duties[start:stop].shape, 2), dtype=np.int64)
-    nums, dens, delays = circuits
+    nums, dens, delays = circuits[:3]
     if result.timing is not None:
-        modes = [_realization(nums[i], dens[i]) for i in range(start, stop)]
+        modes = [_realization(nums[i], dens[i], circuits[3][i]) for i in range(start, stop)]
     while np.any(starts < ends):
         yield starts, ends, parents
         if not adaptive:
@@ -91,7 +92,7 @@ def _rounds(circuits, result, start, stop, duties, adaptive, points, min_duty_st
 
 def scan(circuits, duties, settings, *, target=np.nan, mode=None, budget=500,
          min_duty_step=1e-4, refinement_scale=1.):
-    nums, dens, delays = circuits
+    nums, dens, delays = circuits[:3]
     _, grids, landmarks, result = _plan(circuits, duties, settings, mode, budget)
     grid, harmonics = grids[0]
     adaptive = mode == "adaptive"

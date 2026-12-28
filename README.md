@@ -2,9 +2,9 @@
 
 Simulation of self-oscillating Class-D amplifiers based on
 [Bruno Putzeys’ harmonic analysis](https://www.hypex.nl/media/3f/62/4a/1682342035/Globally%20modulated%20self-oscillating%20amplifier.pdf).
-Use Python 3.13 and `uv sync --locked` for CPU (NumPy and Numba).
+Use Python 3.13 and `uv sync --locked` for CPU (NumPy, Numba and SciPy).
 For experimental [CUDA acceleration](docs/backends.md) on Linux x86-64,
-install with `uv sync --locked --extra cuda` and pass `backend="cuda"` to `Loop` or either method.
+install with `uv sync --locked --extra cuda` and pass `backend="cuda"` to `Loop`, `solve` or `characterize`.
 
 ```python
 from socd import Loop
@@ -33,9 +33,13 @@ path **without** inversion or delay. Delay is in seconds.
 - `characterize()` samples **5–95% duty** by default. If `selection_required`
   is true, pass `target_frequency_hz` to select the nearest idle mode. Inspect
   `result.branches` for alternatives. Sampling is not proof over every duty.
-- `Loop` and `Loop.from_zpk` broadcast circuit rows and delays. Numerical defaults
-  belong to the loop; override them per call, e.g. `loop.solve(harmonics=1000)`.
+- `Loop`, `Loop.from_zpk` and [`Loop.from_state_space`](docs/api.md#loop)
+  broadcast circuit rows and delays. State-space inputs retain their physical
+  coordinates. Override numerical defaults per call, e.g. `loop.solve(harmonics=1000)`.
   Use `stability=False` to skip return maps.
+- [`transient(duration=1e-3)`](docs/transients.md) runs from rest, a solved branch
+  or a saved state. Inspect switching times directly or sample the feedback waveform.
+  This method requires the CPU backend.
 - Opt into [guarded mixed precision](docs/backends.md#guarded-mixed-precision)
   with `loop.characterize(backend="cuda", precision="mixed")`. Double precision is the default.
 - [Tune GPU batching](docs/backends.md#tuning-gpu-memory-and-throughput) with

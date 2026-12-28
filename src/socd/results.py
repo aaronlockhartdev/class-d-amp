@@ -4,6 +4,8 @@ from enum import IntEnum
 
 import numpy as np
 
+from ._state_space import Matrix
+
 type Value = float | np.ndarray
 type Flag = bool | np.ndarray
 
@@ -22,6 +24,7 @@ class SolveStatus(IntEnum):
     INVALID_WAVEFORM = 3
     AMBIGUOUS = 4
     BRANCH_LOST = 5
+    NO_DC_EQUILIBRIUM = 6
 
 
 class StabilityStatus(IntEnum):
@@ -40,6 +43,7 @@ class StabilityStatus(IntEnum):
     UNSUPPORTED_DELAY = 5
     UNRESOLVED = 6
     SKIPPED = 7
+    NO_DC_EQUILIBRIUM = 8
 
 
 @dataclass(frozen=True)
@@ -68,7 +72,7 @@ class Sweep:
 
     @property
     def valid(self) -> Flag:
-        """Passed the harmonic waveform test; not a stability or convergence claim."""
+        """Passed sampled waveform and DC balance checks, not necessarily stable."""
         return self.status == SolveStatus.OK
 
     @property
@@ -127,3 +131,65 @@ class Characteristics:
     branches: list[Sweep]
     has_competitor: Flag
     has_stable_competitor: Flag
+
+
+class TransientStatus(IntEnum):
+    """OK means the requested time was reached, not that the circuit oscillates."""
+
+    OK = 0
+    UNRESOLVED = 1
+    EVENT_LIMIT = 2
+
+
+@dataclass(frozen=True)
+class TransientState:
+    """State coordinates, bridge level, comparator threshold and pending toggle delays."""
+
+    x: np.ndarray
+    output: int
+    threshold: float
+    pending_s: np.ndarray
+
+
+@dataclass(frozen=True)
+class Waveform:
+    time_s: np.ndarray
+    output: np.ndarray
+    feedback: np.ndarray
+    threshold: np.ndarray
+
+
+@dataclass(frozen=True)
+class Transient:
+    """Events in seconds. Periods and duty use complete rising-to-rising bridge cycles."""
+
+    status: TransientStatus
+    duration_s: float
+    initial_state: TransientState
+    final_state: TransientState
+    comparator_times_s: np.ndarray
+    switching_times_s: np.ndarray
+    switching_levels: np.ndarray
+    poles: np.ndarray
+    _weights: np.ndarray
+    _steps: np.ndarray
+    _system: Matrix | None
+
+    @property
+    def periods_s(self):
+        return np.diff(self.switching_times_s[self.switching_levels == 1])
+
+    @property
+    def frequency_hz(self):
+        return 1 / self.periods_s
+
+    @property
+    def duty(self):
+        rise = np.flatnonzero(self.switching_levels == 1)[:-1]
+        return (self.switching_times_s[rise + 1] - self.switching_times_s[rise]) / self.periods_s
+
+    def sample(self, sample_rate_hz: float) -> Waveform:
+        """Sample the analytical trajectory on [0, duration_s), after simultaneous events."""
+        from ._transient import sample
+
+        return sample(self, sample_rate_hz)
