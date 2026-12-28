@@ -48,6 +48,72 @@ exceed the favorable scale endpoint, so volume can exceed one.
 adaptive estimate and reports startup and clipping separately. A positive
 `difference_db` means the estimate was optimistic.
 
+## GPU efficiency on shiro
+
+Use an otherwise idle NVIDIA GPU 0 with an NVML board-energy counter. These
+experiments do not write to the convergence study. A worker is a Python
+thread with its own nonblocking CUDA stream, not a separate GPU context.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=8
+uv run --locked --group search --extra cuda python -m experiments.gpu_efficiency runs
+uv run --locked --group search --extra cuda python -m experiments.gpu_efficiency --live --order 10
+```
+
+The first command replays NSGA-II generations 63 and 64 for seeds 229–232,
+twice per configuration after warmup. It checks feasibility and all saved
+measurements against the original checkpoints outside the timed region.
+`pipeline=1` uses two workers but serializes scans, so only CPU work can
+overlap the next scan. `--precision mixed` uses socd's existing guarded
+edge-sign search. The second command runs eight independent four-generation
+NSGA-II searches, including archive and checkpoint writes to a temporary
+directory. It checks every population against the serial search. Neither
+benchmark includes adaptive or switching verification.
+
+RTX 4070 Ti, Ryzen 7 9800X3D, double precision, 128 candidates per batch.
+Entries are candidates/s; energy is GPU board energy, excluding the host.
+
+| Workload | Serial | Pipelined | 2 streams | 4 streams | 8 streams | mJ/candidate, serial → 4 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Order 3 replay | 1,322 | 1,536 | 1,483 | 1,542 | 1,509 | 74 → 71 |
+| Order 6 replay | 675 | 745 | 764 | 776 | 767 | 137 → 129 |
+| Order 10 replay | 406 | 451 | 463 | 470 | 464 | 209 → 196 |
+| Order 10 live | 553 | — | 622 | 659 | 658 | 169 → 157 |
+
+The early live generations and late replays have different populations and
+branch counts. Compare columns within a row. Treat small differences as
+noise. Two to four independent searches are a useful starting point.
+
+A second live run gave 555, 621, 649 and 665 candidates/s respectively.
+In both live runs, concurrent searches produced the same candidate coordinates
+as serial searches. Test more seeds and larger budgets before treating the
+small throughput difference between four and eight workers as significant.
+
+On one fixed order-10 population (seed 231, generation 64), comparing
+`25e8ef3` with `ffe39c4` on the idle machine, the average interval between
+starts of successive warmed scans dropped from 528 to 317 ms. The fraction
+with a kernel executing rose from 56% to 87% even **without** concurrency.
+
+For profiling, run the first Python command under `nsys profile --sample=none
+--cpuctxsw=none --trace=cuda,nvtx --export=sqlite` with `--repeats 1`.
+Each timed region has an NVTX label. Kernel busy fraction is the union of
+kernel intervals divided by elapsed time; overlapping streams count once.
+On the order-10 replay it rose from 85% to 95% with four workers. One serial
+batch took 317 ms: 161 ms refining brackets and checking waveforms, 86 ms
+building responses, 15 ms summing edges, and 0.32 ms in CUDA copies. This
+is not achieved SM occupancy or a measurement of DRAM saturation. Nsight
+Compute counters were restricted on this machine.
+
+A separate prototype used scaled FP32 complex products for the initial
+response, a magnitude guard, and fresh FP64 evaluations at uncertain signs
+and bracket endpoints. It passed the replay checks but is **not** a solver
+option. At order 10 the response kernel saved 26 ms and the FP64 rechecks
+cost 24 ms extra per batch. Four-worker throughput changed from 483 to 487
+candidates/s versus existing mixed precision. The same experiment helped
+orders 3 and 6 more (1,543 → 2,319 and 803 → 890). These tests cover only
+the fixed post-filter family; they do not establish reliable bracketing on
+arbitrary feedback paths.
+
 ## First two checkpoints (RTX 4070 Ti)
 
 [Per-run data](convergence-2048.csv) · [Paired finalist checks](finalists-2048.csv).
