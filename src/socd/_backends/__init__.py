@@ -7,7 +7,7 @@ import numpy as np
 from .._state_space import Matrix
 
 if TYPE_CHECKING:
-    from ..settings import _Settings
+    from ..settings import SolverOptions
 
 type Arrays = tuple[np.ndarray, ...]
 type Circuits = tuple[np.ndarray, np.ndarray, np.ndarray, tuple[Matrix | None, ...]]
@@ -35,7 +35,7 @@ class Scan(NamedTuple):
 class Backend(Protocol):
     """Operations take whole batches, including broadcast (zero-stride) inputs."""
 
-    def scan(self, circuits: Circuits, duties: np.ndarray, settings: "_Settings", *,
+    def scan(self, circuits: Circuits, duties: np.ndarray, settings: "SolverOptions", *,
              target: float = np.nan, mode: str | None = None, budget: int = 500,
              min_duty_step: float = 1e-4, refinement_scale: float = 1.) -> Scan:
         """Scan canonical duties <= 0.5. Characterization also selects a mode at two resolutions."""

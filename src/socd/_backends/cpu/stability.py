@@ -92,7 +92,7 @@ def _matrix_cycle(model, duty, frequency, delay, matrix, points, voltage=None):
 
     def pulse(width, u):
         end = expm(aug * (width - delay))
-        transition = end[:n, :n] @ lag[:n, :n]
+        transition = np.einsum("ij,jk->ik", end[:n, :n], lag[:n, :n])
         shift = u * (end[:n, n] - end[:n, :n] @ lag[:n, n])
         if constrained:
             shift += voltage * (end[:n, -1] + end[:n, :n] @ lag[:n, -1])
@@ -110,7 +110,7 @@ def _matrix_cycle(model, duty, frequency, delay, matrix, points, voltage=None):
             fall = -rise
         else:
             l, r = pulse(low, -1)
-            closure = eye - l @ h
+            closure = eye - np.einsum("ij,jk->ik", l, h)
             rhs = l @ q + r
             if constrained:
                 # Mean balance fixes duty; the rising threshold fixes the free state offset.
@@ -164,9 +164,9 @@ def _matrix_cycle(model, duty, frequency, delay, matrix, points, voltage=None):
             return StabilityStatus.UNRESOLVED, None, None
         if u * slope < 0:
             return StabilityStatus.INVALID_WAVEFORM, None, None
-        jac = transition @ jac
+        jac = np.einsum("ij,jk->ik", transition, jac)
         jac -= np.outer(velocity, c @ jac) / slope
-    matrix[:] = basis.T @ jac
+    matrix[:] = np.einsum("ji,jk->ik", basis, jac)
     if not np.isfinite(matrix).all():
         return StabilityStatus.UNRESOLVED, None, None
     return None, 1 / period, (rise, threshold)

@@ -2,12 +2,12 @@ import unittest
 from dataclasses import replace
 
 import numpy as np
-from reference_loops import AES_FIRST, AES_SECOND, NCORE, reconstructed
+from reference_loops import AES_FIRST, AES_SECOND, NCORE, fixture_loop, reconstructed
 from test_putzeys import figure2
 
-from socd import Loop, TransientStatus
+from socd import SolverOptions, TransientStatus
 
-RC = Loop([1], [1, 10e-6], 1e-6)
+RC = fixture_loop([1], [1, 10e-6], 1e-6)
 
 
 class TransientTests(unittest.TestCase):
@@ -21,14 +21,14 @@ class TransientTests(unittest.TestCase):
         np.testing.assert_allclose(result.periods_s, 2 * half, rtol=1e-10)
         np.testing.assert_allclose(result.duty, .5, atol=1e-10)
         wave = result.sample(2e6)
-        np.testing.assert_array_equal(wave.output[:4], [1, 1, -1, -1])
+        np.testing.assert_array_equal(wave.bridge[:4], [1, 1, -1, -1])
         np.testing.assert_allclose(wave.feedback[:3], 1 - np.exp(-wave.time_s[:3] / 1e-5), atol=1e-15)
         self.assertAlmostEqual(wave.feedback[3], -1 + (2 - np.exp(-.1)) * np.exp(-.05))
         self.assertEqual(RC.transient(.01, threshold=1.).switching_times_s.size, 0)
 
     def test_hidden_pulse_between_equal_endpoint_signs(self):
         # A damped step overshoots 1.5 and comes back before either delayed switch.
-        loop = Loop([1], [1, .2, 1], 10.)
+        loop = fixture_loop([1], [1, .2, 1], 10.)
         trace = loop.transient(6.28, threshold=1.5)
         self.assertIs(trace.status, TransientStatus.OK)
         self.assertFalse(trace.switching_times_s.size)
@@ -41,7 +41,7 @@ class TransientTests(unittest.TestCase):
         np.testing.assert_allclose(trace.final_state.pending_s, t + 10 - 6.28)
 
     def test_grazing_peak_is_not_a_resolved_pulse(self):
-        loop = Loop([1], [1, .2, 1], 10.)
+        loop = fixture_loop([1], [1, .2, 1], 10.)
         peak = 1 + np.exp(-.1 * np.pi / np.sqrt(.99))
         tangent = loop.transient(6.28, threshold=peak)
         self.assertIs(tangent.status, TransientStatus.UNRESOLVED)
@@ -63,14 +63,14 @@ class TransientTests(unittest.TestCase):
         resumed = RC.transient(8e-6, initial=first.final_state)
         np.testing.assert_allclose(resumed.switching_times_s + 2e-6, trace.switching_times_s[1:])
         np.testing.assert_allclose(resumed.final_state.x, trace.final_state.x, atol=1e-14)
-        inverted = RC.transient(10e-6, threshold=steps * [1, -1], initial_output=-1)
+        inverted = RC.transient(10e-6, threshold=steps * [1, -1], initial_bridge=-1)
         np.testing.assert_array_equal(inverted.switching_times_s, trace.switching_times_s)
         np.testing.assert_array_equal(inverted.switching_levels, -trace.switching_levels)
         np.testing.assert_allclose(inverted.final_state.x, -trace.final_state.x)
 
     def test_startup_and_batch_match_periodic_solutions(self):
         num, den = figure2(4)
-        batch = Loop(num.coef, den.coef, [150e-9, 160e-9])
+        batch = fixture_loop(num.coef, den.coef, [150e-9, 160e-9])
         runs = batch.transient(1e-3)
         np.testing.assert_allclose([r.frequency_hz[-1] for r in runs], [466264, 449370], atol=1.)
         branches = batch.solve(.3).branches
@@ -81,13 +81,13 @@ class TransientTests(unittest.TestCase):
             # The threshold is in G polarity, not the comparator's inverted polarity.
             self.assertAlmostEqual(r.initial_state.threshold, br.dc_input.item() - .4*num(0)/den(0), delta=1e-8)
         for params in (AES_FIRST, AES_SECOND):
-            loop = Loop(*reconstructed(params))
+            loop = fixture_loop(*reconstructed(params))
             trace = loop.transient(1e-3)
             self.assertIs(trace.status, TransientStatus.OK)
             np.testing.assert_allclose(trace.frequency_hz[-10:], loop.solve().branches[0].frequency_hz.item(), rtol=1e-6)
 
     def test_ncore_overload_release(self):
-        loop = Loop(*reconstructed(NCORE))
+        loop = fixture_loop(*reconstructed(NCORE))
         r = loop.transient(.002, threshold=[(0, 0), (.0005, 2.), (.001, 0)])
         self.assertIs(r.status, TransientStatus.OK)
         self.assertFalse(np.any((r.switching_times_s > .000501) & (r.switching_times_s < .001)))
@@ -95,7 +95,7 @@ class TransientTests(unittest.TestCase):
         np.testing.assert_allclose(r.frequency_hz[-5:], 25585, rtol=1e-5)
 
     def test_ncore_free_cycles_and_floquet_multipliers(self):
-        loop = Loop(*reconstructed(NCORE))
+        loop = fixture_loop(*reconstructed(NCORE))
         branches = loop.solve([.3, .5]).branches
         self.assertEqual(len(branches), 3)
         for br in branches:
@@ -119,15 +119,15 @@ class TransientTests(unittest.TestCase):
         self.assertIs(limited.status, TransientStatus.EVENT_LIMIT)
         self.assertEqual(limited.comparator_times_s.size, 4)
         self.assertLess(limited.duration_s, 1e-3)
-        chatter = Loop([1], [1, 1]).transient(1.)
+        chatter = fixture_loop([1], [1, 1]).transient(1.)
         self.assertIs(chatter.status, TransientStatus.UNRESOLVED)
-        loop = Loop([1], [1, 6e-6, 11e-12, 6e-18])
+        loop = fixture_loop([1], [1, 6e-6, 11e-12, 6e-18])
         br, = loop.solve().branches
         self.assertIs(loop.transient(1e-4, initial=br).status, TransientStatus.OK)
         for args in (
             {"duration": -1}, {"threshold": [(.1, 0)]}, {"threshold": [(0, 0), (0, 1)]},
-            {"threshold": np.inf}, {"max_events": 0}, {"initial_output": 0}, {"time_tol_s": 0},
-            {"initial": RC.solve([.3, .5]).branches[0]}, {"backend": "cuda"},
+            {"threshold": np.inf}, {"max_events": 0}, {"initial_bridge": 0}, {"time_tol_s": 0},
+            {"initial": RC.solve([.3, .5]).branches[0]}, {"options": SolverOptions(backend="cuda")},
             {"initial": replace(limited.final_state, pending_s=np.array([2e-6]))},
         ):
             with self.assertRaises(ValueError):

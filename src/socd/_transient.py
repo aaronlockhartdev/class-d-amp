@@ -29,13 +29,13 @@ def _positive(value, name):
     return float(x)
 
 
-def _schedule(threshold, duration):
-    steps = _real_array(threshold, "threshold")
+def _schedule(excitation, duration):
+    steps = _real_array(excitation, "excitation")
     if steps.ndim == 0:
         return np.array([[0., steps.item()]])
     if (steps.ndim != 2 or steps.shape[1] != 2 or steps[0, 0] != 0 or steps[-1, 0] > duration
             or np.any(np.diff(steps[:, 0]) <= 0)):
-        raise ValueError("threshold must be a level or increasing (time, level) pairs from t=0 through duration")
+        raise ValueError("excitation must be a level or increasing (time, level) pairs from t=0 through duration")
     return steps.copy()
 
 
@@ -47,7 +47,7 @@ def _initial(initial, output, modes, delay, points):
     if isinstance(initial, TransientState):
         x = np.asarray(initial.x, dtype=float if physical else complex)
         pending = np.asarray(initial.pending_s, dtype=float)
-        if (x.shape != p.shape or not np.isfinite(x).all() or initial.output not in (-1, 1)
+        if (x.shape != p.shape or not np.isfinite(x).all() or initial.bridge not in (-1, 1)
                 or pending.ndim != 1 or not np.isfinite(pending).all() or np.any(np.diff(pending) <= 0)
                 or np.any((pending <= 0) | (pending > delay))):
             raise ValueError("invalid state, output or pending transition times")
@@ -55,7 +55,7 @@ def _initial(initial, output, modes, delay, points):
             conjugates = np.argmin(abs(p[:, None] - p.conj()), axis=1)
             if not np.allclose(x, x[conjugates].conj(), atol=1e-13, rtol=1e-12):
                 raise ValueError("initial modal state must preserve conjugate pairs")
-        return TransientState(x.copy(), int(initial.output), float(initial.threshold), pending.copy(),
+        return TransientState(x.copy(), int(initial.bridge), float(initial.threshold), pending.copy(),
                               float(initial.input_voltage))
     if isinstance(initial, Sweep):
         if initial.duties.size != 1:
@@ -102,19 +102,20 @@ def _periodic_state(modes, duty, frequency, delay, points, *, idle_target=False)
     return TransientState(rise, -1 if delay else 1, threshold, pending)
 
 
-def _limits(duration, output, tol, max_events):
+def _limits(duration, output, tol, max_events, options):
+    if options.backend != "cpu":
+        raise ValueError("transient and recovery simulations require backend='cpu'")
     duration = _positive(duration, "duration")
     tol = _positive(tol, "time_tol_s")
     if index(max_events) < 1 or isinstance(max_events, bool):
         raise ValueError("max_events must be a positive integer")
     if isinstance(output, bool) or output not in (-1, 1):
-        raise ValueError("initial_output must be -1 or +1")
+        raise ValueError("initial_bridge must be -1 or +1")
     return duration, tol
 
 
 def _input_steps(modes, voltage):
-    dr = modes.input_d if isinstance(modes, Matrix) else -1.
-    return np.column_stack((voltage[:, 0], -dr * voltage[:, 1], voltage[:, 1]))
+    return np.column_stack((voltage[:, 0], -modes.input_d * voltage[:, 1], voltage[:, 1]))
 
 
 def _run(modes, delay, state, steps, duration, tol, max_events, target=None):
@@ -124,39 +125,38 @@ def _run(modes, delay, state, steps, duration, tol, max_events, target=None):
     else:
         operator, c = modes[:2]
         d, x = 0., state.x
-    return run(operator, c, d, delay, x, state.output, state.pending_s, steps, duration, tol,
+    return run(operator, c, d, delay, x, state.bridge, state.pending_s, steps, duration, tol,
                max_events, target)
 
 
-def simulate(loop, duration, threshold, input_voltage, initial, output, tol, max_events, backend):
-    if backend != "cpu":
-        raise ValueError("transient simulation requires backend='cpu'")
-    duration, tol = _limits(duration, output, tol, max_events)
+def simulate(loop, duration, excitation, initial, output, tol, max_events, options):
+    duration, tol = _limits(duration, output, tol, max_events, options)
     num, den, delays, systems = loop._circuits
     seeds = initial if isinstance(initial, list) else [initial] * len(delays)
     if len(seeds) != len(delays):
         raise ValueError("provide one initial condition per circuit")
-    if threshold is not None and input_voltage is not None:
-        raise ValueError("supply threshold or input_voltage, not both")
-    schedule = None if threshold is None else _schedule(threshold, duration)
-    voltage = None if input_voltage is None else _schedule(input_voltage, duration)
+    schedule = None if excitation is None else _schedule(excitation, duration)
 
     def trace(i):
         modes = _realization(num[i], den[i], systems[i])
         if modes is None:
             raise ValueError(f"cannot realize circuit {i} at this precision")
         seed = seeds[i]
+        driven = isinstance(modes, Matrix) and modes.measurement is not None
+        if driven and isinstance(seed, (Sweep, tuple)):
+            raise ValueError("initialize an amplifier from an operating point, not a duty sweep")
         if isinstance(seed, OperatingPoint):
             if seed._source != (loop, i):
                 raise ValueError("operating point belongs to another circuit")
             seed = seed.state
-        state = _initial(seed, int(output), modes, delays[i], loop.waveform_points)
-        if voltage is not None:
-            steps = _input_steps(modes, voltage)
+        state = _initial(seed, int(output), modes, delays[i], options.waveform_points)
+        if driven:
+            applied = schedule if schedule is not None else _schedule(state.input_voltage, duration)
+            steps = _input_steps(modes, applied)
         elif schedule is not None:
             steps = np.column_stack((schedule, np.zeros(len(schedule))))
         else:
-            steps = _real_array([[0., state.threshold, state.input_voltage]], "saved excitation")
+            steps = _real_array([[0., state.threshold, 0.]], "saved excitation")
         if isinstance(modes, Matrix):
             poles, c = np.linalg.eigvals(modes.a), modes.c
         else:
@@ -168,7 +168,7 @@ def simulate(loop, duration, threshold, input_voltage, initial, output, tol, max
             x = x * modes.scale
             rises *= modes.scale
         final = TransientState(x, drive, steps[step, 1], np.minimum(switches[head:] - t, delays[i]), steps[step, 2])
-        levels = np.where(np.arange(head) % 2, state.output, -state.output)
+        levels = np.where(np.arange(head) % 2, state.bridge, -state.bridge)
         return Transient(TransientStatus(code), t, state, final, decisions, switches[:head], levels, poles, c, steps,
                          modes if isinstance(modes, Matrix) else None, (loop, i), rises)
 
@@ -178,7 +178,7 @@ def simulate(loop, duration, threshold, input_voltage, initial, output, tol, max
         return list(pool.map(trace, range(len(delays))))
 
 
-def _target(loop, i, modes, delay, target):
+def _target(loop, i, modes, delay, target, points):
     if isinstance(target, Sweep):
         # A characterization sweep already contains the chosen idle root.
         row = () if target.duties.ndim == 1 else (i,)
@@ -191,7 +191,7 @@ def _target(loop, i, modes, delay, target):
         if not target.valid[key] or not target.stable[key]:
             raise ValueError("target must be a valid stable idle cycle")
         hz = target.refined_frequency_hz[key]
-        state = _periodic_state(modes, .5, hz, delay, loop.waveform_points, idle_target=True)
+        state = _periodic_state(modes, .5, hz, delay, points, idle_target=True)
         return .5, hz, state
     if isinstance(target, list):
         if len(target) != len(loop._systems):
@@ -202,8 +202,8 @@ def _target(loop, i, modes, delay, target):
     return target.duty, target.frequency_hz, target.state
 
 
-def recovery(loop, target, scenarios, duration, initial, output, rtol, tol, max_events):
-    duration, tol = _limits(duration, output, tol, max_events)
+def recovery(loop, target, scenarios, duration, initial, output, rtol, tol, max_events, options):
+    duration, tol = _limits(duration, output, tol, max_events, options)
     rtol = _positive(rtol, "rtol")
     if rtol >= 1 or not (isinstance(initial, TransientState)
                          or isinstance(initial, str) and initial in ("rest", "target")):
@@ -212,14 +212,10 @@ def recovery(loop, target, scenarios, duration, initial, output, rtol, tol, max_
     if not schedules:
         raise ValueError("provide at least one scenario")
     jobs = []
-    for i, (num, den, delay, system) in enumerate(zip(*loop._circuits, strict=True)):
-        modes = _realization(num, den, system)
-        if modes is None:
-            raise ValueError(f"cannot realize circuit {i} at this precision")
-        duty, hz, state = _target(loop, i, modes, delay, target)
-        scale = modes.scale if isinstance(modes, Matrix) else np.ones(state.x.size)
-        ref = hz, duty, state.x, scale, rtol
-        seed = state if initial == "target" else _initial(initial, int(output), modes, delay, loop.waveform_points)
+    for i, (_, _, delay, modes) in enumerate(zip(*loop._circuits, strict=True)):
+        duty, hz, state = _target(loop, i, modes, delay, target, options.waveform_points)
+        ref = hz, duty, state.x, modes.scale, rtol
+        seed = state if initial == "target" else _initial(initial, int(output), modes, delay, options.waveform_points)
         for schedule in schedules:
             if schedule[-1, 1] != state.input_voltage:
                 raise ValueError("each scenario must end at the target input voltage")
@@ -244,13 +240,14 @@ def sample(result, rate):
     times = np.arange(0., result.duration_s, 1 / rate)
     times = times[times < result.duration_s]
     state, switches = result.initial_state, result.switching_times_s
-    levels = np.r_[state.output, result.switching_levels][np.searchsorted(switches, times, side="right")]
+    levels = np.r_[state.bridge, result.switching_levels][np.searchsorted(switches, times, side="right")]
     excitation = result._steps[np.searchsorted(result._steps[:, 0], times, side="right") - 1]
+    measured = None
     if result._system is None:
-        values = sample_feedback(result.poles, result._weights, state.x, state.output, switches, times)
+        values = sample_feedback(result.poles, result._weights, state.x, state.bridge, switches, times)
     else:
-        values = _matrix_feedback(result._system, state, switches, result._steps, times, rate)
-    return Waveform(times, levels, values, excitation[:, 1], excitation[:, 2])
+        values, measured = _matrix_feedback(result._system, state, switches, result._steps, times, rate)
+    return Waveform(times, levels, values, excitation[:, 1], None if measured is None else excitation[:, 2], measured)
 
 
 def _matrix_feedback(system, state, switches, steps, times, rate):
@@ -259,7 +256,8 @@ def _matrix_feedback(system, state, switches, steps, times, rate):
     aug = system.driven
     step = expm(aug / rate)
     values = np.empty(times.size)
-    x = np.r_[state.x / system.scale, float(state.output), steps[0, 2]]
+    measured = None if system.measurement is None else np.empty(times.size)
+    x = np.r_[state.x / system.scale, float(state.bridge), steps[0, 2]]
     start = 0.
     j, k = 0, 1
     for i, t in enumerate(times):
@@ -285,4 +283,6 @@ def _matrix_feedback(system, state, switches, steps, times, rate):
             x = step @ x
         start = t
         values[i] = system.c @ x[:-2] + system.d * x[-2]
-    return values
+        if measured is not None:
+            measured[i] = system.measurement @ x
+    return values, measured

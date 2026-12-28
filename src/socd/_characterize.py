@@ -115,7 +115,7 @@ def characterize(loop, settings, bounds, audio, target, mode, budget,
     diagnostics = Diagnostics(*(shape(x) for x in (df, dv, dg, agreement, count, complete, crossover, margin)))
 
     return Characteristics(
-        duty_range=bounds, sweep=sweep, diagnostics=diagnostics,
+        _feedback=circuits[:3], duty_range=bounds, sweep=sweep, diagnostics=diagnostics,
         full_duty_coverage=shape(coverage), converged=shape(converged), idle_frequency_hz=shape(idle_frequency),
         min_frequency_hz=extremum("min_frequency_hz", fine[0]),
         max_frequency_hz=extremum("max_frequency_hz", fine[0], True),

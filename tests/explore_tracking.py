@@ -6,10 +6,10 @@ from dataclasses import replace
 from itertools import product
 
 import numpy as np
-from explore_recovery import CORNERS, advance, plant_matrices
+from explore_recovery import CORNERS, advance, amplifier, plant_matrices
 from reference_loops import AES_FIRST, AES_SECOND, NCORE
 
-from socd import Loop, TransientStatus
+from socd import TransientStatus
 
 MODELS = {"AES1": AES_FIRST, "AES2": AES_SECOND, "Ncore": NCORE}
 GAP, HOLD, GUARD = 8e-6, 20e-6, 200e-9
@@ -28,7 +28,7 @@ def paths(plant, hz, method, tau=2e-6):
 
     def make(c):
         direct = 1. if method == "preset" else c[1]
-        return Loop.from_state_space(matrix.copy(), np.r_[b, 0., 0.], np.r_[c, -direct, 0.], delay=delay)
+        return amplifier(matrix.copy(), np.r_[b, 0., 0.], np.r_[c, -direct, 0.], delay=delay)
 
     active = make(normal)
     if method in ("leak", "live"):
@@ -44,7 +44,7 @@ def paths(plant, hz, method, tau=2e-6):
 
 def start(plant):
     a, b, c, _, delay = plant
-    loop = Loop.from_state_space(a, b, c, delay=delay)
+    loop = amplifier(a, b, c, delay=delay)
     fast = loop.solve(input_voltage=0.).points[-1]
     assert fast.stable and fast.frequency_hz > 200e3
     return advance(loop, fast, .4e-6, 0.)
@@ -144,7 +144,7 @@ def measure(plant, hz, run, age):
     assert np.allclose(x.x[-2:], y.x[-2:], atol=1e-10)
     # Integrate the LC equations against exp(-jwt) over whole tone periods.
     t = np.r_[0., run.switching_times_s, run.duration_s]
-    u = np.r_[x.output, run.switching_levels]
+    u = np.r_[x.bridge, run.switching_levels]
     pwm = -np.diff(np.exp(-w*t)) @ u / w
     phasor = np.linalg.solve(w*np.eye(2)-a[:2, :2], b[:2]*pwm+x.x[:2]-y.x[:2])[1]
     ratio = 2*phasor/run.duration_s / (x.x[-2]-1j*x.x[-1])
@@ -213,7 +213,7 @@ def trials(pool, model, corner, plant, idle, rng):
 
     # Independent damping tolerances, random overload and carrier phases.
     a, b, c, _, delay = plant
-    loop = Loop.from_state_space(a, b, c, delay=delay)
+    loop = amplifier(a, b, c, delay=delay)
     jobs = []
     for _ in range(40):
         hz = int(rng.integers(1, 21))*1000

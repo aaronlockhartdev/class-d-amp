@@ -33,3 +33,56 @@ def reconstructed(parameters):
     for f in extra:
         den *= 1 + s / f
     return num.coef, den.coef, delay * 1e-9
+
+
+def direct_input(parameters, delay_factor=1.):
+    """Explicit comparator injection; measure the bridge, not a presumed LC output."""
+    from scipy.signal import tf2ss
+
+    from socd import Amplifier
+
+    num, den, delay = reconstructed(parameters)
+    w = 2*np.pi*50e3
+    a, b, c, d = tf2ss((num*w**np.arange(len(num)))[::-1], (den*w**np.arange(len(den)))[::-1])
+    return Amplifier(a*w, np.c_[b*w, np.zeros_like(b)], np.vstack((c, np.zeros_like(c))),
+                     [[d.item(), -1], [1, 0]], delay*delay_factor)
+
+def fixture_loop(numerator, denominator, delay=0.):
+    """Import historical ascending-coefficient fixtures; pad unequal orders."""
+    from socd import Loop
+
+    def convert(values):
+        values = np.array(values)
+        rows = np.full((*values.shape[:-1], values.shape[-1]-1), np.inf, complex)
+        gain = np.empty(len(np.atleast_2d(values)))
+        for i, row in enumerate(np.atleast_2d(values)):
+            coeff = np.trim_zeros(row, 'b')
+            gain[i] = coeff[-1] if coeff.size else 0.
+            if coeff.size > 1:
+                np.atleast_2d(rows)[i, :coeff.size-1] = np.polynomial.polynomial.polyroots(coeff)
+        return rows, gain if values.ndim == 2 else gain[0]
+
+    z, k = convert(numerator)
+    p, d = convert(denominator)
+    return Loop.from_zpk(z, p, k / d, delay)
+
+def cascade(order):
+    """Independent first-order state cascade and its product, spanning 1 kHz–4 MHz."""
+    from socd import Loop
+
+    rates = 2*np.pi*np.geomspace(1e3, 4e6, order - 2)
+    zeros = 1.05*rates
+    poles = np.r_[rates, 1e6, 2e6]
+    a, b = -np.diag(poles), np.zeros(order)
+    c, d = np.zeros(order), 1.
+    for j, w in enumerate(poles):
+        # Each section filters the preceding output; the last two are all-pole.
+        b[j] = w*d
+        a[j, :j] = w*c[:j]
+        through = w/zeros[j] if j < len(zeros) else 0.
+        c[:j] *= through
+        c[j] = 1 - through
+        d *= through
+    physical = Loop(a, b, c, delay=300e-9)
+    factored = Loop.from_zpk(-zeros, -poles, poles.prod()/zeros.prod(), 300e-9)
+    return physical, factored

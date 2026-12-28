@@ -15,30 +15,35 @@ __device__ double2 divide(double2 a, double2 b) {
     return make_double2((a.x*r + a.y) / d, (a.y*r - a.x) / d);
 }
 
-__device__ double2 polynomial(const double* c, int n, double w, double2* derivative) {
-    double2 v = make_double2(c[n-1], 0.), dv = make_double2(0., 0.);
-    for (int k = n-2; k >= 0; --k) {
-        if (derivative) dv = make_double2(v.x - w*dv.y, v.y + w*dv.x);
-        v = make_double2(c[k] - w*v.y, w*v.x);
+__device__ double2 product(const double2* roots, int n, double w, double2* derivative) {
+    double2 v = roots[n-1], dv = make_double2(0., 0.);
+    for (int k = 0; k < n-1 && isfinite(roots[k].x); ++k) {
+        const double2 factor = make_double2(-roots[k].x, w-roots[k].y);
+        if (derivative) {
+            dv = mul(dv, factor);
+            dv.x += v.x;
+            dv.y += v.y;
+        }
+        v = mul(v, factor);
     }
     if (derivative) *derivative = dv;
     return v;
 }
 
 struct Circuit {
-    const double *num, *den;
+    const double2 *num, *den;
     int nn, nd;
     double delay, direct;
 
     __device__ double2 dynamic(double w, double2* derivative = nullptr) const {
         double2 dn, dd;
-        double2 n = polynomial(num, nn, w, derivative ? &dn : nullptr);
-        double2 d = polynomial(den, nd, w, derivative ? &dd : nullptr);
+        double2 n = product(num, nn, w, derivative ? &dn : nullptr);
+        double2 d = product(den, nd, w, derivative ? &dd : nullptr);
         double2 ratio = divide(n, d), phase;
         sincos(-w*delay, &phase.y, &phase.x);
         double2 value = mul(make_double2(-ratio.x-direct, -ratio.y), phase);
         if (derivative) {
-            double2 t = divide(mul(n, dd), d);
+            double2 t = mul(ratio, dd);
             t = mul(phase, divide(make_double2(t.x-dn.x, t.y-dn.y), d));
             *derivative = make_double2(-w*(t.y-delay*value.y), w*(t.x-delay*value.x));
         }
@@ -56,7 +61,7 @@ __device__ double jump(double direct, double shift, double duty) {
     return direct == 0 ? 0 : (tau/8)*direct*(level(0, duty, shift) - level(duty, duty, shift));
 }
 
-extern "C" __global__ void response(const double* num, int nn, const double* den, int nd,
+extern "C" __global__ void response(const double2* num, int nn, const double2* den, int nd,
                                     const double* delay, const double* direct,
                                     const double* grid, int width, int harmonics, int size, double* out) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -199,7 +204,7 @@ __device__ double sum_block(double x) {
     return x;
 }
 
-extern "C" __global__ void refine(const double* num, int nn, const double* den, int nd,
+extern "C" __global__ void refine(const double2* num, int nn, const double2* den, int nd,
                                   const double* delay, const double* direct, const double* grid,
                                   int width, int H, const double* duties, int D, int stride, const double* weights,
                                   const double* edge, const long long* indices, double rtol, double* out) {

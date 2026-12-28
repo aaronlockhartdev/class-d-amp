@@ -27,10 +27,8 @@ def _module(points):
 
 def _blocks(circuits, grids, landmarks, duties, budget, settings):
     nums, dens, delays = circuits[:3]
-    leading = dens.shape[1] - 1 - np.argmax(dens[:, ::-1] != 0, axis=1)
-    direct = np.zeros(delays.size)
-    rows = np.flatnonzero(leading < nums.shape[1])
-    direct[rows] = -nums[rows, leading[rows]] / dens[rows, leading[rows]]
+    same_degree = np.isfinite(nums).sum(axis=1) == np.isfinite(dens).sum(axis=1)
+    direct = np.where(same_degree, -nums[:, -1].real, 0.)
 
     width = max(map(len, landmarks))
     row_bytes = 8 * sum((grid.size + width) * harmonics for grid, harmonics in grids)

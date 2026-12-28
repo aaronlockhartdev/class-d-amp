@@ -4,8 +4,9 @@ import unittest
 
 import numpy as np
 from numpy.polynomial import Polynomial
+from reference_loops import fixture_loop
 
-from socd import Loop
+from socd import SolverOptions
 
 BAND = (1e3, 1e6)
 
@@ -42,9 +43,9 @@ class PutzeysTests(unittest.TestCase):
     def test_figure2_idle_and_delay_discrepancy(self):
         num, den = figure2(4)
         delays = [160e-9, 150e-9]
-        batch = Loop(num.coef, den.coef, delays)
-        classical = batch.solve(frequency_range_hz=BAND, harmonics=1)
-        harmonic = batch.solve(frequency_range_hz=BAND, harmonics=400)
+        batch = fixture_loop(num.coef, den.coef, delays)
+        classical = batch.solve(options=SolverOptions(frequency_range_hz=BAND, harmonics=1))
+        harmonic = batch.solve(options=SolverOptions(frequency_range_hz=BAND, harmonics=400))
         for result, expected in [(classical, [475922, 494085]), (harmonic, [449370, 466264])]:
             np.testing.assert_allclose([b.frequency_hz.item() for b in result.branches], expected, atol=2, rtol=0)
 
@@ -54,8 +55,8 @@ class PutzeysTests(unittest.TestCase):
             num, den = figure2(load)
             for delay in [160e-9, 150e-9]:
                 with self.subTest(load=load, delay=delay):
-                    result = Loop(num.coef, den.coef, delay).solve(
-                        duties, frequency_range_hz=BAND, harmonics=600,
+                    result = fixture_loop(num.coef, den.coef, delay).solve(
+                        duties, options=SolverOptions(frequency_range_hz=BAND, harmonics=600),
                     ).branches[0]
                     for duty, f, dc in zip(duties, result.frequency_hz, result.dc_input):
                         # Edge equality and sampled comparator polarity between edges (Fig. 6).
@@ -75,7 +76,7 @@ class PutzeysTests(unittest.TestCase):
         duties = np.array([0.1, 0.2, 0.5, 0.8, 0.9])
         # H(s) = 1 - 1e6/s after accounting for the simulator's inversion.
         # The ideal integrator ramps between thresholds so f = 1e6*h*(1-h).
-        result = Loop([1e6, -1], [0, 1]).solve(duties, harmonics=3000).branches[0]
+        result = fixture_loop([1e6, -1], [0, 1]).solve(duties, options=SolverOptions(harmonics=3000)).branches[0]
         np.testing.assert_allclose(result.frequency_hz, 1e6 * duties * (1 - duties), atol=40, rtol=0)
         np.testing.assert_allclose(result.dc_input, 2 * duties - 1, atol=1e-10, rtol=0)
         np.testing.assert_allclose(result.dc_gain, 1, atol=1e-9, rtol=0)

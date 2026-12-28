@@ -1,8 +1,8 @@
 """Shared scan kernel. Each parallel worker owns one circuit and its response tables."""
 import numpy as np
 from numba import get_num_threads, njit, prange
-from numpy.polynomial.polynomial import polyroots
 
+from ..._rational import roots as finite_roots
 from ...results import SolveStatus
 from ...settings import _track
 from .. import Scan
@@ -14,8 +14,8 @@ from .stability import _analyze, _empty_timing
 def _landmarks(num, den, low, high, harmonics=1):
     # A logarithmic grid alone can skip both sides of a narrow resonance.
     points = []
-    for coeffs in (num, den):
-        for root in polyroots(coeffs):
+    for row in (num, den):
+        for root in finite_roots(row):
             center, width = root.imag / (2 * np.pi), abs(root.real) / (2 * np.pi)
             if center <= 0 or width > 0.1 * center:
                 continue
@@ -153,8 +153,7 @@ def _batch(nums, dens, delays, grid, fine, landmarks, offsets, harmonics, rtol, 
 def _prepare(num, den, delay, grid, landmarks, harmonics, rtol, workspace=None, build=True):
     if landmarks.size:
         grid = np.unique(np.concatenate((grid, landmarks)))
-    leading = np.flatnonzero(den)[-1]
-    direct = -num[leading] / den[leading] if leading < num.size else 0.
+    direct = -num[-1].real if np.isfinite(num[:-1]).sum() == np.isfinite(den[:-1]).sum() else 0.
     harmonic_s = 2j * np.pi * np.arange(1, harmonics + 1)
     # The bracket scan needs only the imaginary part, laid out by harmonic.
     if workspace is None:

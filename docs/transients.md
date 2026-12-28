@@ -7,15 +7,15 @@ fixed timestep. Use it to test startup, disturbances and overload recovery.
 ```python
 from socd import Loop, TransientStatus
 
-loop = Loop([1], [1, 10e-6], delay=1e-6)
+loop = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
 trace = loop.transient(100e-6)
 assert trace.status == TransientStatus.OK
 print(round(trace.frequency_hz[-1]))  # 261913
 wave = trace.sample(sample_rate_hz=20e6)
 ```
 
-The first call compiles CPU kernels. If you constructed a CUDA loop, pass
-`backend="cpu"` to this method explicitly. All times are in seconds.
+The first call compiles CPU kernels. Transients default to CPU even if you used
+CUDA for a previous harmonic solve. All times are in seconds.
 
 ## Threshold and initial conditions
 
@@ -29,12 +29,12 @@ at time zero, use strictly increasing times, and end at or before `duration`.
 The new threshold applies at the step, including when an old-threshold crossing
 coincides with it. Already scheduled bridge transitions are not cancelled.
 
-Use `input_voltage` instead of `threshold` for an [external input path](api.md#loop).
-It accepts the same constant or step schedule. The state equation gains
-`input_B * input_voltage`, and the effective threshold is
-`-input_D * input_voltage`. Without an explicit path the two ways of driving
-the comparator are equivalent. A threshold-only schedule sets the external
-input to zero. Omitting both preserves the initial excitation.
+Use `amp.transient(input_voltage=..., duration=...)` for a driven
+[Amplifier](api.md#amplifier). The same schedule format applies. The
+state equation gains `B[:,1] * input_voltage` and the effective threshold
+is `-D[0,1] * input_voltage`. A `Loop` only accepts comparator thresholds;
+an `Amplifier` only accepts external voltages. For the special case
+B[:,1] = 0 and D[0,1] = −1 these excitations have the same effect.
 
 The threshold is **not** the harmonic solver's `dc_input`. In this
 non-inverted feedback convention, the periodic threshold at zero external input is
@@ -44,26 +44,26 @@ nonzero mean drive. See [DC balance](api.md#solvestatus). Periodic starts use
 the computed state and comparator voltage, not this formula.
 
 - `initial="rest"` starts the filter at zero with an empty delay queue.
-  `initial_output=1` or `-1` selects the initial bridge level. The threshold
+  `initial_bridge=1` or `-1` selects the initial bridge level. The threshold
   defaults to zero. If feedback starts exactly at the threshold, the first
   nonzero derivative determines which way it departs. A decision at zero is possible.
-- `initial=point` starts on a cycle from [a fixed-input solve](api.md#fixed-input-solve-prototype).
-  Use the same loop and row; pass a new excitation to apply a step at t=0.
-- `initial=branch` accepts a single-point `Sweep`. Use `initial=(branch, index)`
+- `initial=point` on an amplifier starts on a cycle from [a fixed-input solve](api.md#fixed-input-solve-prototype).
+  Use the same amplifier and row; pass a new excitation to apply a step at t=0.
+- `initial=branch` on a loop accepts a single-point `Sweep`. Use `initial=(branch, index)`
   for a zero-based sample on a longer branch. The simulator checks the orbit
   and refines its period, then starts **just after** a rising comparator decision.
   The corresponding rising bridge transition is pending if the delay is positive.
   That initial decision is not counted again. Unstable cycles are allowed.
 - `initial=trace.final_state` resumes a run on the same circuit. Times restart
-  at zero. `TransientState` stores the vector `x`, bridge `output`, active
+  at zero. `TransientState` stores the vector `x`, `bridge` level, active
   `threshold`, `input_voltage` and ordered `pending_s` times relative to the current state.
   Each pending event flips the output. For perturbations, use `dataclasses.replace`
-  on a saved state. With `Loop.from_state_space`, x is in the supplied physical
-  coordinates. Coefficient models use either complex modal coordinates (follow
-  `trace.poles` order and preserve conjugate pairs) or real scaled companion
+  on a saved state. With state-space construction, x is in the supplied physical
+  coordinates. ZPK models use either complex modal coordinates (follow
+  `trace.poles` order and preserve conjugate pairs) or real scaled section
   coordinates. Do not move a saved state between realizations.
 
-Omit both excitation arguments to preserve the inherited values. Supplying
+Omit the excitation argument to preserve the inherited values. Supplying
 a new schedule applies its first level at zero. A batch returns a list of
 traces in circuit order, even for one row. Independent rows run in CPU threads.
 Use one shared initial condition or a list with one per row; the excitation
@@ -72,7 +72,7 @@ schedule and duration are shared.
 ```python
 from socd import Loop, TransientStatus
 
-loop = Loop([1], [1, 10e-6], delay=1e-6)
+loop = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
 branch, = loop.solve([0.3, 0.5]).branches
 start = loop.transient(20e-6, initial=(branch, 0))
 assert start.status == TransientStatus.OK
@@ -96,15 +96,18 @@ stop at the last accepted event. `duration_s` is the time actually covered.
 - `periods_s`, `frequency_hz` and `duty` cover complete rising-to-rising bridge
   intervals only. They are empty without two rising edges. A period spanning
   a long rail hold is not a steady-state frequency estimate.
-- `sample(sample_rate_hz)` returns a `Waveform` with `time_s`, `output`,
-  `feedback` (Cx + Du), effective `threshold` and `input_voltage` on a uniform grid from zero up to but excluding
+- `sample(sample_rate_hz)` returns a `Waveform` with `time_s`, `bridge` (±1),
+  `feedback` (comparator row before reference feedthrough) and effective `threshold`.
+  Their difference is comparator error. For an amplifier, `input_voltage` and
+  `output` are the external drive and the measured signal including both direct
+  terms. For a loop both are `None`. The uniform sample grid runs from zero up to but excluding
   `duration_s`. Values at steps are right-continuous. Sampling replays the
   events analytically; changing its rate cannot change the decisions.
 
 ## Mode classification (prototype)
 
 Call `solutions.classify(trace, target_frequency_hz=..., rtol=1e-4)` on a
-fixed-input result from the same loop and row. The trace must end at that
+fixed-input result from the same amplifier and row. The trace must end at that
 excitation. The target is the detected point nearest the supplied frequency,
 not necessarily a stable one. Inspect `match.point` and `match.outcome`:
 
@@ -127,12 +130,12 @@ mode enumeration. Here the first scenario tests startup, the second
 applies an overload after 0.5 ms and releases it at 1 ms:
 
 ```python
-from socd import Loop, TransientStatus
+from socd import Amplifier, TransientStatus
 
-loop = Loop([1], [1, 10e-6], delay=1e-6)
-screen = loop.characterize(mode="screen", duty_range=(.1, .9))
+amp = Amplifier([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6)
+screen = amp.loop.characterize(mode="screen", duty_range=(.1, .9))
 cases = [0., [(0., 0.), (.5e-3, 2.), (1e-3, 0.)]]
-check = loop.recovery(screen.sweep, cases, duration=2e-3)
+check = amp.recovery(screen.sweep, cases, duration=2e-3)
 assert (check.status == TransientStatus.OK).all()
 assert check.recovered.all()
 ```
@@ -145,21 +148,21 @@ installed circuit or a hardware model with overload protection.
 
 ```sh
 PYTHONPATH=tests uv run --locked python - <<'PY'
-from reference_loops import NCORE, reconstructed
-from socd import Loop, TransientStatus
+from reference_loops import NCORE, direct_input
+from socd import TransientStatus
 
-loop = Loop(*reconstructed(NCORE))
-trace = loop.transient(2e-3, threshold=[(0., 0.), (0.5e-3, 2.), (1e-3, 0.)])
+amp = direct_input(NCORE)  # Explicit comparator injection and bridge measurement
+trace = amp.transient(2e-3, input_voltage=[(0., 0.), (0.5e-3, 2.), (1e-3, 0.)])
 assert trace.status == TransientStatus.OK
 print(round(trace.frequency_hz[200]), round(trace.frequency_hz[-1]))  # 496146 25585
-idle = loop.solve(input_voltage=0)
+idle = amp.solve(input_voltage=0)
 match = idle.classify(trace, target_frequency_hz=500e3)
 print(match.outcome.name, round(match.point.frequency_hz))  # COMPETING 25585
 PY
 ```
 
 Here the output stays high during overload after the pending transition.
-On returning to zero threshold the model settles into the slower stable mode.
+On returning to zero input the model settles into the slower stable mode.
 This demonstrates one path to that mode, not the size of its basin of attraction
 or the behavior of the NC1200 hardware.
 

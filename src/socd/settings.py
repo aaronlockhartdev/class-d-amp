@@ -46,9 +46,9 @@ def _track(duties, max_logit_step):
     return track
 
 
-@dataclass(frozen=True, kw_only=True, eq=False)
-class _Settings:
-    """Numerical defaults shared by a loop and its per-call overrides."""
+@dataclass(frozen=True, kw_only=True)
+class SolverOptions:
+    """Immutable numerical settings for an analysis, independent of the circuit."""
 
     frequency_range_hz: tuple[float, float] = (1e3, 1e6)
     frequency_points: int = 500

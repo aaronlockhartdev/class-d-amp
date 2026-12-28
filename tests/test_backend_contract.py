@@ -1,20 +1,27 @@
 """Run against CPU by default; SOCD_TEST_CUDA=1 also requires a real CUDA device."""
 import os
 import unittest
-from typing import ClassVar
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
-from reference_loops import NCORE, philips_ucd, reconstructed
+from reference_loops import (
+    NCORE,
+    cascade,
+    direct_input,
+    fixture_loop,
+    philips_ucd,
+    reconstructed,
+)
 from test_adaptive import resonant_loop
 from test_putzeys import figure2, periodic_voltage
 from test_simulator import DELAY, DENOMINATOR, LOOP, NUMERATOR
 
-from socd import Loop, SolveStatus, StabilityStatus
+from socd import Amplifier, Loop, SolverOptions, SolveStatus, StabilityStatus
 
 
 class BackendContract(unittest.TestCase):
-    settings: ClassVar = {"frequency_points": 97, "harmonics": 151}
+    settings = SolverOptions(frequency_points=97, harmonics=151)
 
     def test_batch_rows_match_independent_cpu_calls(self):
         # Mix padded orders, a failed row, and a narrow resonance with extra grid points.
@@ -22,12 +29,12 @@ class BackendContract(unittest.TestCase):
         nums = np.array([np.pad(NUMERATOR, (0, 2)), np.zeros(5), num])
         dens = np.array([np.pad(DENOMINATOR, (0, 2)), den, den])
         for indices in ([0, 1, 2], [2, 0], [0]):
-            batch = Loop(nums[indices], dens[indices], DELAY)
+            batch = fixture_loop(nums[indices], dens[indices], DELAY)
             duties = [.3, .5, .7]
-            result = batch.solve(duties, **self.settings)
+            result = batch.solve(duties, options=self.settings)
             self.assertEqual(result.status.shape, (len(indices), 3))
             for i, j in enumerate(indices):
-                ref = Loop(nums[j], dens[j], DELAY).solve(duties, **dict(self.settings, backend="cpu"))
+                ref = fixture_loop(nums[j], dens[j], DELAY).solve(duties, options=replace(self.settings, backend="cpu"))
                 np.testing.assert_array_equal(result.status[i], ref.status)
                 runs = [b for b in result.branches if b.loop_index == i]
                 for run, expected in zip(runs, ref.branches, strict=True):
@@ -40,9 +47,9 @@ class BackendContract(unittest.TestCase):
 
     def test_broadcast_delays_against_independent_periodic_solution(self):
         num, den = figure2(4)
-        settings = dict(self.settings, harmonics=600)
+        settings = replace(self.settings, harmonics=600)
         for delays in ([150e-9, 160e-9], [160e-9, 150e-9]):
-            result = Loop(num.coef, den.coef, delays).solve([.1, .5, .9], **settings)
+            result = fixture_loop(num.coef, den.coef, delays).solve([.1, .5, .9], options=settings)
             for sweep, delay in zip(result.branches, delays, strict=True):
                 self.assertTrue(sweep.valid.all())
                 for h, f, dc in zip(sweep.duties, sweep.frequency_hz, sweep.dc_input, strict=True):
@@ -50,9 +57,19 @@ class BackendContract(unittest.TestCase):
                     self.assertAlmostEqual(rise, fall, delta=1e-8)
                     self.assertAlmostEqual(dc, -(2 * h - 1) * num(0) / den(0) - rise, delta=1e-8)
 
+    def test_order_twelve_factors_and_derivative(self):
+        physical, factored = cascade(12)
+        ref, = physical.solve([.3, .5], options=replace(self.settings, backend="cpu")).branches
+        branch, = factored.solve([.3, .5], options=self.settings).branches
+        self.assertTrue(branch.stable.all())
+        np.testing.assert_allclose(branch.frequency_hz, [409508, 450592], atol=2)
+        np.testing.assert_allclose(branch.dc_gain, [5.22588, 4.20723], rtol=.002)
+        for field in ("frequency_hz", "dc_input", "dc_gain", "spectral_radius"):
+            np.testing.assert_allclose(getattr(branch, field), getattr(ref, field), rtol=1e-7)
+
     def test_analytic_feedthrough(self):
         h = np.array([.2, .5, .8])
-        result = Loop([1e6, -1], [0, 1]).solve(h, **dict(self.settings, harmonics=3000)).branches[0]
+        result = fixture_loop([1e6, -1], [0, 1]).solve(h, options=replace(self.settings, harmonics=3000)).branches[0]
         np.testing.assert_allclose(result.frequency_hz, 1e6 * h * (1 - h), atol=40)
         np.testing.assert_allclose(result.dc_input, 2 * h - 1, atol=1e-10)
         np.testing.assert_allclose(result.dc_gain, 1, atol=1e-9)
@@ -62,12 +79,12 @@ class BackendContract(unittest.TestCase):
         self.assertAlmostEqual(result.refined_frequency_hz[1], 250000)
 
     def test_common_input_modes(self):
-        loop = Loop(*reconstructed(NCORE))
-        result = loop.solve(input_voltage=.1, **self.settings)
+        amp = direct_input(NCORE)
+        result = amp.solve(input_voltage=.1, options=self.settings)
         np.testing.assert_allclose([p.duty for p in result.points], [.523319, .549641, .549895], atol=1e-6)
         self.assertEqual([p.stable for p in result.points], [True, False, True])
-        driven = Loop.from_state_space([[0]], [1e6], [1], -1., input_B=[-1e6])
-        point, = driven.solve(input_voltage=.5, **self.settings).points
+        driven = Amplifier([[0]], [[1e6, -1e6]], [[1], [0]], [[-1, 0], [1, 0]])
+        point, = driven.solve(input_voltage=.5, options=self.settings).points
         self.assertAlmostEqual(point.duty, .75)
         self.assertAlmostEqual(point.frequency_hz, 187500.)
 
@@ -75,11 +92,11 @@ class BackendContract(unittest.TestCase):
         # The invisible second state cannot affect switching times but grows
         # by exp(p*T) over a cycle. Reducing the transfer function loses it.
         a = [np.diag([-1e5, p]) for p in (-2e5, 1e5)]
-        loop = Loop.from_state_space(a, [1e5, 0], [1, 0], delay=1e-6, **self.settings)
-        for br, pole in zip(loop.solve().branches, (-2e5, 1e5), strict=True):
+        loop = Loop(a, [1e5, 0], [1, 0], delay=1e-6)
+        for br, pole in zip(loop.solve(options=self.settings).branches, (-2e5, 1e5), strict=True):
             np.testing.assert_allclose(br.spectral_radius, np.exp(pole / br.refined_frequency_hz))
         for mode in ('screen', 'adaptive'):
-            r = loop.characterize((.4, .6), mode=mode)
+            r = loop.characterize((.4, .6), mode=mode, options=self.settings)
             for i, pole in enumerate((-2e5, 1e5)):
                 np.testing.assert_allclose(r.sweep.spectral_radius[i],
                                            np.exp(pole / r.sweep.refined_frequency_hz[i]), rtol=1e-8)
@@ -87,35 +104,35 @@ class BackendContract(unittest.TestCase):
             self.assertFalse(r.sweep.stable[1, 0])
 
     def test_ambiguity_reverse_crossing_and_rejected_candidate(self):
-        loop = Loop(*reconstructed(NCORE))
-        self.assertEqual(len(loop.solve(**self.settings).branches), 3)
-        branches = loop.solve([.1, .3, .5], **self.settings, include_invalid=True).branches
+        loop = fixture_loop(*reconstructed(NCORE))
+        self.assertEqual(len(loop.solve(options=self.settings).branches), 3)
+        branches = loop.solve([.1, .3, .5], options=self.settings, include_invalid=True).branches
         self.assertEqual(len(branches), 3)
         np.testing.assert_allclose([b.refined_frequency_hz[-1] for b in branches], [25585, 68210, 496146], atol=2)
         np.testing.assert_allclose([b.spectral_radius[-1] for b in branches], [.17695, 35.81925, .92064], atol=1e-5)
         self.assertEqual(branches[1].status[0], SolveStatus.INVALID_WAVEFORM)
-        reverse = loop.solve(**self.settings).branches[1]
+        reverse = loop.solve(options=self.settings).branches[1]
         self.assertEqual(reverse.stability_status.item(), StabilityStatus.UNSTABLE)
         self.assertAlmostEqual(reverse.frequency_hz.item(), branches[1].frequency_hz[-1], delta=1e-4)
 
     def test_no_bracket_and_unresolved_are_distinct(self):
-        missing = dict(self.settings, frequency_range_hz=(1e3, 4e5))
-        result = LOOP.solve([.1, .5, .9], **missing)
+        missing = replace(self.settings, frequency_range_hz=(1e3, 4e5))
+        result = LOOP.solve([.1, .5, .9], options=missing)
         np.testing.assert_array_equal(result.status, [SolveStatus.OK, SolveStatus.NO_BRACKET, SolveStatus.OK])
         self.assertEqual(len(result.branches), 2)
-        unresolved = LOOP.solve(**self.settings, frequency_rtol=1e-20)
+        unresolved = LOOP.solve(options=replace(self.settings, frequency_rtol=1e-20))
         self.assertEqual(unresolved.status.item(), SolveStatus.NOT_CONVERGED)
         self.assertFalse(unresolved.branches)
 
     def test_selection_and_competition(self):
-        loop = Loop(*reconstructed(NCORE), **self.settings)
-        missing = loop.characterize((.3, .7), mode="screen")
+        loop = fixture_loop(*reconstructed(NCORE))
+        missing = loop.characterize((.3, .7), options=self.settings, mode="screen")
         self.assertTrue(missing.selection_required)
         self.assertFalse(missing.full_duty_coverage)
         self.assertTrue(np.isnan(missing.idle_frequency_hz))
         self.assertEqual(len(missing.branches), 3)
         for target in (26e3, 68e3, 500e3):
-            r = loop.characterize((.3, .7), mode="screen", target_frequency_hz=target)
+            r = loop.characterize((.3, .7), options=self.settings, mode="screen", target_frequency_hz=target)
             self.assertTrue(r.has_competitor and r.has_stable_competitor)
             self.assertFalse(r.selection_required)
             self.assertAlmostEqual(r.idle_frequency_hz, target, delta=5e3)
@@ -124,9 +141,9 @@ class BackendContract(unittest.TestCase):
             np.testing.assert_array_equal(r.sweep.spectral_radius, selected.spectral_radius)
 
     def test_complementary_duties_share_every_mode(self):
-        loop = Loop(*reconstructed(NCORE), **self.settings)
+        loop = fixture_loop(*reconstructed(NCORE))
         duties = [.1, .3, .5, .7, .9]
-        solutions = loop.solve(duties, include_invalid=True)
+        solutions = loop.solve(duties, include_invalid=True, options=self.settings)
         self.assertEqual(len(solutions.branches), 3)
         for run in solutions.branches:
             np.testing.assert_array_equal(run.duties, duties)
@@ -138,14 +155,14 @@ class BackendContract(unittest.TestCase):
 
     def test_asymmetric_requests_preserve_labels_and_gaps(self):
         duties = [.1, .35, .6, .9]
-        run, = LOOP.solve(duties, **self.settings).branches
+        run, = LOOP.solve(duties, options=self.settings).branches
         np.testing.assert_array_equal(run.duties, duties)
         self.assertEqual(run.dc_input[0], -run.dc_input[-1])
-        missing = dict(self.settings, frequency_range_hz=(1e3, 4e5))
-        split = LOOP.solve([.1, .9], **missing)
+        missing = replace(self.settings, frequency_range_hz=(1e3, 4e5))
+        split = LOOP.solve([.1, .9], options=missing)
         self.assertEqual([r.duty_range for r in split.branches], [(.1, .1), (.9, .9)])
         for bounds in ((.1, .8), (.2, .9), (.55, .85)):
-            r = LOOP.characterize(bounds, mode="screen", **self.settings)
+            r = LOOP.characterize(bounds, mode="screen", options=self.settings)
             h = r.sweep.duties
             self.assertEqual(r.sweep.duty_range, bounds)
             self.assertTrue(np.all(np.diff(h) > 0))
@@ -156,24 +173,25 @@ class BackendContract(unittest.TestCase):
             self.assertAlmostEqual(r.max_frequency_hz, r.sweep.frequency_hz.max())
 
     def test_sampling_overrides(self):
-        settings = dict(self.settings, duty_points=6, max_logit_step=.3, audio_points=37,
-                        min_duty_step=.005, refinement_scale=2., max_evaluations=120)
+        grid = {"duty_points": 6, "audio_points": 37, "min_duty_step": .005,
+                "refinement_scale": 2., "max_evaluations": 120}
         for points in (16, 64, 256):
             with self.subTest(points=points):
-                options = dict(settings, waveform_points=points)
-                r = LOOP.characterize((.3, .68), **options)
-                ref = LOOP.characterize((.3, .68), **dict(options, backend="cpu"))
+                options = replace(self.settings, waveform_points=points, max_logit_step=.3)
+                r = LOOP.characterize((.3, .68), options=options, **grid)
+                ref = LOOP.characterize((.3, .68), options=replace(options, backend="cpu"), **grid)
                 np.testing.assert_array_equal(r.sweep.duties, ref.sweep.duties)
                 np.testing.assert_array_equal(r.sweep.stability_status, ref.sweep.stability_status)
                 for field in ("dc_gain", "edge_slope_per_period", "threshold_clearance", "spectral_radius"):
                     np.testing.assert_allclose(getattr(r.sweep, field), getattr(ref.sweep, field), rtol=1e-7)
 
     def test_resolution_levels_padding_and_budget(self):
-        batch = Loop([NUMERATOR, [0., 0., 0.]], DENOMINATOR, DELAY)
+        batch = fixture_loop([NUMERATOR, [0., 0., 0.]], DENOMINATOR, DELAY)
         for mode, budget in (("screen", 500), ("adaptive", 500), ("adaptive", 20)):
-            settings = dict(self.settings, max_evaluations=budget)
-            r = batch.characterize((.3, .7), **settings, mode=mode, stability=False)
-            ref = LOOP.characterize((.3, .7), **dict(settings, backend="cpu"), mode=mode, stability=False)
+            settings = replace(self.settings, stability=False)
+            r = batch.characterize((.3, .7), options=settings, mode=mode, max_evaluations=budget)
+            ref = LOOP.characterize((.3, .7), options=replace(settings, backend="cpu"),
+                                    mode=mode, max_evaluations=budget)
             np.testing.assert_array_equal(r.diagnostics.refinement_complete, [budget != 20, True])
             np.testing.assert_array_equal(r.full_duty_coverage, [budget != 20, False])
             np.testing.assert_array_equal(r.sweep.stability_status, StabilityStatus.SKIPPED)
@@ -193,23 +211,23 @@ class BackendContract(unittest.TestCase):
 
 if os.getenv("SOCD_TEST_CUDA") == "1":
     class CudaContract(BackendContract):
-        settings: ClassVar = dict(BackendContract.settings, backend="cuda", precision="double")
+        settings = replace(BackendContract.settings, backend="cuda", precision="double")
 
         def test_device_table_against_numpy(self):
             from socd._backends.cuda import _blocks, _module, _response
 
             # Different row degrees, a delayed direct term, and a nonuniform extra grid.
-            loop = Loop([[1e6, -1., 0.], [1., 0., 0.]], [[0., 1., 0.], [1., 1e-6, 1e-12]],
+            loop = fixture_loop([[1e6, -1., 0.], [1., 0., 0.]], [[0., 1., 0.], [1., 1e-6, 1e-12]],
                         [170e-9, 0.])
             grid = np.geomspace(1e3, 1e6, 37)
             extra = [np.array([1e3, 12345., 23456.]), np.empty(0)]
-            (_, _, params), = _blocks(loop._circuits, [(grid, 23)], extra, 1, 0, loop)
-            table = _response(_module(loop.waveform_points), params, grid, 23, extra)[0].get()
+            (_, _, params), = _blocks(loop._circuits, [(grid, 23)], extra, 1, 0, self.settings)
+            table = _response(_module(self.settings.waveform_points), params, grid, 23, extra)[0].get()
             self.assertEqual(table.dtype, np.float64)
             for i, direct in enumerate((1., 0.)):
                 f = np.union1d(grid, extra[i])
                 s = 2j * np.pi * np.arange(1, 24)[:, None] * f
-                ratio = -np.polyval(loop.numerator[i, ::-1], s) / np.polyval(loop.denominator[i, ::-1], s)
+                ratio = 1 - 1e6/s if i == 0 else -1/(1 + s*1e-6 + s*s*1e-12)
                 expected = ((ratio - direct) * np.exp(-loop.delay[i] * s)).imag
                 np.testing.assert_allclose(table[i, :, :f.size], expected, rtol=1e-12, atol=1e-13)
 
@@ -221,9 +239,10 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
             num[:, 1] *= 1 + .04*x
             num[1::9] = 0
             den[:, 3] *= 1 - .02*x
-            loops = Loop(num, den, DELAY - x*15e-9, harmonics=193, frequency_points=127, stability=False)
-            ref = loops.characterize(mode="screen")
-            gpu = loops.characterize(mode="screen", backend="cuda", precision=self.settings["precision"])
+            loops = fixture_loop(num, den, DELAY - x*15e-9)
+            settings = replace(self.settings, harmonics=193, frequency_points=127, stability=False)
+            ref = loops.characterize(mode="screen", options=replace(settings, backend="cpu"))
+            gpu = loops.characterize(mode="screen", options=settings)
             for field in ("full_duty_coverage", "converged", "has_competitor"):
                 np.testing.assert_array_equal(getattr(gpu, field), getattr(ref, field))
             np.testing.assert_array_equal(gpu.sweep.status, ref.sweep.status)
@@ -240,11 +259,12 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
             circuits = [(NUMERATOR, DENOMINATOR, DELAY), ([0.], [1.], 0.),
                         philips_ucd(), reconstructed(NCORE)]
             nums, dens, delays = zip(*circuits, strict=True)
-            batch = Loop([np.pad(v, (0, 6 - len(v))) for v in nums],
+            batch = fixture_loop([np.pad(v, (0, 6 - len(v))) for v in nums],
                          [np.pad(v, (0, 6 - len(v))) for v in dens], delays)
             options = {"target_frequency_hz": 500e3, "max_evaluations": 180}
             cpu = batch.characterize(**options)
-            gpu = batch.characterize(**options, backend="cuda", precision=self.settings["precision"])
+            gpu_options = SolverOptions(backend="cuda", precision=self.settings.precision)
+            gpu = batch.characterize(**options, options=gpu_options)
             np.testing.assert_array_equal(gpu.diagnostics.evaluations, cpu.diagnostics.evaluations)
             self.assertEqual(gpu.diagnostics.evaluations[2], options["max_evaluations"])
             self.assertGreater(gpu.diagnostics.evaluations[3], gpu.diagnostics.evaluations[0])
@@ -263,24 +283,26 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
         def test_partial_last_block_and_transfer_limit(self):
             from socd._backends import cuda
 
-            batch = Loop(NUMERATOR, DENOMINATOR, np.linspace(140e-9, 180e-9, 5))
-            settings = dict(self.settings, harmonics=31, frequency_points=65)
+            batch = fixture_loop(NUMERATOR, DENOMINATOR, np.linspace(140e-9, 180e-9, 5))
+            settings = replace(self.settings, harmonics=31, frequency_points=65)
             # Two rows per block for the two-resolution scan, then one last row.
             with patch.object(cuda, "_response", wraps=cuda._response) as response:
-                r = batch.characterize((.3, .7), **settings, mode="screen", cuda_batch_size=2)
+                r = batch.characterize((.3, .7), options=replace(settings, cuda_batch_size=2), mode="screen")
             self.assertEqual(response.call_count, 6)
-            ref = batch.characterize((.3, .7), **dict(settings, backend="cpu"), mode="screen")
+            ref = batch.characterize((.3, .7), options=replace(settings, backend="cpu"), mode="screen")
             np.testing.assert_allclose(r.sweep.frequency_hz, ref.sweep.frequency_hz, rtol=1e-9)
             np.testing.assert_array_equal(r.sweep.status, ref.sweep.status)
+            gpu_options = SolverOptions(backend="cuda", precision=self.settings.precision)
             with self.assertRaisesRegex(MemoryError, "cuda_workspace_mib"):
-                batch.solve(backend="cuda", precision=self.settings["precision"], cuda_workspace_mib=1)
-            result = batch.solve(backend="cuda", precision=self.settings["precision"], cuda_workspace_mib=4)
+                batch.solve(options=replace(gpu_options, cuda_workspace_mib=1))
+            result = batch.solve(options=replace(gpu_options, cuda_workspace_mib=4))
             self.assertEqual(len(result.branches), 5)
 
         def test_complementary_duties_near_resonance(self):
-            batch = Loop(*resonant_loop(), DELAY)
+            batch = fixture_loop(*resonant_loop(), DELAY)
             options = {"mode": "screen", "target_frequency_hz": 5e5}
-            gpu = batch.characterize((.1, .9), **options, backend="cuda", precision=self.settings["precision"])
+            gpu_options = SolverOptions(backend="cuda", precision=self.settings.precision)
+            gpu = batch.characterize((.1, .9), **options, options=gpu_options)
             cpu = batch.characterize((.1, .9), **options)
             self.assertGreater(len(gpu.branches), 1)
             for a, b in zip(gpu.branches, cpu.branches, strict=True):
@@ -288,11 +310,11 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
                     np.testing.assert_allclose(getattr(a, field), getattr(b, field), rtol=1e-7, atol=1e-9)
 
         def test_complementary_duties_with_mixed_feedthrough(self):
-            batch = Loop([NUMERATOR, [1e6, -1., 0.], NUMERATOR],
+            batch = fixture_loop([NUMERATOR, [1e6, -1., 0.], NUMERATOR],
                          [DENOMINATOR, [0., 1., 0., 0., 0.], DENOMINATOR], [DELAY, 0., DELAY])
-            result = batch.characterize(mode="screen", **self.settings)
+            result = batch.characterize(mode="screen", options=self.settings)
             np.testing.assert_array_equal(2 * result.diagnostics.evaluations - 1, result.sweep.duties.shape[1])
-            ref = batch.characterize(mode="screen", **dict(self.settings, backend="cpu"))
+            ref = batch.characterize(mode="screen", options=replace(self.settings, backend="cpu"))
             for field in ("dc_input", "dc_gain", "edge_slope_per_period", "threshold_clearance", "spectral_radius"):
                 np.testing.assert_allclose(getattr(result.sweep, field), getattr(ref.sweep, field),
                                            rtol=1e-7, atol=1e-10, err_msg=field)
@@ -300,31 +322,33 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
             np.testing.assert_array_equal(result.sweep.stability_status, ref.sweep.stability_status)
 
     class CudaMixedContract(CudaContract):
-        settings: ClassVar = dict(CudaContract.settings, precision="mixed")
+        settings = replace(CudaContract.settings, precision="mixed")
 
         def test_guard_recovers_sub_float_bracket_and_extreme_scales(self):
             # For one harmonic the Figure 4 edge sum is 1e6/(pi*f) - pi/2.
             # Both ends round to the same FP32 value; scaling also tests under/overflow.
             f = 2e6 / np.pi**2
             num = np.array([1., 1e-55, 1e50])[:, None] * [1e6, -1.]
-            loop = Loop(num, [0, 1], backend="cuda", precision="mixed", harmonics=1,
-                        frequency_points=2, frequency_range_hz=(f*(1-1e-9), f*(1+1e-9)))
+            loop = fixture_loop(num, [0, 1])
+            settings = replace(self.settings, harmonics=1, frequency_points=2,
+                               frequency_range_hz=(f*(1-1e-9), f*(1+1e-9)))
             from socd._backends import cuda
 
-            module = cuda._module(loop.waveform_points)
+            module = cuda._module(self.settings.waveform_points)
             with patch.object(cuda, "_module") as build:
                 kernel = build.return_value.get_function
                 kernel.side_effect = module.get_function
-                result = loop.solve()
+                result = loop.solve(options=settings)
                 kernel.assert_any_call("edge_signs")
                 kernel.assert_any_call("verify_edges")
             np.testing.assert_array_equal(result.status, SolveStatus.OK)
             np.testing.assert_allclose([b.frequency_hz.item() for b in result.branches], [f]*3, rtol=1e-10)
 
         def test_adaptive_feedthrough_matches_double(self):
-            loop = Loop([1e6, -1], [0, 1], backend="cuda", harmonics=3000)
-            ref = loop.characterize()
-            mixed = loop.characterize(precision="mixed")
+            loop = fixture_loop([1e6, -1], [0, 1])
+            options = SolverOptions(backend="cuda", harmonics=3000)
+            ref = loop.characterize(options=options)
+            mixed = loop.characterize(options=replace(options, precision="mixed"))
             self.assertFalse(mixed.full_duty_coverage)
             self.assertFalse(mixed.converged)
             self.assertEqual(len(mixed.branches), 1)

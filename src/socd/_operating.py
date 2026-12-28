@@ -6,11 +6,10 @@ import numpy as np
 from scipy.linalg import null_space
 from scipy.optimize import brentq, minimize_scalar
 
-from ._backends.cpu.dynamics import _edges, _realization
 from ._backends.cpu.stability import _classify_radius, periodic
 from ._backends.cpu.transient import matches_target
-from ._state_space import Matrix
 from ._transient import _on_section, _positive
+from .loop import Loop
 from .results import (
     Classification,
     OperatingPoint,
@@ -24,7 +23,7 @@ from .results import (
 from .settings import _real_array, _track
 
 
-def solve_input(loop, voltage, settings):
+def solve_input(amp, voltage, settings):
     voltage = _real_array(voltage, 'input_voltage')
     if voltage.ndim:
         raise ValueError('input_voltage must be one constant level')
@@ -34,64 +33,52 @@ def solve_input(loop, voltage, settings):
     seeds = replace(settings, stability=False)
     scan = None
     rows = []
-    for i, (num, den, delay, system) in enumerate(zip(*loop._circuits, strict=True)):
-        modes = _realization(num, den, system)
-        if scan is None and modes is not None and (not isinstance(modes, Matrix) or modes.dc_ok):
+    for i, (_, _, delay, system) in enumerate(zip(*amp._circuits, strict=True)):
+        if scan is None and system.dc_ok:
             grid = _track(np.array([.01, .5, .99]), settings.max_logit_step)
-            scan = loop._solve_duties(grid, seeds)
-        rows.append(_search(loop, i, modes, delay, voltage, seeds, scan))
-    return rows[0] if loop._single else rows
+            scan = amp.loop.solve(grid, options=seeds)
+        rows.append(_search(amp, i, system, delay, voltage, seeds, scan))
+    return rows[0] if amp._single else rows
 
 
-def _search(loop, row, modes, delay, voltage, settings, scan):
-    source = loop, row
-    if modes is None:
-        return OperatingPoints(voltage, [], [], True, source)
+def _search(amp, row, modes, delay, voltage, settings, scan):
+    source = amp, row
     points, rails = [], []
-    physical = isinstance(modes, Matrix)
-    threshold = -modes.input_d * voltage if physical else voltage
+    threshold = -modes.input_d * voltage
     constrained = None
-    n = modes.b.size if physical else modes[0].size
-    if physical:
-        forcing = modes.input_b * voltage
-        left = null_space(modes.a.T) if n else np.empty((0, 0))
-        if left.size:
-            # Project A mean(x) + B mean(u) + Br r = 0 onto the left nullspace.
-            # One independent constraint fixes h. More free states need extra data.
-            drive = left.T @ modes.b
-            if left.shape[1] != 1 or modes.dc_ok:
-                return OperatingPoints(voltage, [], [], True, source)
-            mean = -(left.T @ forcing).item() / drive.item()
-            if abs(mean) >= 1:
-                return OperatingPoints(voltage, [], [], abs(mean) == 1, source)
-            constrained = .5 * (1 + mean)
-            shift = np.zeros(n)
-        else:
-            shift = np.linalg.solve(modes.a, -forcing) if n else np.empty(0)
+    n = modes.b.size
+    forcing = modes.input_b * voltage
+    left = null_space(modes.a.T)
+    if left.size:
+        # Project A mean(x) + B mean(u) + Br r = 0 onto the left nullspace.
+        # One independent constraint fixes h. More free states need extra data.
+        drive = left.T @ modes.b
+        if left.shape[1] != 1 or modes.dc_ok:
+            return OperatingPoints(voltage, [], [], True, source)
+        mean = -(left.T @ forcing).item() / drive.item()
+        if abs(mean) >= 1:
+            return OperatingPoints(voltage, [], [], abs(mean) == 1, source)
+        constrained = .5 * (1 + mean)
+        shift = np.zeros(n)
+    else:
+        shift = np.linalg.solve(modes.a, -forcing)
     scale = abs(threshold)
     if constrained is None:
         for u in (-1, 1):
-            if physical:
-                x = shift - np.linalg.solve(modes.a, modes.b * u) if n else shift
-                y = modes.c @ x + modes.d * u
-                x = x * modes.scale
-            else:
-                x = np.full(n, u, dtype=complex)
-                y = modes[1].sum().real * u
+            x = shift - np.linalg.solve(modes.a, modes.b * u)
+            y = modes.c @ x + modes.d * u
+            x = x * modes.scale
             scale = max(scale, abs(y))
             if u * (y - threshold) < 0:
                 rails.append(TransientState(x, u, threshold, np.empty(0), voltage))
-    if not n:
-        return OperatingPoints(voltage, [], rails, True, source)
 
     matrix = np.empty((n - 1, n - 1), dtype=complex)
     unresolved = False
     pending = np.array([delay]) if delay else np.empty(0)
-    c = modes.c if physical else modes[1]
+    c = modes.c
     # Refine just this row, not its entire population. Only the AC path
     # supplies the frequency seeds; the original states verify every orbit.
-    num, den = loop._circuits[:2]
-    ac = type(loop)(num[row], den[row], delay)
+    ac = Loop._feedback((modes,), False, delay)
 
     def orbit(h, seed):
         nonlocal unresolved
@@ -101,25 +88,18 @@ def _search(loop, row, modes, delay, voltage, settings, scan):
             if issue != StabilityStatus.INVALID_WAVEFORM:
                 unresolved = True
             return np.nan, None
-        if physical:
-            x, level = result
-            x = x + shift
-            level += c @ shift
-        else:
-            x, _ = _edges(modes[0], h, 1 / hz, delay)
-            level = (c @ x).real
-        error = level - threshold
+        x, level = result
+        x = x + shift
+        error = level + c @ shift - threshold
         amplitude = max(scale, np.sum(abs(c * x)))
-        if physical:
-            amplitude = max(amplitude, abs(modes.d), np.sum(abs(c * modes.b)) / hz)
+        amplitude = max(amplitude, abs(modes.d), np.sum(abs(c * modes.b)) / hz)
         if not np.isfinite(error) or not np.isfinite(amplitude):
             unresolved = True
             return np.nan, None
         if abs(error) > 1e-10 * amplitude:
             return error, None
         x = _on_section(c, x, error)
-        if physical:
-            x *= modes.scale
+        x *= modes.scale
         state = TransientState(x, -1 if delay else 1, threshold, pending.copy(), voltage)
         try:
             eigen = np.linalg.eigvals(matrix)
@@ -147,7 +127,7 @@ def _search(loop, row, modes, delay, voltage, settings, scan):
         # The direct term converges slowly. Give the local periodic solve a
         # sufficiently close seed without relaxing its mode-jump guard.
         fine = replace(settings, harmonics=max(settings.harmonics, 3000))
-        for branch in check_scan(ac._solve_duties(constrained, fine)):
+        for branch in check_scan(ac.solve(constrained, options=fine)):
             error, point = orbit(constrained, branch.frequency_hz.item())
             if np.isfinite(error) and point is None:
                 unresolved = True
@@ -167,7 +147,7 @@ def _search(loop, row, modes, delay, voltage, settings, scan):
                 if j < h.size and duty == h[j]:
                     return samples[j]
                 estimate = np.interp(duty, h, f)
-                roots = check_scan(ac._solve_duties(duty, settings))
+                roots = check_scan(ac.solve(duty, options=settings))
                 if roots:
                     seed = min((b.frequency_hz.item() for b in roots), key=lambda freq: abs(freq - estimate))
                     if .8 < seed / estimate < 1.25:
@@ -218,18 +198,16 @@ def classify(result, trace, target_frequency_hz, rtol):
         return Classification(Outcome.UNRESOLVED)
     state = trace.final_state
     system = trace._system
-    dr = system.input_d if system is not None else -1.
-    if state.threshold != -dr * result.input_voltage or (
-            system is not None and system.input_b.any() and state.input_voltage != result.input_voltage):
+    if state.threshold != -system.input_d * result.input_voltage or state.input_voltage != result.input_voltage:
         raise ValueError('trace must end at the requested input')
     if not state.pending_s.size:
         for rail in result.rails:
-            if rail.output == state.output and np.allclose(state.x, rail.x, rtol=tol, atol=1e-10):
+            if rail.bridge == state.bridge and np.allclose(state.x, rail.x, rtol=tol, atol=1e-10):
                 return Classification(Outcome.RAIL)
 
     # Rising comparator decisions form a common section regardless of phase.
     decisions = trace.comparator_times_s
-    last_falling = state.output * (-1)**state.pending_s.size == -1
+    last_falling = state.bridge * (-1)**state.pending_s.size == -1
     rises = decisions[::-1][int(last_falling)::2][:5][::-1]
     if rises.size < 5 or rises[0] < trace._steps[-1, 0]:
         return Classification(Outcome.UNSETTLED)
@@ -237,8 +215,8 @@ def classify(result, trace, target_frequency_hz, rtol):
     periods = np.diff(rises)
     widths = events[1:8:2] - rises[:-1]
     xs = trace._rise_states
-    loop, row = result._source
-    delay = loop._circuits[2][row]
+    amp, row = result._source
+    delay = amp._circuits[2][row]
     age = trace.duration_s - rises[-1]
     if (np.any(np.diff(events) <= delay) or age > periods[-1] * (1 + tol)
             or (not last_falling and age > widths[-1] + tol * periods[-1])

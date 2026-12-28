@@ -1,8 +1,9 @@
 """Shared result types. Single circuits omit the leading batch axis."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from ._state_space import Matrix
 
@@ -131,6 +132,61 @@ class Characteristics:
     branches: list[Sweep]
     has_competitor: Flag
     has_stable_competitor: Flag
+    _feedback: tuple = field(repr=False)
+
+    def estimate_distortion(self, frequency_hz: float, amplitude: float, *, harmonics: int = 5,
+                            bandwidth_hz: float | None = None) -> "Distortion":
+        """First-order bridge THD at a prescribed peak modulation, without another scan."""
+        from ._distortion import estimate, single
+
+        return estimate(self, single(frequency_hz, amplitude, harmonics, bandwidth_hz))
+
+    def estimate_imd(self, frequency_hz: ArrayLike, amplitude: ArrayLike, *, order: int = 3,
+                     bandwidth_hz: float | None = None) -> "Intermodulation":
+        """Estimate two-tone bridge IMD for a pair of prescribed peak modulations."""
+        from ._distortion import estimate, pair
+
+        return estimate(self, pair(frequency_hz, amplitude, order, bandwidth_hz))
+
+
+@dataclass(frozen=True)
+class Distortion:
+    """Peak magnitudes, fundamental first. THD is relative to the fundamental."""
+    frequency_hz: np.ndarray
+    amplitudes: np.ndarray
+    switching_frequency_hz: Value | None = None
+    max_switching_gap_s: Value | None = None
+
+    @property
+    def thd(self) -> Value:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.linalg.norm(self.amplitudes[..., 1:], axis=-1) / self.amplitudes[..., 0]
+
+    @property
+    def thd_db(self) -> Value:
+        with np.errstate(divide="ignore"):
+            return 20 * np.log10(self.thd)
+
+
+@dataclass(frozen=True)
+class Intermodulation:
+    """Two tone peaks, then the mixed products in ascending frequency order."""
+    frequency_hz: np.ndarray
+    amplitudes: np.ndarray
+    products: np.ndarray
+    switching_frequency_hz: Value | None = None
+    max_switching_gap_s: Value | None = None
+
+    @property
+    def imd(self) -> Value:
+        """RSS of the mixed products relative to the RSS of both carriers."""
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.linalg.norm(self.amplitudes[..., 2:], axis=-1) / np.linalg.norm(self.amplitudes[..., :2], axis=-1)
+
+    @property
+    def imd_db(self) -> Value:
+        with np.errstate(divide="ignore"):
+            return 20 * np.log10(self.imd)
 
 
 class TransientStatus(IntEnum):
@@ -146,7 +202,7 @@ class TransientState:
     """State coordinates, bridge level, comparator threshold and pending toggle delays."""
 
     x: np.ndarray
-    output: int
+    bridge: int
     threshold: float
     pending_s: np.ndarray
     input_voltage: float = 0.
@@ -165,11 +221,13 @@ class Recovery:
 
 @dataclass(frozen=True)
 class Waveform:
+    """Bridge level and comparator signals; input/output voltages only for Amplifier."""
     time_s: np.ndarray
-    output: np.ndarray
+    bridge: np.ndarray
     feedback: np.ndarray
     threshold: np.ndarray
-    input_voltage: np.ndarray
+    input_voltage: np.ndarray | None
+    output: np.ndarray | None
 
 
 @dataclass(frozen=True)

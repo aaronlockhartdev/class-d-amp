@@ -3,8 +3,11 @@ site_description: Simulation of self-oscillating Class-D amplifier loops
 theme: mkdocs
 nav:
   - Getting started: index.md
+  - Feedback models: models.md
+  - Plotting: plotting.md
   - API reference: api.md
   - Switching stability: stability.md
   - Transient simulation: transients.md
+  - Distortion analysis: distortion.md
   - Reference circuits: putzeys-validation.md
   - Compute backends: backends.md

@@ -1,0 +1,186 @@
+"""Coherent single- and two-tone bridge prediction and switched output measurement."""
+from fractions import Fraction
+from operator import index
+from typing import NamedTuple
+
+import numpy as np
+from scipy.fft import next_fast_len
+from scipy.interpolate import CubicHermiteSpline
+
+from ._backends.cpu.transient import run
+from ._rational import evaluate
+from ._transient import _periodic_state, _positive
+from .results import Distortion, Intermodulation, TransientStatus
+from .settings import _band, _real_array
+
+
+class _Lines(NamedTuple):
+    base: float
+    bins: np.ndarray  # Excitation first, then the lines to include in the ratio.
+    drive: np.ndarray
+    products: np.ndarray | None = None
+
+    @property
+    def hz(self):
+        return self.base * self.bins
+
+    def result(self, peaks, rates=None, gaps=None):
+        if self.products is None:
+            return Distortion(self.hz, peaks, rates, gaps)
+        return Intermodulation(self.hz, peaks, self.products, rates, gaps)
+
+
+def single(frequency, amplitude, harmonics, bandwidth):
+    f = _positive(frequency, "frequency_hz")
+    count = index(harmonics)
+    if bandwidth is not None:
+        count = int(min(count, _positive(bandwidth, "bandwidth_hz") / f))
+    if count < 2:
+        raise ValueError("include at least the fundamental and second harmonic")
+    return _Lines(f, np.arange(1, count + 1), np.array([_positive(amplitude, "amplitude")]))
+
+
+def pair(frequency, amplitude, order, bandwidth):
+    low, high = _band(frequency, "frequency_hz")
+    drive = _real_array(amplitude, "amplitude")
+    if drive.shape != (2,) or np.any(drive <= 0):
+        raise ValueError("supply two positive peak amplitudes")
+    order = index(order)
+    if not 2 <= order <= 9:
+        raise ValueError("IMD order must be between 2 and 9")
+    limit = np.inf if bandwidth is None else _positive(bandwidth, "bandwidth_hz")
+    ratio = Fraction(low / high).limit_denominator(10_000)
+    a, b = ratio.as_integer_ratio()
+    base = high / b
+    if a == b or abs(base*a - low) > 1e-12*low:
+        raise ValueError("tones must share a period of at most 10000 high-tone cycles")
+    # Integer bins make coincident mixed products and ordinary harmonics explicit.
+    harmonics = {i*f for f in (a, b) for i in range(1, order+1)}
+    lines = {}
+    for i in range(1, order):
+        for j in range(1, order+1-i):
+            for m in (i, -i):
+                k = m*a + j*b
+                if abs(k)*base > limit:
+                    continue
+                if not k or abs(k) in harmonics or abs(k) in lines:
+                    raise ValueError("overlapping products or harmonics: change tone ratio or order")
+                lines[abs(k)] = (m, j) if k > 0 else (-m, -j)
+    if not lines:
+        raise ValueError("bandwidth excludes all mixed products")
+    bins = sorted(lines)
+    return _Lines(base, np.array([a, b, *bins]), drive, np.array([lines[k] for k in bins]))
+
+
+def estimate(result, lines):
+    low, high = result.duty_range
+    if lines.drive.sum() > min(1 - 2*low, 2*high - 1) + 1e-15:
+        raise ValueError("characterized duty range must cover the sum of requested amplitudes")
+    n = lines.drive.size
+    count = next_fast_len(max(1024, 16 * int(lines.bins.max())), real=True)
+    phase = 2*np.pi*np.arange(count)/count
+    modulation = sum(v*np.sin(k*phase) for v, k in zip(lines.drive, lines.bins[:n], strict=True))
+    s = 2j * np.pi * lines.hz[n:]
+    sweep = result.sweep
+    duties, inputs, gains = map(np.atleast_2d, (sweep.duties, sweep.dc_input, sweep.dc_gain))
+    peaks = np.full((len(duties), lines.bins.size), np.nan)
+    usable = np.atleast_1d(result.converged) & (lines.hz.max() < np.atleast_1d(result.min_frequency_hz)/2)
+    for i, (num, den, delay) in enumerate(zip(*result._feedback, strict=True)):
+        if not usable[i]:
+            continue
+        mask = np.isfinite(duties[i])
+        gain = gains[i, mask]
+        if not (gain > 0).all():
+            continue
+        curve = CubicHermiteSpline(2*duties[i, mask]-1, inputs[i, mask], 1/gain)
+        k = curve(0., 1)
+        residual = curve(modulation) - k * modulation
+        products = (2/count) * np.fft.rfft(residual)[lines.bins[n:]]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            feedback = evaluate(s, num) / evaluate(s, den) * np.exp(-s * delay)
+            peaks[i] = np.r_[lines.drive, abs(products / (feedback + k))]
+    return lines.result(peaks[0] if sweep.duties.ndim == 1 else peaks)
+
+
+def _drive(model, delay, state, omega, amplitude, duration, ramp):
+    # Evolve continuous oscillators alongside the circuit. A raised-cosine
+    # onset adds two sidebands per sine during the ramp only.
+    x, bridge, pending, phase = state
+    if ramp:
+        side = np.pi / duration
+        frequencies = np.concatenate((omega, omega-side, omega+side))
+        weights = np.concatenate((.5*amplitude, -.25*amplitude, -.25*amplitude))
+        phases = np.tile(phase, 3)
+    else:
+        frequencies, weights, phases = omega, amplitude, phase
+    n = model.b.size
+    size = n + 2*len(weights)
+    operator = np.zeros((size+2, size+2))
+    operator[:n, :n] = model.a
+    operator[:n, -2] = model.b
+    operator[:n, n:size:2] = np.outer(model.input_b, weights)
+    c = np.zeros(size)
+    c[:n], c[n::2] = model.c, model.input_d * weights
+    initial = np.empty(size)
+    initial[:n] = x
+    for j, w in enumerate(frequencies):
+        k = n + 2*j
+        operator[k, k+1], operator[k+1, k] = w, -w
+        initial[k:k+2] = np.sin(phases[j]), np.cos(phases[j])
+    status, t, final, output, _, _, switches, head, _, _ = run(
+        operator, c, model.d, delay, initial, bridge, pending, np.zeros((1, 3)), duration, 1e-15, 1_000_000,
+    )
+    if status != TransientStatus.OK:
+        raise ArithmeticError(f"tone simulation: {TransientStatus(status).name}")
+    return (final[:n], output, switches[head:] - t, phase + omega*t), switches[:head]
+
+
+def _spectrum(model, start, end, switches, lines, duration, cycles):
+    # Integrate x' over a coherent window. The boundary term matters because
+    # the carrier is asynchronous. Neighboring bins implement a Hann window.
+    bins = cycles*lines.bins[:, None] + [-1, 0, 1]
+    s = 2j*np.pi*bins/duration
+    x, bridge, _, phase = start
+    reference = np.zeros_like(s)
+    reference[:lines.drive.size, 1] = -.5j*duration*lines.drive*np.exp(1j*phase)
+    edges = np.r_[0., switches, duration]
+    levels = bridge * (-1.)**np.arange(len(edges)-1)
+    spectrum = np.empty_like(s)
+    cy, du, dr = model.measurement[:-2], *model.measurement[-2:]
+    for j in np.ndindex(s.shape):
+        u = -np.sum(np.diff(np.exp(-s[j]*edges)) * levels) / s[j]
+        r = reference[j]
+        rhs = model.b*u + model.input_b*r + x - end[0]
+        response = np.linalg.solve(s[j]*np.eye(x.size)-model.a, rhs)
+        spectrum[j] = cy @ response + du*u + dr*r
+    return 2/duration * abs(spectrum @ [-.5, 1., -.5])
+
+
+def measure(amp, lines, target, ramp, settle, cycles, options):
+    ramp, settle = _positive(ramp, "ramp_s"), _positive(settle, "settle_s")
+    cycles = index(cycles)
+    if cycles < 2 or options.backend != 'cpu':
+        raise ValueError("distortion requires at least two cycles and the CPU backend")
+    duration, omega = cycles / lines.base, 2*np.pi*lines.hz[:lines.drive.size]
+    peaks, rates, gaps = [], [], []
+    for i, idle in enumerate(amp._idle(target, options)):
+        model, delay = amp._systems[i], amp._circuits[2][i]
+        if lines.hz.max() >= idle.refined_frequency_hz.item()/2:
+            raise ValueError("all lines must be below half the idle switching frequency")
+        seed = _periodic_state(model, .5, idle.refined_frequency_hz.item(), delay,
+                               options.waveform_points, idle_target=True)
+        state = seed.x / model.scale, seed.bridge, seed.pending_s, np.zeros_like(omega)
+        state, _ = _drive(model, delay, state, omega, lines.drive, ramp, True)
+        start, _ = _drive(model, delay, state, omega, lines.drive, settle, False)
+        end, switches = _drive(model, delay, start, omega, lines.drive, duration, False)
+        if switches.size < 3:
+            raise ArithmeticError("no complete switching cycle in measurement window")
+        rate = (switches.size-1) / (2*(switches[-1]-switches[0]))
+        if rate <= 2*lines.hz.max():
+            raise ArithmeticError("observed switching rate too low for the requested spectrum")
+        rates.append(rate)
+        gaps.append(np.diff(np.r_[0., switches, duration]).max())
+        peaks.append(_spectrum(model, start, end, switches, lines, duration, cycles))
+    if amp._single:
+        return lines.result(peaks[0], rates[0], gaps[0])
+    return lines.result(np.stack(peaks), np.array(rates), np.array(gaps))

@@ -58,11 +58,11 @@ The fit script (`tests/fit_loops.py`) prints parameters without overwriting fixt
 
 ```sh
 PYTHONPATH=tests uv run --locked python - <<'PY'
-from reference_loops import AES_SECOND, reconstructed
-from socd import Loop
+from reference_loops import AES_SECOND, fixture_loop, reconstructed
+from socd import SolverOptions
 
-loop = Loop(*reconstructed(AES_SECOND))
-r, = loop.solve([0.1, 0.2, 0.3, 0.5], harmonics=400).branches
+loop = fixture_loop(*reconstructed(AES_SECOND))
+r, = loop.solve([0.1, 0.2, 0.3, 0.5], options=SolverOptions(harmonics=400)).branches
 print((r.frequency_hz / 1000).round(1))  # 315.1, 484.2, 583.6, 654.0 kHz
 PY
 ```
@@ -88,7 +88,7 @@ For [Putzeys' Ncore white paper](https://www.hypex.nl/media/41/a4/c1/1697639958/
 
 ## Conventions and scope
 
-- If `G(s)` is the coefficient ratio passed to `Loop`, the signed paper loop is `H(s) = -G(s) exp(-s * delay)`. The Eq. (7) weight is `(1 - cos(2πnh))/n` for harmonic `n`. The scanner checks zero crossings of the imaginary part in either direction, then tests the waveform.
+- If `G(s)` is the rational path before inversion and delay, the signed paper loop is `H(s) = -G(s) exp(-s * delay)`. The Eq. (7) weight is `(1 - cos(2πnh))/n` for harmonic `n`. The scanner checks zero crossings of the imaginary part in either direction, then tests the waveform.
 - Eq. (12) and Fig. 11 use the opposite polarity to the `V₀ - mean` written in Eq. (9). `socd` follows Eq. (12) and the plot: `dc_input = mean - Vmod(0⁻)`. This reverses the early `socd` convention; `dc_gain` is unchanged because it now differentiates `2h - 1` with respect to the new polarity.
 - The loop-gain magnitude estimate of §5.3 is `abs(H(j*2π*f)) * dc_gain`. It excludes aliasing as in the paper and is not a general closed-loop stability or distortion prediction.
 - The frequency sweep brackets crossings on a finite grid; it is not an exhaustive search for oscillations. The direct term uses explicit left limits. Abrupt transitions coincident with switching edges are not modeled as separate switching events. The paper’s prototype hardware results (§6) have not been reproduced.

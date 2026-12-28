@@ -4,16 +4,19 @@ Simulation of self-oscillating Class-D amplifiers based on
 [Bruno Putzeys’ harmonic analysis](https://www.hypex.nl/media/3f/62/4a/1682342035/Globally%20modulated%20self-oscillating%20amplifier.pdf).
 Use Python 3.13 and `uv sync --locked` for CPU (NumPy, Numba and SciPy).
 For experimental [CUDA acceleration](docs/backends.md) on Linux x86-64,
-install with `uv sync --locked --extra cuda` and pass `backend="cuda"` to `Loop`, `solve` or `characterize`.
+install with `uv sync --locked --extra cuda` and pass `options=SolverOptions(backend="cuda")` to `solve` or `characterize`.
+
+## Feedback only: `Loop`
+
+Use `Loop` for mode discovery, stability and optimization without specifying audio wiring.
 
 ```python
-from socd import Loop
+from socd import Loop, SolverOptions
 
-loop = Loop(
-    numerator=[0.18, 7.7088e-7, 7.2867168e-13],
-    denominator=[1, 1.178868e-5, 5.436534768e-11, 1.009909296e-16, 3.6725052672e-23],
-    delay=160e-9,
-)
+zeros = [-710005.32946, -347919.68829]
+poles = [-2120289.52420, -261982.67514, -183823.52941+123403.88113j, -183823.52941-123403.88113j]
+gain = 1.98412698413e10
+loop = Loop.from_zpk(zeros, poles, gain, delay=160e-9)
 idle, = loop.solve().branches  # This example has one valid mode.
 print(round(idle.frequency_hz.item()), idle.stable.item())  # 449239 True
 
@@ -25,29 +28,61 @@ if result.full_duty_coverage and result.converged:
     print(result.max_spectral_radius, result.worst_duty["max_spectral_radius"])
 ```
 
-Coefficients use ascending powers of `s`. Supply the switching-node-to-comparator
+Poles and zeros are in rad/s. Supply the switching-node-to-comparator
 path **without** inversion or delay. Delay is in seconds.
 
-- `solve(duties=0.5)` finds all detected modes, including unstable ones.
+- `loop.solve(duties=0.5)` finds all detected modes, including unstable ones.
   Each branch has its own duty axis. Check `solutions.status` for missing or unresolved roots.
-- [`solve(input_voltage=...)`](docs/api.md#fixed-input-solve-prototype) searches
-  for coexisting cycles and rail equilibria. Use `result.classify(trace, target_frequency_hz=...)`
-  to identify the observed mode. Both features are prototypes.
 - `characterize()` samples **5–95% duty** by default. If `selection_required`
   is true, pass `target_frequency_hz` to select the nearest idle mode. Inspect
   `result.branches` for alternatives. Sampling is not proof over every duty.
-- `Loop`, `Loop.from_zpk` and [`Loop.from_state_space`](docs/api.md#loop)
+- `Loop.from_zpk` and [`Loop(A, B, C, D)`](docs/api.md#loop)
   broadcast circuit rows and delays. State-space inputs retain their physical
-  coordinates. Override numerical defaults per call, e.g. `loop.solve(harmonics=1000)`.
-  Use `stability=False` to skip return maps.
+  coordinates. Pass numerical options per call, e.g. `loop.solve(options=SolverOptions(harmonics=1000))`.
+  Use `SolverOptions(stability=False)` to skip return maps.
 - [`transient(duration=1e-3)`](docs/transients.md) runs from rest, a solved branch
   or a saved state. Inspect switching times directly or sample the feedback waveform.
   This method requires the CPU backend.
-- [`recovery(target, scenarios, duration=...)`](docs/api.md#recovery) tests
+
+## Driven circuit: `Amplifier`
+
+Supply **one** state-space model with inputs [bridge, audio] and outputs
+[comparator error, measured voltage]. Use `amp.loop` for feedback-only analyses.
+No audio wiring is inferred from a transfer function.
+
+```python
+from socd import Amplifier
+
+# x' = 1e5 (bridge - x), error = x - input, measured output = x
+amp = Amplifier([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6)
+result = amp.loop.characterize((.1, .9))
+trace = amp.transient(100e-6, input_voltage=.2)
+wave = trace.sample(2e6)  # wave.bridge is ±1; wave.output is filtered
+gain = amp.response([100, 1000, 10000])
+tone = amp.distortion(1000, input_amplitude=.25)
+pair = amp.imd((19000, 20000), (.1, .1), bandwidth_hz=22000)
+```
+
+- [Distortion analysis](docs/distortion.md): `result.estimate_distortion` and
+  `result.estimate_imd` predict bridge THD and IMD at a prescribed modulation
+  for converged rows. `amp.distortion` and `amp.imd` measure the chosen output
+  under an applied input. Use the switching simulation to verify finalists.
+- [`amp.solve(input_voltage=...)`](docs/api.md#fixed-input-solve-prototype) finds coexisting
+  cycles and rail equilibria. Use `solutions.classify(trace, target_frequency_hz=...)`
+  to identify an observed mode.
+- [`amp.recovery(target, scenarios, duration=...)`](docs/api.md#recovery) tests
   startup or recovery against a known stable target on CPU. Pass
   `result.sweep` to reuse the selected idle mode without a fixed-input search.
+
+## Plotting
+
+Install `uv sync --locked --extra plot` for [Matplotlib views](docs/plotting.md).
+`from socd import plot` gives, for example, `plot.spectrum(pair)` and
+`plot.waveform(wave)`. Plotting never runs a solver or calls `show()`.
+
+## Computing options
 - Opt into [guarded mixed precision](docs/backends.md#guarded-mixed-precision)
-  with `loop.characterize(backend="cuda", precision="mixed")`. Double precision is the default.
+  with `loop.characterize(options=SolverOptions(backend="cuda", precision="mixed"))`. Double precision is the default.
 - [Tune GPU batching](docs/backends.md#tuning-gpu-memory-and-throughput) with
   `cuda_batch_size` and `cuda_workspace_mib` without reducing numerical resolution.
 

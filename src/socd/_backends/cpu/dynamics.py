@@ -4,28 +4,23 @@ import numpy as np
 from numba import njit
 from numpy.polynomial import Polynomial
 
+from ..._rational import roots
 from ..._state_space import Matrix
 
 
-def _modes(num, den):
+def _modes(z, p, gain):
     # Unit-DC modal states obey x' = p (x - u), with output c @ x.
-    if num.degree() >= den.degree():
+    if z.size >= p.size or np.any(p.real >= 0) or not gain:
         return None
-    p = den.roots().astype(complex)
-    if np.any(p.real >= 0):
+    separation = p[:, None] - p
+    np.fill_diagonal(separation, 1.)
+    scale = abs(p[:, None]) + abs(p)
+    np.fill_diagonal(scale, 1.)
+    if np.any(np.prod(abs(separation) / scale, axis=1) < 1e-5):
+        return None  # Ill-conditioned partial fractions.
+    if np.any(abs(p[:, None] - z) <= 1e-12 * abs(p[:, None])):
         return None
-    separation = abs(p[:, None] - p) + np.diag(abs(p))
-    if np.any(separation < 1e-5 * abs(p)):
-        return None
-    # Repeated roots can split much farther than the separation cutoff.
-    derivative = p * den.deriv()(p)
-    if np.any(abs(derivative) < 1e-5 * Polynomial(abs(den.coef))(abs(p))):
-        return None
-    c = -num(p) / derivative
-    if p.size == 1:
-        c[0] = num(0) / den(0)  # Keep the exact DC rail for monotone step responses.
-    if np.any(abs(num(p)) <= 1e-12 * Polynomial(abs(num.coef))(abs(p))):
-        return None  # Cancelled modes do not belong in a minimal return map.
+    c = -gain * np.prod(p[:, None] - z, axis=1) / (p * np.prod(separation, axis=1))
     # Orthonormal basis of the comparator section c @ dx = 0.
     basis = np.linalg.qr(c.conj()[:, None], mode="complete")[0][:, 1:]
     return p, c, basis, np.linalg.norm(c)
@@ -48,15 +43,35 @@ def _companion(num, den):
     return w * a, w * np.eye(n)[-1], top[:-1] - top[-1] * bottom[:-1], top[-1]
 
 
+def _cascade(z, p, gain):
+    # Keep repeated or tightly clustered poles in real sections. Never
+    # expand the whole loop or split a repeated pole for partial fractions.
+    from scipy.signal import zpk2sos
+
+    a, b, c, d = np.zeros((0, 0)), np.zeros(0), np.zeros(0), 1.
+    for row in zpk2sos(z, p, 1., analog=True):
+        top, bottom = (Polynomial(x[::-1]).trim() for x in np.split(row, 2))
+        # Scale each section to unit peak coefficient in normalized time.
+        w = abs(bottom.coef[0])**(1 / max(1, bottom.degree())) or 1.
+        factor = Polynomial(abs(bottom.coef))(w) / Polynomial(abs(top.coef))(w)
+        aa, bb, cc, dd = _companion(top * factor, bottom)
+        gain /= factor
+        a = np.block([[a, np.zeros((b.size, bb.size))], [np.outer(bb, c), aa]])
+        b, c, d = np.r_[b, bb*d], np.r_[dd*c, cc], dd*d
+    return Matrix.balanced(a, b, gain*c, gain*d)
+
+
 def _realization(num, den, system=None):
     if system is not None:
         return system
     with np.errstate(over="raise", invalid="raise", divide="raise"):
         try:
-            num, den = Polynomial(num).trim(), Polynomial(den).trim()
-            modes = _modes(num, den)
-            return modes if modes is not None else Matrix.balanced(*_companion(num, den))
-        except (FloatingPointError, np.linalg.LinAlgError):
+            z, p, gain = roots(num), roots(den), num[-1].real
+            modes = _modes(z, p, gain)
+            if modes is not None:
+                return modes
+            return _cascade(z, p, gain)
+        except (FloatingPointError, np.linalg.LinAlgError, ValueError):
             return None
 
 

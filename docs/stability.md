@@ -11,11 +11,11 @@ The test circuits are not part of the installed package.
 
 ```sh
 PYTHONPATH=tests uv run --locked python - <<'PY'
-from reference_loops import NCORE, reconstructed
-from socd import Loop, StabilityStatus
+from reference_loops import NCORE, fixture_loop, reconstructed
+from socd import SolverOptions, StabilityStatus
 
-loop = Loop(*reconstructed(NCORE))
-for result in loop.solve(harmonics=400).branches:
+loop = fixture_loop(*reconstructed(NCORE))
+for result in loop.solve(options=SolverOptions(harmonics=400)).branches:
     print(f"{result.refined_frequency_hz.item() / 1e3:.2f} kHz",
           StabilityStatus(result.stability_status.item()).name,
           round(result.spectral_radius.item(), 3))
@@ -101,8 +101,8 @@ multiplier magnitude describes asymptotic decay **per cycle**. Compare
 ## Scope and checks
 
 - Minimal, strictly proper loops with well-conditioned, distinct stable poles
-  use the modal fast path. Other coefficient inputs use a scaled companion
-  matrix. Explicit state-space models always use their supplied dynamics,
+  use the modal fast path. Other ZPK inputs use a cascade of scaled first- and
+  second-order sections. Explicit state-space models always use their supplied dynamics,
   even when the transfer function would cancel an unstable pole.
 - The general path uses SciPy matrix exponentials and supports repeated,
   closely spaced, unstable and zero poles. A failed DC balance, singular

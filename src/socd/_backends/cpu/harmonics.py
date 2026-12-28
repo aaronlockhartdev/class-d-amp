@@ -2,14 +2,29 @@
 
 import numpy as np
 from numba import njit
-from numpy.polynomial.polynomial import polyval
 
 from ...results import SolveStatus
 
 
 @njit(inline="always")
+def _product(z, row, differentiate):
+    value, derivative = row[-1], 0j
+    for root in row[:-1]:
+        if not np.isfinite(root):
+            break
+        if differentiate:
+            derivative = derivative * (z - root) + value
+        value *= z - root
+    return value, derivative
+
+
+@njit(inline="always")
 def _response(s, numerator, denominator, delay, direct):
-    dynamic = -polyval(s, numerator) / polyval(s, denominator) - direct
+    dynamic = np.empty_like(s)
+    for j in range(s.size):
+        n, _ = _product(s[j], numerator, False)
+        d, _ = _product(s[j], denominator, False)
+        dynamic[j] = -n / d - direct if d != 0 else np.nan + 0j
     return dynamic * np.exp(-delay * s) if delay else dynamic
 
 
@@ -127,12 +142,9 @@ def _local_gain(num, den, delay, direct, s, dynamic, frequency, duty, weights, d
     v_h = 2 * direct
     for i in range(s.size):
         z = s[i]
-        n, dn, d, dd = 0j, 0j, 0j, 0j
-        for c in num[::-1]:
-            dn, n = dn * z + n, n * z + c
-        for c in den[::-1]:
-            dd, d = dd * z + d, d * z + c
-        derivative = z * (np.exp(-delay * z) * (n * dd / d - dn) / d - delay * dynamic[i])
+        n, dn = _product(z, num, True)
+        d, dd = _product(z, den, True)
+        derivative = z * (np.exp(-delay * z) * ((n / d) * dd - dn) / d - delay * dynamic[i])
         angle = 2 * np.pi * (i + 1) * duty
         r_h += 2 * np.pi * np.sin(angle) * dynamic[i].imag
         r_f += weights[i] * derivative.imag

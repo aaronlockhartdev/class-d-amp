@@ -3,18 +3,30 @@
 From a checkout, run `uv sync --locked` (Python 3.13), then `uv run python`.
 Numba compiles the numerical kernels on first use. No GPU or circuit parser is needed.
 
+## Which model do I need?
+
+- Have poles and zeros or a single-input feedback
+  realization? Use [Loop](api.md#loop). You can test comparator thresholds
+  without choosing a reference circuit.
+- Know how the audio signal enters and where the output is measured? Use
+  [Amplifier](api.md#amplifier). It preserves the shared state vector.
+  Its `amp.loop` supports the same duty sweeps and characterization below.
+  Compare [predicted bridge distortion and simulated output distortion](distortion.md)
+  only after accounting for the measurement path.
+
 ## From circuit to operating point
 
 Enter the continuous-time feedback path from switching node to comparator input.
 Do **not** include the comparator inversion or the propagation delay in the
-coefficients. For example, `[1, 2e-6]` means `1 + 2e-6 s`, not `s + 2e-6`.
+rational path. Use rad/s for roots; the delay is a separate argument in seconds.
 
 ```python
 from socd import Loop, SolveStatus
 
-num = [0.18, 7.7088e-7, 7.2867168e-13]
-den = [1, 1.178868e-5, 5.436534768e-11, 1.009909296e-16, 3.6725052672e-23]
-loop = Loop(num, den, delay=160e-9)
+zeros = [-710005.32946, -347919.68829]
+poles = [-2120289.52420, -261982.67514, -183823.52941+123403.88113j, -183823.52941-123403.88113j]
+gain = 1.98412698413e10
+loop = Loop.from_zpk(zeros, poles, gain, delay=160e-9)
 
 solutions = loop.solve()  # 50% duty
 assert solutions.status.item() == SolveStatus.OK
@@ -30,7 +42,7 @@ Use `sweep.duties` directly as the horizontal axis. The DC gain at each root
 includes the effect of changing switching frequency. It does not depend on
 having adjacent duty samples. If several idle modes exist, inspect
 `solutions.branches` before choosing a target for characterization.
-See [competing modes](stability.md). Use [transient simulation](transients.md) to see which mode the circuit enters from rest or after a disturbance.
+See [plotting](plotting.md) and [competing modes](stability.md). Use [transient simulation](transients.md) to see which mode the circuit enters from rest or after a disturbance.
 
 ## Which duties are checked?
 
@@ -71,8 +83,10 @@ estimates near the ends remain sensitive to harmonic count.
 ## Compare corners
 
 ```python
-batch = Loop(num, den, delay=[150e-9, 160e-9], frequency_points=256)
-results = batch.characterize((0.1, 0.9), mode="screen")
+from socd import SolverOptions
+
+batch = Loop.from_zpk(zeros, poles, gain, delay=[150e-9, 160e-9])
+results = batch.characterize((0.1, 0.9), mode="screen", options=SolverOptions(frequency_points=256))
 feasible = (
     results.converged
     & results.full_duty_coverage
@@ -83,7 +97,7 @@ print(results.idle_frequency_hz[feasible])
 ```
 
 The limits above illustrate a design choice, not a general stability rule.
-Recheck finalists in default adaptive mode. You can set `stability=False`
+Recheck finalists in default adaptive mode. You can use `SolverOptions(stability=False)`
 to screen only frequency and DC performance; skipped stability metrics are
 NaN, so do not apply a stability filter to those results.
 

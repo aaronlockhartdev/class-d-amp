@@ -11,6 +11,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+plot = ["matplotlib>=3.9"]
 cuda = [
     "cupy-cuda13x>=14,<15; sys_platform == 'linux' and platform_machine == 'x86_64'",
     "nvidia-cuda-nvrtc>=13,<14; sys_platform == 'linux' and platform_machine == 'x86_64'",

@@ -2,12 +2,12 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from reference_loops import AES_FIRST, AES_SECOND, NCORE, reconstructed
+from reference_loops import AES_FIRST, AES_SECOND, NCORE, fixture_loop, reconstructed
 from scipy.linalg import expm
 from test_adaptive import resonant_loop
 from test_simulator import DELAY, DENOMINATOR, NUMERATOR
 
-from socd import Loop, SolveStatus, StabilityStatus
+from socd import SolverOptions, SolveStatus, StabilityStatus
 
 BAND = (1e3, 1e6)
 
@@ -61,9 +61,9 @@ def perturbed_radius(circuit, duty, frequency):
 class StabilityTests(unittest.TestCase):
     def test_competing_modes_and_reverse_crossing(self):
         circuit = reconstructed(NCORE)
-        loop = Loop(*circuit)
+        loop = fixture_loop(*circuit)
         self.assertEqual(len(loop.solve().branches), 3)
-        low, reverse, high = loop.solve([.3, .5, .7], harmonics=400).branches
+        low, reverse, high = loop.solve([.3, .5, .7], options=SolverOptions(harmonics=400)).branches
         for r, hz, radius in [(low, 25585, .17695), (reverse, 68210, 35.81925), (high, 496146, .92064)]:
             self.assertEqual(r.duty_range, (.3, .7))
             self.assertAlmostEqual(r.refined_frequency_hz[1], hz, delta=1)
@@ -81,7 +81,7 @@ class StabilityTests(unittest.TestCase):
 
     def test_wider_range_reveals_unstable_endpoints(self):
         circuit = reconstructed(NCORE)
-        loop = Loop(*circuit)
+        loop = fixture_loop(*circuit)
         narrow = loop.characterize((.1, .9), target_frequency_hz=500e3)
         wide = loop.characterize(target_frequency_hz=500e3)
         self.assertTrue(narrow.converged and wide.converged and wide.full_duty_coverage)
@@ -100,14 +100,14 @@ class StabilityTests(unittest.TestCase):
 
     def test_stability_alone_can_reveal_a_narrow_unstable_interval(self):
         # A synthetic multiplier peaks halfway between otherwise sufficient duties.
-        loop = Loop(NUMERATOR, DENOMINATOR, DELAY)
+        loop = fixture_loop(NUMERATOR, DENOMINATOR, DELAY)
         bounds = (.45, .55)
         center = .465625
 
         def peak(h):
             return .96 + .06 * np.exp(-((h - center) / .002) ** 2)
 
-        baseline = loop.characterize(bounds, stability=False)
+        baseline = loop.characterize(bounds, options=SolverOptions(stability=False))
         self.assertTrue((peak(baseline.sweep.duties) < 1).all())
         evaluated = []
 
@@ -128,7 +128,7 @@ class StabilityTests(unittest.TestCase):
         self.assertEqual(np.count_nonzero(np.diff(result.sweep.stable)), 4)
 
     def test_invalid_waveform_and_branch_birth(self):
-        loop = Loop(*reconstructed(NCORE))
+        loop = fixture_loop(*reconstructed(NCORE))
         duties = [.1, .3, .5]
         reverse = loop.solve(duties, include_invalid=True).branches[1]
         np.testing.assert_array_equal(reverse.valid, [False, True, True])
@@ -141,22 +141,23 @@ class StabilityTests(unittest.TestCase):
 
     def test_idle_and_non_idle(self):
         for params, expected in [(AES_FIRST, .811565), (AES_SECOND, .840283)]:
-            r = Loop(*reconstructed(params)).solve()
+            r = fixture_loop(*reconstructed(params)).solve()
             self.assertAlmostEqual(r.branches[0].spectral_radius.item(), expected, delta=1e-5)
         # A requested duty is searchable even if the band excludes the idle root.
-        branch, = Loop(NUMERATOR, DENOMINATOR, DELAY).solve(.1, frequency_range_hz=(2e5, 3e5)).branches
+        options = SolverOptions(frequency_range_hz=(2e5, 3e5))
+        branch, = fixture_loop(NUMERATOR, DENOMINATOR, DELAY).solve(.1, options=options).branches
         self.assertAlmostEqual(branch.frequency_hz.item(), 233192, delta=5)
         self.assertTrue(branch.stable.item())
 
     def test_batch_landmarks_and_empty_scan(self):
         num, den = resonant_loop()
         args = ([np.zeros_like(num), num], den, DELAY)
-        branches = Loop(*args).solve(frequency_points=48, harmonics=81).branches
+        branches = fixture_loop(*args).solve(options=SolverOptions(frequency_points=48, harmonics=81)).branches
         self.assertEqual([b.loop_index for b in branches], [1, 1, 1])
         np.testing.assert_allclose([b.frequency_hz.item() for b in branches], [100123, 101363, 445006], atol=5)
         self.assertEqual([r.stable.item() for r in branches], [True, False, True])
-        self.assertEqual(Loop([0], [1]).solve().branches, [])
-        result = Loop(*args).solve(frequency_rtol=1e-20)
+        self.assertEqual(fixture_loop([0], [1]).solve().branches, [])
+        result = fixture_loop(*args).solve(options=SolverOptions(frequency_rtol=1e-20))
         np.testing.assert_array_equal(result.status[:, 0], [SolveStatus.NO_BRACKET, SolveStatus.NOT_CONVERGED])
 
     def test_model_and_refinement_limits(self):
@@ -164,12 +165,12 @@ class StabilityTests(unittest.TestCase):
             (([1e6, -1], [0, 1], 0), StabilityStatus.UNRESOLVED, 400),
             ((NUMERATOR, DENOMINATOR, DELAY), StabilityStatus.UNRESOLVED, 1),
         ]:
-            r, = Loop(*args).solve(harmonics=harmonics).branches
+            r, = fixture_loop(*args).solve(options=SolverOptions(harmonics=harmonics)).branches
             self.assertEqual(r.stability_status.item(), expected)
             self.assertTrue(np.isnan(r.spectral_radius.item()))
             self.assertFalse(r.stable.item())
-        settings = {"frequency_range_hz": (1e3, 2e6), "harmonics": 400}
-        simple, delayed = Loop([1], [1, 1e-5], 1e-6).solve(**settings).branches
+        settings = SolverOptions(frequency_range_hz=(1e3, 2e6), harmonics=400)
+        simple, delayed = fixture_loop([1], [1, 1e-5], 1e-6).solve(options=settings).branches
         self.assertEqual(delayed.stability_status.item(), StabilityStatus.UNSUPPORTED_DELAY)
         self.assertEqual(simple.multipliers.shape, (1, 0))
         self.assertEqual(simple.spectral_radius.item(), 0)
@@ -188,7 +189,7 @@ class StabilityTests(unittest.TestCase):
             return eigvals(matrix)
 
         with patch("numpy.linalg.eigvals", side_effect=fail_middle):
-            run, = Loop(NUMERATOR, DENOMINATOR, DELAY).solve([.3, .5, .7]).branches
+            run, = fixture_loop(NUMERATOR, DENOMINATOR, DELAY).solve([.3, .5, .7]).branches
         np.testing.assert_array_equal(run.stability_status, [
             StabilityStatus.STABLE, StabilityStatus.UNRESOLVED, StabilityStatus.STABLE,
         ])
@@ -196,5 +197,5 @@ class StabilityTests(unittest.TestCase):
         self.assertTrue(np.isnan(run.refined_frequency_hz[1]))
 
     def test_zero_delay(self):
-        branch, = Loop([1], [1, 6e-6, 11e-12, 6e-18]).solve().branches
+        branch, = fixture_loop([1], [1, 6e-6, 11e-12, 6e-18]).solve().branches
         self.assertAlmostEqual(branch.spectral_radius.item(), .148734, delta=1e-5)

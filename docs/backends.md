@@ -1,7 +1,9 @@
 # Compute backends
 
-CPU is the default. Select CUDA with `Loop(num, den, backend="cuda")`
-or override the backend per call. [Transient simulation](transients.md) currently requires `backend="cpu"`.
+CPU is the default. Import `SolverOptions` from `socd` and pass it to each
+analysis that needs different settings. [Transients and recovery](transients.md) and
+[switched THD and IMD measurements](distortion.md) require CPU. Analytical
+distortion estimates run on the host from either backend's characterization.
 Importing `socd` and constructing a `Loop` do not
 load Numba or CuPy. The first analysis may compile numerical kernels.
 
@@ -16,8 +18,8 @@ uv sync --locked --extra cuda
 SOCD_TEST_CUDA=1 uv run --locked --extra cuda python -W error -m unittest discover -s tests
 ```
 
-For an existing loop, call `loop.solve(backend="cuda")` or
-`loop.characterize(backend="cuda")`. Missing
+Set `gpu = SolverOptions(backend="cuda")`, then call `loop.solve(options=gpu)` or
+`loop.characterize(options=gpu)`. Missing
 packages, driver errors or kernel failures propagate to the caller.
 
 **GPU work:** `solve()` and both characterization modes keep the
@@ -48,11 +50,9 @@ the eigenvalue calculations for the resolved cycles in each branch.
 
 ## Guarded mixed precision
 
-Double precision is the default. Set `backend="cuda", precision="mixed"` on
-`Loop`, `Loop.from_zpk`, `solve` or `characterize` to speed up the initial
-search for sign changes. For example, compare
-`batch.characterize(backend="cuda", precision="mixed")` with the same call
-using `precision="double"`. No Tensor Cores are required. CPU calculations
+Double precision is the default. To speed up the initial sign search, compare
+`batch.characterize(options=SolverOptions(backend="cuda", precision="mixed"))`
+with the same call using `precision="double"`. No Tensor Cores are required. CPU calculations
 remain double precision for either setting.
 
 CUDA keeps the response table and weights in FP64. It computes tentative
@@ -90,7 +90,7 @@ row does not fit, increase the budget or reduce resolution. A GPU round
 supports at most 524,280 evaluated duties per row.
 
 Start with defaults, then time the same batch with e.g.
-`batch.characterize(backend="cuda", cuda_batch_size=64, cuda_workspace_mib=640)`.
+`batch.characterize(options=SolverOptions(backend="cuda", cuda_batch_size=64, cuda_workspace_mib=640))`.
 Try smaller batches for populations with very different refinement depths:
 the longest row determines the width of a GPU round. Use CuPy's current
 device context or `CUDA_VISIBLE_DEVICES` to select a GPU. Warm up after
@@ -104,12 +104,12 @@ finalists and compare against a denser run.
 
 ## Screening an optimization population
 
-Pass a matrix of coefficients (or pole/zero rows) for each generation,
+Pass matrices of pole and zero rows for each generation,
 rather than looping over candidates in Python. One call can also cover
 multiple load or delay corners per candidate; group the results by input
 row yourself. A sequential optimizer may have only one candidate ready.
 
-For a first pass, call `batch.characterize(mode="screen", backend="cuda")`.
+For a first pass, call `batch.characterize(mode="screen", options=gpu)`.
 Check `full_duty_coverage`, `converged` and `selection_required` before
 comparing metrics. Unconverged candidates need more resolution, not
 necessarily rejection. Rerun finalists using adaptive sampling. Only use
@@ -139,9 +139,12 @@ results. A backend implements three operations:
 | `stability_arrays` | Refine cycles and classify return maps, or report skipped/unsupported points. |
 | `frequency_metrics` | Compute audio-band minima and continuous-time crossover diagnostics. Zero counts exclude failed rows. |
 
-The circuit batch contains numerator and denominator matrices, a delay vector,
+The circuit batch contains two complex factor matrices, a delay vector,
 and one optional balanced state-space realization per row. The harmonic kernels
-only consume the first three. The shared CPU return-map code uses the fourth
+only consume the first three. Each matrix row stores roots in rad/s,
+optional trailing +∞ padding and a final multiplier (gain for the numerator,
+one for the denominator). Kernels evaluate products and their derivatives
+directly, including at numerator zeros. The shared CPU return-map code uses the fourth
 to retain the supplied states. Broadcast rows can
 be read-only with zero stride. Keep the row axis even for one circuit.
 CPU and CUDA share scan planning, status classification and continuation.
@@ -162,7 +165,7 @@ and keep numerical convergence separate from waveform validity and stability.
 ## Measuring end-to-end throughput
 
 From a checkout with the CUDA extra installed, run this with
-`PYTHONPATH=tests uv run --locked --extra cuda python`. It varies coefficients
+`PYTHONPATH=tests uv run --locked --extra cuda python`. It varies poles, zeros
 and delay for each row and includes both resolutions, transfers, branch
 linking and summary metrics. Initial JIT compilation is excluded.
 
@@ -171,18 +174,16 @@ from statistics import median
 from timeit import repeat
 
 import numpy as np
-from test_simulator import DENOMINATOR, NUMERATOR
-from socd import Loop
+from test_simulator import LOOP
+from socd import Loop, SolverOptions
 
 x = np.linspace(-1, 1, 128)
-num = np.tile(NUMERATOR, (len(x), 1))
-den = np.tile(DENOMINATOR, (len(x), 1))
-num[:, 1] *= 1 + .04*x
-den[:, 3] *= 1 - .02*x
-batch = Loop(num, den, 160e-9 + 15e-9*x)
+zeros = LOOP.zeros * (1 + .04*x[:, None])
+poles = LOOP.poles * (1 - .02*x[:, None])
+batch = Loop.from_zpk(zeros, poles, LOOP.gain, 160e-9 + 15e-9*x)
 
 def analyze(backend, mode):
-    return batch.characterize(mode=mode, backend=backend)  # includes stability
+    return batch.characterize(mode=mode, options=SolverOptions(backend=backend))  # includes stability
 
 for mode in ("screen", "adaptive"):
     cpu, gpu = analyze("cpu", mode), analyze("cuda", mode)

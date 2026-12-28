@@ -5,35 +5,32 @@ times in seconds, phases in radians. The two switching levels are −1 and +1.
 
 ## Loop
 
-- `Loop(numerator, denominator, delay=0.)` stores one or more circuits. Use finite
-  real coefficients in ascending powers of s and nonnegative delays.
-  The ratio must be proper with a nonzero denominator. Supply the feedback path
-  from switching node to comparator input. The simulator applies the minus
-  sign and pure delay once. Inputs are copied and coefficient arrays are read-only.
+A `Loop` specifies autonomous switching and comparator-threshold experiments.
+It does not define an audio input or measured output. For those, construct an
+[Amplifier](#amplifier) and use its `amp.loop` for the same feedback analyses.
+
+Supply the path from bridge voltage to comparator input, excluding inversion
+and delay. Specify the nonnegative transport delay separately in seconds.
+
 - `Loop.from_zpk(zeros, poles, gain, delay=0.)` constructs
   `gain × product(s − zero) / product(s − pole)`. Roots are in rad/s, not Hz.
   Supply complex roots in conjugate pairs. Gain is the leading coefficient
   ratio, not necessarily the DC gain. An empty root list is allowed.
+  Each row must be proper (at least as many poles as zeros). Direct construction
+  and numerical sweeps use roots, never polynomial coefficients. The input
+  arrays are copied; `loop.zeros`, `loop.poles` and `loop.gain` are read-only.
 
-- `Loop.from_state_space(A, B, C, D=0., delay=0., *, input_B=None, input_D=None)`
-  accepts real continuous-time systems, `dx/dt = A x + B u + input_B r`,
-  `y = C x + D u + input_D r`. Here r is an external input voltage; u is the
-  bridge level; supply the path **before** inversion and delay. Use square
-  `A (n,n)`, vectors `B (n,)` and `C (n,)`, and scalar D. A B column, C row
-  and 1×1 D are also accepted. Prepend a batch axis to any of these shapes;
-  a two-dimensional column B or row C denotes one system. To make a batch
-  of one unambiguous, use `A (1,n,n)` or a length-one delay vector.
+- `Loop(A, B, C, D=0., delay=0.)` accepts a real continuous-time SISO model:
+  `x' = A x + B u`, `feedback = C x + D u`. The bridge level u is ±1.
+  Use square A (n,n), B and C vectors (n,) or a B column (n,1) and C row
+  (1,n), and a scalar or (1,1) D. A two-dimensional B column or C row
+  denotes a single system. Prepend a batch axis to A to preserve a batch of one.
 
-The optional `input_B` and `input_D` follow the shapes of B and D. Without
-either, `input_voltage=r` is equivalent to `threshold=r` (zero input vector,
-`input_D=-1`). Supplying `input_B` defaults `input_D` to zero instead.
-Duty-driven analysis and characterization still use the unforced feedback path.
-
-All three constructors broadcast rows. A root or coefficient vector is shared;
+Both constructors broadcast rows. A root vector is shared;
 a matrix gives one set per row. A scalar gain or delay is shared, a vector
 gives one value per row. Length-one batches broadcast without losing the batch
 axis. All rows share the duty grid and numerical options. For unequal orders
-use coefficient matrices with trailing zero padding. Do not pad root vectors
+pad shorter root rows with trailing `np.inf`. Do not pad root vectors
 with zeros: that adds actual roots at the origin.
 
 ```python
@@ -48,14 +45,19 @@ The harmonic search uses the equivalent rational path
 `G(s) = C (sI − A)⁻¹ B + D`, including on CUDA. The time-domain calculations
 keep the original states, including modes invisible at the output. A
 transfer function alone cannot recover a physical circuit's internal states.
-Use explicit matrices if those matter. Scaling and polynomial conditioning
-still limit high-order harmonic searches.
+Use explicit matrices if those matter. See [high-order validation and multiple
+feedback sources](models.md) for numerical limits and an LC example.
+
+`loop.response(frequency_hz)` evaluates the complex feedback path
+`G(s) exp(-s delay)` before comparator inversion, with `s = 2πif`. Pass a nonnegative
+frequency or a vector in Hz. A batch adds a leading circuit axis. This is not
+the closed-loop audio response or the feedback path multiplied by modulator gain.
 
 ```python
 from socd import Loop, SolveStatus
 
 # An integrator and instantaneous positive feedback (Figure 4).
-loop = Loop.from_state_space([[0.]], [1e6], [1.], D=-1.)
+loop = Loop([[0.]], [1e6], [1.], D=-1.)
 branch, = loop.solve([0.3, 0.5]).branches
 assert branch.status[0] == SolveStatus.NO_DC_EQUILIBRIUM
 assert round(branch.refined_frequency_hz[1]) == 250000
@@ -63,11 +65,78 @@ trace = loop.transient(20e-6, initial=(branch, 1))
 assert trace.final_state.x.shape == (1,)
 ```
 
+## Amplifier
+
+`Amplifier(A, B, C, D, delay=0.)` takes **one continuous-time realization**.
+The two columns of B and D correspond to **bridge u, external input r**, in
+that order. The rows of C and D correspond to **comparator error e, measured
+output y**. A negative e commands +1; a positive e commands −1. The delay
+applies once, between a comparator decision and the bridge transition.
+
+```text
+x' = A x    + B[:,0] u + B[:,1] r
+e  = C[0] x + D[0,0] u + D[0,1] r
+y  = C[1] x + D[1,0] u + D[1,1] r
+```
+
+Supply real finite arrays A (n,n), B (n,2), C (2,n), D (2,2). Each can have
+one leading circuit axis. Rows broadcast with each other and scalar or vector
+delays. The constructor copies the matrices. For a continuous-time SciPy or
+python-control system with these port conventions, pass
+`Amplifier(sys.A, sys.B, sys.C, sys.D, delay)` directly. Check the port order,
+units and polarity before connecting an external model.
+
+`amp.loop` is the SISO feedback projection at r = 0 with the same A, B[:,0],
+C[0], D[0,0] and delay. It retains **all** internal states for stability and
+transients, even ones absent from the minimal feedback transfer function.
+The projection is one-way. Three independent transfer functions cannot specify
+which capacitors the paths share or how a saved state excites those paths.
+There is no `Amplifier.from_tf` or `Amplifier.from_zpk`.
+
+```python
+from socd import Amplifier
+
+# Direct reference injection, one RC state shared by feedback and measurement.
+amp = Amplifier([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6)
+idle, = amp.loop.solve().branches
+points = amp.solve(input_voltage=.2)
+wave = amp.transient(100e-6, initial=points.points[0]).sample(2e6)
+assert (wave.output == wave.feedback).all()
+```
+
+### Migrating existing models
+
+- For old ascending coefficient arrays, use `scipy.signal.tf2zpk(num[::-1], den[::-1])`
+  followed by `Loop.from_zpk(z, p, k, delay)`. Rescale the frequency variable before
+  conversion for poorly scaled polynomials; see [models](models.md). Prefer the
+  original roots or state equations if available.
+- Change `Loop.from_state_space(A, B, C, D, delay)` to `Loop(A, B, C, D, delay)`.
+  For a driven model, place the old `input_B` in B's second column and
+  `input_D` in D[0,1], and specify the measurement row. To explicitly measure
+  the unfiltered bridge use C[1] = 0 and D[1] = [1, 0].
+- Move numerical settings to `SolverOptions`. Use `initial_bridge` instead of
+  `initial_output`, and `wave.bridge` rather than `wave.output` for the ±1 signal.
+
 ### Numerical options
 
-All constructors accept these keyword-only defaults. Pass the same keywords
-to `solve` or `characterize` to override them without changing the loop.
-An omitted or `None` method option inherits the loop's value.
+Pass an immutable `SolverOptions` to an analysis, not to the circuit constructor.
+Omit `options` for the defaults below. Reuse the same options across circuits or
+use `dataclasses.replace` to change one setting. Parameters specific to one
+analysis, such as `duty_range` and `max_evaluations`, stay on that method.
+
+```python
+from dataclasses import replace
+from socd import Loop, SolverOptions
+
+loop = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
+quick = SolverOptions(harmonics=200, frequency_points=256)
+screen = loop.characterize(mode="screen", options=quick)
+check = loop.solve(options=replace(quick, harmonics=1000))
+```
+
+`transient` and `recovery` require the CPU backend. They only use
+`waveform_points` when reconstructing a periodic state; harmonic search
+settings do not change event timing.
 
 | Field | Meaning |
 | --- | --- |
@@ -100,7 +169,7 @@ input. It relies on the same delay and switching model for both edges.
 
 ### solve
 
-`loop.solve(duties=0.5, *, include_invalid=False, ...) -> Solutions`
+`loop.solve(duties=0.5, *, include_invalid=False, options=SolverOptions()) -> Solutions`
 
 Pass a scalar or a strictly increasing vector of duty fractions inside (0, 1).
 The scanner checks both crossing directions, without requiring an idle root.
@@ -123,7 +192,7 @@ are heuristic, not physical mode labels.
 
 ### Fixed-input solve (prototype)
 
-`loop.solve(input_voltage=r) -> OperatingPoints | list[OperatingPoints]`
+`amp.solve(input_voltage=r, options=SolverOptions()) -> OperatingPoints | list[OperatingPoints]`
 
 Use one finite scalar shared across rows instead of duties. Requires
 `stability=True` and excludes rejected waveforms. A batch returns one result
@@ -132,7 +201,7 @@ per row. Each result contains:
 - `points`: time-domain refined cycles ordered by `frequency_hz`. Each
   `OperatingPoint` has `duty`, `state` at the rising decision, `multipliers`,
   `spectral_radius`, `stability_status` and `stable`. Pass it directly as
-  `initial=point` on the same loop.
+  `initial=point` on the same amplifier.
 - `rails`: constant-output equilibria strictly on the commanded side of
   the comparator. These are states, not claims about stability.
 - `unresolved`: at least one known numerical or model limitation. False
@@ -145,19 +214,19 @@ The frequency band, grid, branch linking and short-delay restriction still
 apply. Narrow branches or tangencies between samples can be missed.
 
 For one independent integrator constraint, mean balance fixes the duty:
-`A mean(x) + B (2h − 1) + input_B r = 0`. The rising threshold fixes
+`A mean(x) + B[:,0] (2h − 1) + B[:,1] r = 0`. The rising threshold fixes
 the free offset. This search uses at least 3,000 harmonics to seed period
 refinement. Multiple free offsets and non-isolated rail equilibria are
 not resolved. Example with a normalized error integrator:
 
 ```python
-from socd import Loop, Outcome
+from socd import Amplifier, Outcome
 
-loop = Loop.from_state_space([[0]], [1e6], [1], D=-1, input_B=[-1e6])
-solutions = loop.solve(input_voltage=0.5)
+amp = Amplifier([[0]], [[1e6, -1e6]], [[1], [0]], [[-1, 0], [1, 0]])
+solutions = amp.solve(input_voltage=0.5)
 point, = solutions.points
 assert point.duty == 0.75
-trace = loop.transient(100e-6, input_voltage=0.5)
+trace = amp.transient(100e-6, input_voltage=0.5)
 assert solutions.classify(trace, target_frequency_hz=190e3).outcome == Outcome.TARGET
 ```
 
@@ -165,7 +234,7 @@ See [mode classification](transients.md#mode-classification-prototype).
 
 ### characterize
 
-`loop.characterize(duty_range=(0.05, 0.95), *, audio_band_hz=(20, 20000), target_frequency_hz=None, mode="adaptive", max_evaluations=500, ...) -> Characteristics`
+`loop.characterize(duty_range=(0.05, 0.95), *, audio_band_hz=(20, 20000), target_frequency_hz=None, mode="adaptive", max_evaluations=500, options=SolverOptions(), ...) -> Characteristics`
 
 `solve` and `characterize` use the same root search. Each call runs independently.
 Characterization selects the valid idle root closest to `target_frequency_hz`
@@ -223,13 +292,56 @@ peak between probes can still go undetected. Competing modes are evaluated
 at the sampled duties but do not drive refinement; select one with
 `target_frequency_hz` to refine it instead.
 
+### Frequency response and distortion
+
+`amp.response(frequency_hz, *, target_frequency_hz=None, options=SolverOptions())`
+returns the **complex small-signal gain from reference to measured output**.
+Pass a nonnegative scalar or vector in Hz. The result follows that shape,
+with a leading circuit axis for batches. This is an averaged idle model:
+at each s = j2πf solve the supplied state equations together with
+`e + exp(s delay) u / dc_gain = 0`, then evaluate y. Solving for u and x
+together avoids inverting an open-loop integrator at DC. This approximation
+excludes switching sidebands. Frequencies must be below half the idle rate.
+
+`response`, `amp.distortion` and `amp.imd` solve for idle on each call. When more
+than one idle mode exists, provide `target_frequency_hz` to select the nearest
+one. They require `stability=True` and a stable selected mode in every row.
+
+| Analysis | Bridge prediction on `Characteristics` | Output simulation on `Amplifier` |
+| --- | --- | --- |
+| Single-tone THD | `estimate_distortion(frequency_hz, amplitude, *, harmonics=5, bandwidth_hz=None)` | `distortion(frequency_hz, input_amplitude, *, harmonics=5, bandwidth_hz=None, cycles=8, ...)` |
+| Two-tone IMD | `estimate_imd(frequency_hz, amplitude, *, order=3, bandwidth_hz=None)` | `imd(frequency_hz, input_amplitude, *, order=3, bandwidth_hz=None, cycles=2, ...)` |
+
+The remaining simulation keywords are `target_frequency_hz=None`, `ramp_s=.001`,
+`settle_s=.001` and `options=SolverOptions()`. Use CPU for simulation. Pass a
+positive frequency and peak amplitude for THD, or two increasing frequencies
+and their two positive peak amplitudes for IMD. The stimulus is shared across
+the batch. `bandwidth_hz` is an inclusive upper cutoff on distortion products,
+not on the excitation lines. At least one product must remain.
+
+- `Distortion`: `frequency_hz` and `amplitudes` start with the fundamental,
+  followed by harmonics through the specified order. `thd` is their root-sum-square
+  relative to the fundamental. `thd_db` is 20 log10 of that ratio, not THD+N.
+- `Intermodulation`: first the two tones, then the mixed products in ascending
+  frequency order. `products` holds the signed integer pairs for the latter
+  lines only. `imd` is their root-sum-square relative to the root-sum-square
+  of the two tones; `imd_db` is 20 log10 of this ratio.
+- Both report peak amplitudes. Simulations also report `switching_frequency_hz`
+  (mean edge rate divided by two) and `max_switching_gap_s` (longest interval
+  without a bridge transition inside the measurement window). Both are `None`
+  for predictions. Batches prepend a circuit axis except on the shared frequency
+  and product grids.
+
+See [Distortion analysis](distortion.md) for examples, frequency limits,
+coherent measurement windows, and a case where the prediction is 48 dB too low.
+
 ### recovery
 
-`loop.recovery(target, scenarios, *, duration, initial="rest", initial_output=1, rtol=1e-4, time_tol_s=1e-15, max_events=100_000) -> Recovery`
+`amp.recovery(target, scenarios, *, duration, initial="rest", initial_bridge=1, rtol=1e-4, time_tol_s=1e-15, max_events=100_000, options=SolverOptions()) -> Recovery`
 
 Test a known attractor without searching for competitors. Runs on CPU, even
 for a CUDA characterization. Use a stable `OperatingPoint` from the same
-loop (one per row in a list for batches), or a `Sweep` with a valid stable
+amplifier (one per row in a list for batches), or a `Sweep` with a valid stable
 50% duty sample. For a sweep, the simulator reconstructs the selected
 zero-input cycle once per row from its refined frequency. A batch sweep
 must have the same circuit axis. Filter out invalid or unstable targets first.
@@ -252,11 +364,13 @@ The check compares periods, pulse widths, duty and rising-decision states
 using the same tolerances as [classification](transients.md#mode-classification-prototype).
 It stops on the first match and does not retain a trace. To check for later
 departure or diagnose a failure, run `transient` for the full window and
-optionally classify against `solve(input_voltage=...)`.
+optionally classify against `amp.solve(input_voltage=...)`.
 
 ### transient
 
-`loop.transient(duration, *, threshold=None, input_voltage=None, initial="rest", initial_output=1, time_tol_s=1e-15, max_events=100_000, backend=None) -> Transient | list[Transient]`
+`loop.transient(duration, *, threshold=None, initial="rest", initial_bridge=1, time_tol_s=1e-15, max_events=100_000, options=SolverOptions()) -> Transient | list[Transient]`
+
+`amp.transient(duration, *, input_voltage=None, initial="rest", initial_bridge=1, time_tol_s=1e-15, max_events=100_000, options=SolverOptions()) -> Transient | list[Transient]`
 
 Run for a positive duration in seconds. This CPU-only analysis searches for
 events in time without assuming a frequency, duty, or steady state.

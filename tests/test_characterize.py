@@ -1,16 +1,16 @@
 import unittest
 
 import numpy as np
-from reference_loops import NCORE, reconstructed
+from reference_loops import NCORE, fixture_loop, reconstructed
 from test_simulator import DELAY, DENOMINATOR, LOOP, NUMERATOR
 
-from socd import Loop, SolveStatus, StabilityStatus
+from socd import SolverOptions, SolveStatus, StabilityStatus
 from socd._backends.cpu.frequency import _estimated_margin
 
 
 class CharacterizationTests(unittest.TestCase):
     def test_valid_and_failed_corners(self):
-        batch = Loop([NUMERATOR, [0, 0, 0]], DENOMINATOR, DELAY)
+        batch = fixture_loop([NUMERATOR, [0, 0, 0]], DENOMINATOR, DELAY)
         r = batch.characterize((.1, .5), mode="screen")
         np.testing.assert_array_equal(r.full_duty_coverage, [True, False])
         np.testing.assert_array_equal(r.converged, [True, False])
@@ -37,7 +37,7 @@ class CharacterizationTests(unittest.TestCase):
         self.assertTrue(np.isfinite(r.min_audio_loop_gain_frequency_hz))
         self.assertEqual(r.worst_duty["min_dc_gain"], .05)
         self.assertEqual(r.worst_duty["min_audio_loop_gain_db"], .05)
-        r = LOOP.characterize((.1, .3), stability=False)
+        r = LOOP.characterize((.1, .3), options=SolverOptions(stability=False))
         self.assertEqual(r.sweep.duty_range, (.1, .3))
         self.assertLess(r.max_frequency_hz, r.idle_frequency_hz)
         self.assertAlmostEqual(r.max_frequency_hz, 404756, delta=2)
@@ -45,7 +45,7 @@ class CharacterizationTests(unittest.TestCase):
         np.testing.assert_array_equal(r.sweep.stability_status, StabilityStatus.SKIPPED)
 
     def test_target_selects_only_at_idle(self):
-        loop = Loop(*reconstructed(NCORE))
+        loop = fixture_loop(*reconstructed(NCORE))
         r = loop.characterize((.1, .9), target_frequency_hz=500e3, mode='screen')
         self.assertTrue(r.full_duty_coverage)
         self.assertAlmostEqual(r.idle_frequency_hz, 496146, delta=2)
@@ -58,7 +58,7 @@ class CharacterizationTests(unittest.TestCase):
         self.assertAlmostEqual(reverse.frequency_hz[-1], 68210, delta=2)
 
     def test_underresolved_idle(self):
-        result = LOOP.characterize((.3, .7), harmonics=1, mode='screen')
+        result = LOOP.characterize((.3, .7), mode='screen', options=SolverOptions(harmonics=1))
         self.assertFalse(result.converged)
         self.assertTrue(np.any(result.diagnostics.frequency_change_hz > 1e3))
 
@@ -67,7 +67,7 @@ class CharacterizationTests(unittest.TestCase):
         delay, gain = 10e-6, 2.
         expected_f = pole * np.sqrt(gain**2 - 1) / (2 * np.pi)
         expected_margin = np.pi - np.arccos(1 / gain) - 2 * np.pi * expected_f * delay
-        f, margin = _estimated_margin([1.], [1., 1 / pole], delay, gain, 10_000.)
+        f, margin = _estimated_margin(np.array([pole]), np.array([-pole, 1.]), delay, gain, 10_000.)
         self.assertAlmostEqual(f, expected_f, places=7)
         self.assertAlmostEqual(margin, expected_margin, places=10)
-        self.assertTrue(np.isnan(_estimated_margin([1.], [1., 1 / pole], delay, gain, 2000.)).all())
+        self.assertTrue(np.isnan(_estimated_margin(np.array([pole]), np.array([-pole, 1.]), delay, gain, 2000.)).all())

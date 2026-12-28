@@ -10,7 +10,7 @@ from numpy.polynomial import Polynomial
 from reference_loops import AES_FIRST, AES_SECOND, NCORE, reconstructed
 from scipy.signal import place_poles, tf2ss
 
-from socd import Loop, TransientStatus
+from socd import Amplifier, TransientStatus
 
 # Relative L, C, load and delay. Assume 4 ohms at the fitted LC operating point.
 CORNERS = {
@@ -56,13 +56,19 @@ def plant_matrices(params, plant, corner):
     return A, B, nominal, fallback, delay*dm*1e-9
 
 
+def amplifier(a, b, c, delay):
+    # Comparator injection, with the capacitor voltage as measurement.
+    return Amplifier(a, np.c_[b, np.zeros_like(b)], np.stack([c, np.eye(len(c))[1]]),
+                     [[0, -1], [0, 0]], delay)
+
+
 def controllers(params, plant=NCORE, corner="base"):
     A, B, nominal, fallback, delay = plant_matrices(params, plant, corner)
     a, b, c = A[3:, 3:], A[3:, 1], nominal[None, 3:]
     rate = 2*np.pi*50e3
 
     def loop(matrix, output):
-        return Loop.from_state_space(matrix, B, output, delay=delay)
+        return amplifier(matrix, B, output, delay)
 
     # During tracking only, inject K(y_fallback - y_nominal) into the inactive
     # nominal states. Same pole-placement recipe, different K per controller.
@@ -103,7 +109,7 @@ def trial(paths, idle, modes, case):
         if last_edge is not None:
             edges = np.r_[last_edge - hold, edges]
         pulse = np.min(np.diff(edges)) if len(edges) > 1 else np.nan
-        results.append((*case, voltage, method, hold*1e6, outcome.name, pulse*1e9, pulse < normal.delay))
+        results.append((*case, voltage, method, hold*1e6, outcome.name, pulse*1e9, pulse < normal.loop.delay))
 
     clipped = advance(normal, detected, remaining, level)
     finish("none", clipped)
@@ -172,9 +178,9 @@ def study():
                     num, den, _ = reconstructed(params)
                     # The hidden fallback lag contributes a cancelling pole and zero.
                     z = 2j*np.pi*np.geomspace(10., 1e7, 100)
-                    actual = Polynomial(normal.numerator)(z)/Polynomial(normal.denominator)(z)
+                    actual = normal.loop.response(z.imag/(2*np.pi))*np.exp(z*normal.loop.delay)
                     np.testing.assert_allclose(actual, Polynomial(num)(z)/Polynomial(den)(z), rtol=1e-7)
-                safe, = fallback.solve().branches
+                safe, = fallback.loop.solve().branches
                 assert safe.stable.item() and safe.frequency_hz.item() > 200e3
                 rest = normal.solve(input_voltage=0.)
                 for voltage in ([0.] if plant_name == "original" else [0., .4, .7, -.6]):

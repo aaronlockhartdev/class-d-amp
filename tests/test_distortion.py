@@ -1,0 +1,113 @@
+import unittest
+from dataclasses import replace
+from unittest.mock import patch
+
+import numpy as np
+from reference_loops import AES_FIRST, NCORE, direct_input, fixture_loop
+
+from socd import Amplifier, Intermodulation, Loop, SolverOptions
+
+
+class DistortionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.amp = direct_input(NCORE)
+        cls.summary = cls.amp.loop.characterize((.2, .8), target_frequency_hz=500e3)
+
+    def test_known_quadratic_and_cubic_products(self):
+        # Hermite interpolation recovers this polynomial exactly. Set G=0, k=1
+        # so the mixed products have the elementary power-series amplitudes.
+        sweep = self.summary.sweep
+        m = 2*sweep.duties - 1
+        q, c = .2, .1
+        curve = replace(sweep, dc_input=m + q*m**2 + c*m**3, dc_gain=1/(1 + 2*q*m + 3*c*m**2))
+        summary = replace(self.summary, sweep=curve, _feedback=(np.array([[0.]]), np.array([[1.]]), [0]))
+        a, b = .3, .1
+        with patch.object(Loop, '_scan', side_effect=AssertionError('unexpected scan')):
+            result = summary.estimate_imd((19000, 20000), (a, b))
+        self.assertIsInstance(result, Intermodulation)
+        np.testing.assert_array_equal(result.frequency_hz, [19000, 20000, 1000, 18000, 21000, 39000, 58000, 59000])
+        np.testing.assert_equal(result.products @ [19000, 20000], result.frequency_hz[2:])
+        ab, aab, abb = q*a*b, .75*c*a*a*b, .75*c*a*b*b
+        np.testing.assert_allclose(result.amplitudes, [a, b, ab, aab, abb, ab, aab, abb], atol=1e-14)
+        self.assertAlmostEqual(result.imd, np.sqrt(2*(ab**2 + aab**2 + abb**2) / (a*a + b*b)))
+        self.assertIsNone(result.max_switching_gap_s)
+        diff = summary.estimate_imd((19000, 20000), (a, b), bandwidth_hz=1000)
+        self.assertAlmostEqual(diff.imd_db, 20*np.log10(ab/np.hypot(a, b)))
+        only_second = summary.estimate_distortion(10000, a, bandwidth_hz=20000)
+        self.assertAlmostEqual(only_second.thd, .5*q*a)
+
+    def test_linear_reference_filter_and_broadcasting(self):
+        # The second state sees only the audio reference, never the bridge.
+        amp = Amplifier(np.diag([-1e5, -2e5]), np.diag([1e5, 2e5]), np.eye(2),
+                        [[0, -1], [0, 0]], [1e-6, 1.1e-6])
+        frequencies = (19000, 20000)
+        levels = (.2, .15)
+        measured = amp.imd(frequencies, levels, bandwidth_hz=22000, settle_s=.00123)
+        expected = levels / abs(1 + 2j*np.pi*np.array(frequencies)/2e5)
+        np.testing.assert_allclose(measured.amplitudes[:, :2], np.tile(expected, (2, 1)), atol=1e-12)
+        np.testing.assert_allclose(measured.amplitudes[:, 2:], 0, atol=1e-12)
+        self.assertEqual(measured.imd.shape, (2,))
+        self.assertEqual(measured.max_switching_gap_s.shape, (2,))
+        self.assertTrue((measured.switching_frequency_hz > 200e3).all())
+        self.assertEqual(amp.distortion(6000, .1, bandwidth_hz=20000).amplitudes.shape, (2, 3))
+
+    def test_close_tones_on_reconstructed_loop(self):
+        pair = (19000, 20000)
+        target = 500e3
+        drive = .2 / abs(self.amp.response(pair, target_frequency_hz=target))
+        estimate = self.summary.estimate_imd(pair, (.2, .2), bandwidth_hz=22000)
+        measured = self.amp.imd(pair, drive, bandwidth_hz=22000, target_frequency_hz=target)
+        np.testing.assert_array_equal(measured.frequency_hz, [19000, 20000, 1000, 18000, 21000])
+        np.testing.assert_array_equal(measured.products, [[-1, 1], [2, -1], [-1, 2]])
+        np.testing.assert_allclose(measured.amplitudes[:2], .2, atol=1e-5)
+        self.assertAlmostEqual(measured.imd_db, -111.11, delta=.1)
+        self.assertAlmostEqual(estimate.imd_db, measured.imd_db, delta=.5)
+        self.assertLess(measured.max_switching_gap_s, 2e-6)
+        with self.assertRaisesRegex(ArithmeticError, 'observed switching rate'):
+            self.amp.imd(pair, drive, bandwidth_hz=22000, target_frequency_hz=target, ramp_s=1e-6)
+
+    def test_static_null_does_not_survive_switching(self):
+        amp = direct_input(AES_FIRST)
+        pair = (19000, 20000)
+        estimate = amp.loop.characterize((.2, .8)).estimate_imd(pair, (.15, .15), bandwidth_hz=22000)
+        drive = .15 / abs(amp.response(pair))
+        db = [amp.imd(pair, drive, cycles=n, bandwidth_hz=22000).imd_db for n in (4, 8)]
+        self.assertLess(estimate.imd_db, -160)
+        self.assertAlmostEqual(db[0], db[1], delta=.02)
+        self.assertAlmostEqual(db[1], -122.23, delta=.1)
+
+    def test_low_and_high_tone_sidebands(self):
+        # 60 and 7000 Hz have a common period of 50 ms, not 1/60 s.
+        f, levels = (60, 7000), (.4, .1)
+        drive = levels / abs(self.amp.response(f, target_frequency_hz=500e3))
+        estimate = self.summary.estimate_imd(f, levels, order=5, bandwidth_hz=10000)
+        measured = self.amp.imd(f, drive, order=5, bandwidth_hz=10000, target_frequency_hz=500e3)
+        np.testing.assert_equal(measured.frequency_hz[2:], 7000 + 60*np.array([-4, -3, -2, -1, 1, 2, 3, 4]))
+        np.testing.assert_allclose(measured.amplitudes[:2], levels, atol=1e-5)
+        self.assertAlmostEqual(measured.imd_db, -110.74, delta=.1)
+        self.assertAlmostEqual(estimate.imd_db, measured.imd_db, delta=.3)
+
+    def test_invalid_rows_are_not_silent_successes(self):
+        batch = fixture_loop([[1], [0]], [1, 1.5e-6, .5e-12], 300e-9)
+        result = batch.characterize((.2, .8)).estimate_imd((19000, 20000), (.2, .2))
+        self.assertEqual(result.amplitudes.shape, (2, 8))
+        self.assertTrue(np.isfinite(result.imd_db[0]))
+        self.assertTrue(np.isnan(result.imd_db[1]))
+
+    def test_invalid_stimuli_and_colliding_lines(self):
+        f, v = (19000, 20000), (.2, .2)
+        for pair in [(1, 2), (2, 3), (1, np.sqrt(2)), (0, 1000), (2, 2), f[::-1], (1,), (1, np.nan)]:
+            with self.subTest(pair=pair), self.assertRaises(ValueError):
+                self.amp.imd(pair, v)
+        for values in [(.1, 0.), (.2, -.1), np.nan, .1, (1, 2, 3), (.2, np.inf)]:
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                self.summary.estimate_imd(f, values)
+        for kwargs in ({'bandwidth_hz': 500}, {'order': 1}, {'order': 10}, {'cycles': 1},
+                       {'options': SolverOptions(backend='cuda')}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.amp.imd(f, v, **kwargs)
+        with self.assertRaises(ValueError):
+            self.summary.estimate_imd(f, (.4, .3))
+        with self.assertRaises(ValueError):
+            self.amp.distortion(11000, .2, bandwidth_hz=20000)

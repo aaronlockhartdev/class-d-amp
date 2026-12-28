@@ -1,7 +1,7 @@
 """Audio-band gain and continuous-time margin estimates."""
 import numpy as np
-from numpy.polynomial.polynomial import polyroots, polyval
 
+from ..._rational import evaluate, roots
 from .scan import _landmarks
 
 
@@ -19,16 +19,16 @@ def frequency_metrics(circuits, frequencies, gains, counts, audio, audio_points=
             grid = np.union1d(audio_grid, features[(features >= audio[0]) & (features <= audio[1])])
             s = 2j * np.pi * grid
             with np.errstate(divide="ignore", invalid="ignore"):
-                magnitude = abs(polyval(s, num) / polyval(s, den))
+                magnitude = abs(evaluate(s, num) / evaluate(s, den))
             if np.isfinite(magnitude).all() and magnitude.min() > 0:
                 audio_frequency[i] = grid[magnitude.argmin()]
                 audio_gain[i] = 20 * np.log10(magnitude.min() * gain.min())
-        if np.all(polyroots(den).real < 0) and num[0] / den[0] > 0:
+        if np.all(roots(den).real < 0) and (evaluate(0., num) / evaluate(0., den)).real > 0:
             # Reject impossible crossovers in bulk before constructing per-duty grids.
             limit = f / 2
             s = 2j * np.pi * limit
             with np.errstate(divide="ignore", invalid="ignore"):
-                at_limit = abs(gain * polyval(s, num) / polyval(s, den))
+                at_limit = abs(gain * evaluate(s, num) / evaluate(s, den))
             for j in np.flatnonzero(at_limit <= 1 + 1e-12):
                 crossover[i, j], margin[i, j] = _estimated_margin(num, den, delay, gain[j], limit[j], features)
     return audio_gain, audio_frequency, crossover, margin
@@ -37,7 +37,7 @@ def frequency_metrics(circuits, frequencies, gains, counts, audio, audio_points=
 def _estimated_margin(num, den, delay, gain, limit, features=None):
     def response(f):
         s = 2j * np.pi * f
-        return gain * polyval(s, num) / polyval(s, den) * np.exp(-delay * s)
+        return gain * evaluate(s, num) / evaluate(s, den) * np.exp(-delay * s)
 
     f = np.r_[0., np.geomspace(limit * 1e-8, limit, 512)]
     if features is not None:
