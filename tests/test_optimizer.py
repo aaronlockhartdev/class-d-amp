@@ -1,0 +1,130 @@
+import unittest
+from dataclasses import replace
+from unittest.mock import patch
+
+import numpy as np
+
+from optimizer import DEFAULT_OPTIONS, Plant, Requirements, Space, evaluate
+from socd import Loop
+
+
+class SearchSpaceTests(unittest.TestCase):
+    def test_paired_nets_and_physical_feedback(self):
+        f = np.geomspace(20., 1e7, 100)
+        s = 2j*np.pi*f
+        for order in range(3, 13):
+            voltage, mixed = Space(order), Space(order, "mixed")
+            x = mixed.sobol(2, 229)
+            np.testing.assert_array_equal(voltage.sobol(2, 229), x[:, :-2])
+            np.testing.assert_array_equal(mixed.sobol(1, 229), x[:2])
+            for plant in (Plant(), Plant(load_ohm=8.)):
+                loop = voltage.decode(x[:, :-2], plant)
+                self.assertEqual(loop.poles.shape, (4, order))
+                self.assertTrue((loop.poles.real < 0).all())
+                np.testing.assert_allclose(loop.response(0.), 1., rtol=1e-12)
+                # i_L/v_C = Y_load, u/v_C = 1 + s L Y_load, independent of controller.
+                y = s*plant.capacitance_f + 1/plant.load_ohm
+                ratio = (1 + .015*(2*x[:, -2:-1]-1)*y
+                         + .00025*(2*x[:, -1:]-1)*(1 + s*plant.inductance_h*y))
+                np.testing.assert_allclose(mixed.decode(x, plant).response(f),
+                                           loop.response(f)*ratio, rtol=1e-9)
+
+    def test_structure_and_coordinate_checks(self):
+        for order in (2, 13):
+            with self.assertRaises(ValueError):
+                Space(order)
+        with self.assertRaises(ValueError):
+            Space(5, "unknown")
+        for x in ([], [.5, .5], [[0., 1., 2.]], [[0., 1.1]], [[np.nan, .5]], [[.5, 1j]]):
+            with self.assertRaises(ValueError):
+                Space(3).decode(x)
+        for plant in ({"load_ohm": 0}, {"delay_s": -1.}, {"capacitance_f": np.inf}):
+            with self.assertRaises(ValueError):
+                Plant(**plant)
+        with self.assertRaises(ValueError):
+            evaluate(Space(3), [[.5, .5]], options=replace(DEFAULT_OPTIONS, stability=False))
+
+    def test_single_batched_call_and_feasibility(self):
+        points = [[.5, .5], [1., 0.], [0., 1.], [.3, .9]]
+        with patch.object(Loop, "characterize", autospec=True, side_effect=Loop.characterize) as scan:
+            result = evaluate(Space(3), points)
+            scan.assert_called_once()
+        np.testing.assert_array_equal(result.feasible, [True, False, False, False])
+        self.assertTrue(result.constraints["unconverged"][1])
+        self.assertFalse(result.constraints["unstable"][1])
+        self.assertGreater(result.constraints["idle_high"][1], 0.)
+        self.assertGreater(result.constraints["idle_low"][3], 0.)
+        self.assertAlmostEqual(result.diagnostics["idle_hz"][0], 517609., delta=1.)
+        self.assertAlmostEqual(result.objectives["thd_db"][0], -84.84, delta=.02)
+        self.assertAlmostEqual(result.objectives["imd_db"][0], -91.14, delta=.02)
+        self.assertLess(result.objectives["negative_audio_gain_db"][0], -30.)
+
+    def test_outer_instability_is_an_objective_not_a_veto(self):
+        space = Space(5)
+        points = space.sobol(7, 229)[10:11]
+        result = evaluate(space, points)
+        d = result.diagnostics
+        self.assertTrue(result.feasible.item())
+        self.assertGreater(d["max_radius"].item(), 1.)
+        self.assertLess(d["normal_max_radius"].item(), 1.)
+        self.assertTrue(.05 < d["first_instability_duty"].item() < .1)
+        depth = d["stable_modulation"].item()
+        self.assertTrue(.8 <= depth < .9)
+        self.assertEqual(result.objectives["negative_stable_modulation"].item(), -depth)
+        self.assertAlmostEqual(d["stable_power_fraction"].item(), depth**2)
+        strict = evaluate(space, points, requirements=Requirements(stability_duty_range=(.05, .95)))
+        self.assertTrue(strict.constraints["unstable"].item())
+        self.assertFalse(strict.feasible.item())
+        corners = evaluate(space, points, plants=(Plant(), Plant(5.)))
+        self.assertTrue(corners.feasible.item())
+        self.assertGreater(corners.diagnostics["first_instability_duty"].item(), d["first_instability_duty"].item())
+        self.assertAlmostEqual(corners.diagnostics["stable_modulation"].item(), .8)
+        self.assertAlmostEqual(corners.diagnostics["stable_power_fraction"].item(), .64)
+
+    def test_stricter_limits_are_not_misclassified_as_instability(self):
+        req = Requirements(max_spectral_radius=.2, idle_frequency_range_hz=(520e3, 580e3),
+                           switching_frequency_range_hz=(200e3, 600e3), min_threshold_clearance=.001)
+        result = evaluate(Space(3), [[.5, .5]], requirements=req)
+        self.assertTrue(result.stable.item())
+        self.assertFalse(result.feasible.item())
+        for key in ("radius_excess", "idle_low", "switching_low", "bad_crossing"):
+            self.assertGreater(result.constraints[key].item(), 0)
+        self.assertTrue(np.isnan(result.diagnostics["first_instability_duty"].item()))
+        self.assertAlmostEqual(result.diagnostics["stable_power_fraction"].item(), .81)
+
+    def test_requirements_validation(self):
+        for kwargs in ({"max_spectral_radius": 1.1}, {"max_spectral_radius": 0.},
+                       {"stability_duty_range": (.01, .99)}, {"stability_duty_range": (.5, .9)},
+                       {"idle_frequency_range_hz": (5e5, 4e5)}, {"target_frequency_hz": 1e6},
+                       {"switching_frequency_range_hz": (1e4, 3e5)}, {"min_edge_slope": np.nan},
+                       {"audio_band_hz": (20., np.inf)}, {"min_threshold_clearance": -1.}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                Requirements(**kwargs)
+
+    def test_inconclusive_screen_is_retryable(self):
+        space = Space(3, "mixed")
+        points = [[.5912337, .1810991, .41938087, .09543416]]
+        first = evaluate(space, points)
+        self.assertTrue(first.retry.item())
+        self.assertFalse(first.feasible.item())
+        fine = evaluate(space, points, options=replace(DEFAULT_OPTIONS, harmonics=1500))
+        self.assertTrue(fine.feasible.item())
+        self.assertFalse(fine.retry.item())
+
+    def test_competing_attractor_is_not_a_penalty(self):
+        result = evaluate(Space(5), [[.743392, .795902, .418744, .552360, .940597, .948346]])
+        self.assertTrue(result.diagnostics["stable_competitor"].item())
+        self.assertTrue(result.feasible.item())
+
+    def test_corner_reduction_preserves_failures_and_worst_objective(self):
+        points = [[.5, .5], [.1, .2]]
+        space = Space(3)
+        plants = (Plant(8.), Plant(3.))
+        a, b = [evaluate(space, points, plants=(p,)) for p in plants]
+        both = evaluate(space, points, plants=plants)
+        np.testing.assert_array_equal(a.feasible, [True, True])
+        np.testing.assert_array_equal(both.feasible, [True, False])
+        for key in a.objectives:
+            np.testing.assert_allclose(both.objectives[key], np.maximum(a.objectives[key], b.objectives[key]))
+        np.testing.assert_allclose(both.objectives["idle_spread_hz"],
+                                   abs(a.diagnostics["idle_hz"] - b.diagnostics["idle_hz"]))

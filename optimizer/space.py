@@ -1,0 +1,115 @@
+"""Normalized feedback designs. The two LC states count towards total order."""
+from dataclasses import dataclass
+from operator import index
+from typing import Literal
+
+import numpy as np
+from scipy.stats import qmc
+
+from socd import Loop
+
+
+@dataclass(frozen=True)
+class Plant:
+    load_ohm: float = 4.
+    inductance_h: float = 30e-6
+    capacitance_f: float = 680e-9
+    delay_s: float = 150e-9
+
+    def __post_init__(self):
+        values = np.array([self.load_ohm, self.inductance_h, self.capacitance_f, self.delay_s])
+        if not np.isfinite(values).all() or np.any(values[:3] <= 0) or self.delay_s < 0:
+            raise ValueError("expected positive R, L, C and nonnegative delay")
+
+NOMINAL = Plant()
+
+
+@dataclass(frozen=True)
+class Space:
+    order: int
+    feedback: Literal["voltage", "mixed"] = "voltage"
+
+    def __post_init__(self):
+        if not 3 <= index(self.order) <= 12 or self.feedback not in ("voltage", "mixed"):
+            raise ValueError("expected order 3–12 and voltage or mixed feedback")
+
+    @property
+    def dimension(self):
+        return 2 * (self.order - 2) + (2 if self.feedback == "mixed" else 0)
+
+    def sobol(self, power, seed):
+        """One scrambled net per order; slicing into compute batches doesn't restart it."""
+        # Pair the controller draws across both families by projecting the same net.
+        sampler = qmc.Sobol(2*(self.order - 2) + 2, rng=np.random.default_rng(seed))
+        return sampler.random_base2(power)[:, :self.dimension]
+
+    def decode(self, points, plant=NOMINAL):
+        """Build a batched Loop for rows in the closed unit cube."""
+        x = np.asarray(points)
+        if (x.ndim != 2 or not len(x) or x.shape[1] != self.dimension or np.iscomplexobj(x)
+                or not np.all((0 <= x) & (x <= 1))):
+            raise ValueError(f"expected nonempty rows of {self.dimension} coordinates in [0, 1]")
+        x = x.astype(float, copy=False)
+        # Each entry is (pole frequency, zero frequency, pole Q, zero Q), in rad/s.
+        sections = [(2*np.pi*220e3 * 3**x[:, 0], 2*np.pi*60e3 * 3.5**x[:, 1], None, None)]
+        for j in range(2, 2*(self.order - 2), 4):
+            pole = 2*np.pi*10e3 * 200**x[:, j]
+            zero = pole * 2**(2*x[:, j+1] - 1)
+            if j + 2 < 2*(self.order - 2):
+                qp = .4 * 20**x[:, j+2]
+                qz = qp * 2**(2*x[:, j+3] - 1)
+            else:
+                qp = qz = None
+            sections.append((pole, zero, qp, qz))
+        if self.feedback == "voltage":
+            return _voltage(plant, sections)
+        return _mixed(plant, sections, self.order, .015*(2*x[:, -2]-1), .00025*(2*x[:, -1]-1))
+
+
+def _roots(w, q):
+    if q is None:
+        return [-w]
+    alpha = w/(2*q)
+    split = np.sqrt((alpha**2 - w**2).astype(complex))
+    return [-alpha + split, -alpha - split]
+
+
+def _voltage(plant, sections):
+    lc = plant.inductance_h * plant.capacitance_f
+    poles = list(np.roots([lc, plant.inductance_h / plant.load_ohm, 1.]))
+    zeros, gain = [], 1/lc
+    for wp, wz, qp, qz in sections:
+        poles.extend(_roots(wp, qp))
+        zeros.extend(_roots(wz, qz))
+        gain = gain * (wp/wz)**(1 if qp is None else 2)
+    return Loop.from_zpk(np.column_stack(zeros), np.column_stack(np.broadcast_arrays(*poles)), gain, plant.delay_s)
+
+
+def _mixed(plant, sections, order, current, bridge):
+    # One physical LC. Feed v_C + current*i_L + bridge*u through the same controller.
+    a = np.zeros((len(current), order, order))
+    b = np.zeros((len(current), order))
+    c = np.zeros_like(b)
+    a[:, 0, 1] = -1/plant.inductance_h
+    a[:, 1, 0] = 1/plant.capacitance_f
+    a[:, 1, 1] = -1/(plant.load_ohm*plant.capacitance_f)
+    b[:, 0] = 1/plant.inductance_h
+    c[:, 0], c[:, 1], d = current, 1., bridge
+    i = 2
+    for wp, wz, qp, qz in sections:
+        # Append a low-pass state (or low-pass and band-pass pair). The previous
+        # section's output c*x + d*u drives the new section without extra states.
+        j = i if qp is None else i + 1
+        a[:, j, :i] = wp[:, None] * c[:, :i]
+        a[:, j, i] = -wp
+        b[:, j] = wp*d
+        direct = (wp/wz)**(j-i+1)
+        c[:, :i] *= direct[:, None]
+        d = d * direct
+        c[:, i] = 1 - direct
+        if qp is not None:
+            a[:, i, j] = wp
+            a[:, j, j] = -wp/qp
+            c[:, j] = wp/(wz*qz) - direct/qp
+        i = j + 1
+    return Loop(a, b, c, d, plant.delay_s)

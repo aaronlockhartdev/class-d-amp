@@ -44,6 +44,15 @@ class CharacterizationTests(unittest.TestCase):
         self.assertTrue(np.isnan(r.max_spectral_radius))
         np.testing.assert_array_equal(r.sweep.stability_status, StabilityStatus.SKIPPED)
 
+    def test_explicit_limits_are_sampled(self):
+        limits = [.113, .871]
+        for mode in ("screen", "adaptive"):
+            h = LOOP.characterize(include_duties=limits, mode=mode).sweep.duties
+            self.assertTrue(np.all(np.isin(limits, h)))
+            self.assertTrue(np.all(np.diff(h) > 0))
+        with self.assertRaises(ValueError):
+            LOOP.characterize(include_duties=[.049])
+
     def test_target_selects_only_at_idle(self):
         loop = fixture_loop(*reconstructed(NCORE))
         r = loop.characterize((.1, .9), target_frequency_hz=500e3, mode='screen')

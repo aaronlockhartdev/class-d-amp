@@ -6,11 +6,11 @@ import numpy as np
 from ._branches import branches, selected_sweep
 from ._symmetry import expand_branches, expand_grid, fold
 from .results import Characteristics, Diagnostics, SolveStatus
-from .settings import _band
+from .settings import _band, _duties
 
 
 def characterize(loop, settings, bounds, audio, target, mode, budget,
-                 duty_points, min_duty_step, refinement_scale, audio_points):
+                 duty_points, min_duty_step, refinement_scale, audio_points, include_duties):
     bounds = _band(bounds, "duty_range")
     audio = _band(audio, "audio_band_hz")
     low, high = bounds
@@ -30,6 +30,15 @@ def characterize(loop, settings, bounds, audio, target, mode, budget,
         middle = seed[1:-1]
         middle[abs(middle - .5) < 1e-15] = .5
     seed = np.unique(seed)
+    if include_duties is not None:
+        extra = _duties(include_duties)
+        if extra[0] < low or extra[-1] > high:
+            raise ValueError("include_duties must lie within duty_range")
+        # Prefer an explicit limit to its rounded linspace neighbour.
+        for duty in extra:
+            middle = seed[1:-1]
+            middle[abs(middle - duty) < 1e-15] = duty
+        seed = np.union1d(seed, extra)
     backend = settings._backend
     axis, folded = fold(seed)
     scan = loop._scan(axis, settings, target=target, mode=mode, budget=budget,

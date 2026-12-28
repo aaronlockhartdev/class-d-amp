@@ -40,6 +40,19 @@ class StateSpaceTests(unittest.TestCase):
                 self.assertEqual(trace.frequency_hz.size, 2)
                 np.testing.assert_allclose(trace.frequency_hz, hz, rtol=1e-8)
 
+    def test_cancelling_pair_with_one_real_zero(self):
+        # The cancelled pair still contributes two eigenvalues to the return map.
+        pair = [-2.5e5+8.5e5j, -2.5e5-8.5e5j]
+        poles = [-1.84e5+1.23e5j, -1.84e5-1.23e5j, -2.4e6, *pair]
+        loop = Loop.from_zpk([-7e5, *pair], poles, 1.68e11, 150e-9)
+        branch, = loop.solve().branches
+        hz = branch.refined_frequency_hz.item()
+        self.assertAlmostEqual(hz, 519286., delta=1.)
+        np.testing.assert_allclose(branch.spectral_radius, np.exp(-2.5e5/hz), rtol=1e-9)
+        trace = loop.transient(3/hz, initial=branch)
+        self.assertEqual(trace.status, TransientStatus.OK)
+        np.testing.assert_allclose(trace.frequency_hz, hz, rtol=1e-8)
+
     def test_single_system_row_broadcasts_across_delays(self):
         amp = Amplifier([[[-1e5]]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], [1e-6, 1.1e-6])
         self.assertEqual(amp.response([1e3]).shape, (2, 1))

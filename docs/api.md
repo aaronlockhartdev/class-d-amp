@@ -250,6 +250,7 @@ Additional characterization options:
 | Option | Effect |
 | --- | --- |
 | `duty_points=9` | Uniform seed samples including both bounds (at least 2). Idle and continuation points are added, not counted against this number. |
+| `include_duties=None` | Additional strictly increasing samples inside the requested range, e.g. exact operating limits. Both modes include them in the initial grid. |
 | `max_evaluations=500` | Per-circuit adaptive budget for distinct duties at or below 0.5, including idle and continuation steps. Must fit the folded seed grid. Does not cap root iterations. |
 | `min_duty_step=1e-4` | Stop subdividing intervals this wide or narrower, in duty fraction (strictly between 0 and 1). Not a promise of uniform spacing. |
 | `refinement_scale=1.0` | Positive multiplier for adaptive interpolation tolerances. Below 1 probes smaller deviations; above 1 accepts larger ones. Does not relax the coarse/fine convergence tests, stability classifications or unconditional near-boundary probes. |

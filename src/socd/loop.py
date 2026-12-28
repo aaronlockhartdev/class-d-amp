@@ -135,6 +135,7 @@ class Loop:
     def characterize(self, duty_range: tuple[float, float] = (.05, .95), *,
                      audio_band_hz: tuple[float, float] = (20., 20_000.),
                      target_frequency_hz: float | None = None, mode: Literal["adaptive", "screen"] = "adaptive",
+                     include_duties: ArrayLike | None = None,
                      max_evaluations: int = 500, duty_points: int = 9, min_duty_step: float = 1e-4,
                      refinement_scale: float = 1., audio_points: int = 256,
                      options: SolverOptions = _DEFAULT_OPTIONS) -> Characteristics:
@@ -146,7 +147,7 @@ class Loop:
         including changes in the selected mode's stability when enabled.
         """
         return characterize(self, options, duty_range, audio_band_hz, target_frequency_hz, mode,
-                            max_evaluations, duty_points, min_duty_step, refinement_scale, audio_points)
+                            max_evaluations, duty_points, min_duty_step, refinement_scale, audio_points, include_duties)
 
     @classmethod
     def from_zpk(cls, zeros: ArrayLike, poles: ArrayLike, gain: ArrayLike, delay: ArrayLike = 0.) -> "Loop":

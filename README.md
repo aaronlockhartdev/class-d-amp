@@ -74,6 +74,13 @@ pair = amp.imd((19000, 20000), (.1, .1), bandwidth_hz=22000)
   startup or recovery against a known stable target on CPU. Pass
   `result.sweep` to reuse the selected idle mode without a fixed-input search.
 
+## Feedback search experiments
+
+From the repository root, `uv run --locked python -m optimizer --orders 3 5 --power 5`
+screens paired Sobol populations with voltage-only and mixed feedback. The
+[optimizer baseline](optimizer/README.md) is a separate experiment, not part of
+the `socd` wheel. Its estimates are for screening, not hardware predictions.
+
 ## Plotting
 
 Install `uv sync --locked --extra plot` for [Matplotlib views](docs/plotting.md).

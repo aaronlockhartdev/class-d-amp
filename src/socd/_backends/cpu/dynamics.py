@@ -43,14 +43,24 @@ def _companion(num, den):
     return w * a, w * np.eye(n)[-1], top[:-1] - top[-1] * bottom[:-1], top[-1]
 
 
+def _sections(values):
+    # Pair numerator and denominator independently: a lone real zero need not
+    # have another real zero to share its section (SciPy's analog pairing can fail).
+    real = sorted(values[values.imag == 0].real, key=abs, reverse=True)
+    pairs = [(v, v.conjugate()) for v in values if v.imag > 0]
+    pairs.extend(real[i:i+2] for i in range(0, len(real), 2))
+    # Keep a possible first-order section last so every section is proper.
+    pairs.sort(key=lambda pair: (len(pair), abs(pair[0])), reverse=True)
+    return [Polynomial(np.poly(pair).real[::-1]) for pair in pairs]
+
+
 def _cascade(z, p, gain):
     # Keep repeated or tightly clustered poles in real sections. Never
     # expand the whole loop or split a repeated pole for partial fractions.
-    from scipy.signal import zpk2sos
+    from itertools import zip_longest
 
     a, b, c, d = np.zeros((0, 0)), np.zeros(0), np.zeros(0), 1.
-    for row in zpk2sos(z, p, 1., analog=True):
-        top, bottom = (Polynomial(x[::-1]).trim() for x in np.split(row, 2))
+    for top, bottom in zip_longest(_sections(z), _sections(p), fillvalue=Polynomial([1.])):
         # Scale each section to unit peak coefficient in normalized time.
         w = abs(bottom.coef[0])**(1 / max(1, bottom.degree())) or 1.
         factor = Polynomial(abs(bottom.coef))(w) / Polynomial(abs(top.coef))(w)
