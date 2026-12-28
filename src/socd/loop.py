@@ -12,6 +12,8 @@ from ._state_space import Matrix
 from ._symmetry import expand_branches, fold
 from .results import (
     Characteristics,
+    OperatingPoint,
+    OperatingPoints,
     Solutions,
     SolveStatus,
     Sweep,
@@ -59,8 +61,12 @@ class Loop(_Settings):
 
     @classmethod
     def from_state_space(cls, A: ArrayLike, B: ArrayLike, C: ArrayLike, D: ArrayLike = 0.,
-                         delay: ArrayLike = 0., **settings) -> "Loop":
-        """Real SISO x' = A x + B u, y = C x + D u, before inversion and delay.
+                         delay: ArrayLike = 0., *, input_B: ArrayLike | None = None,
+                         input_D: ArrayLike | None = None, **settings) -> "Loop":
+        """Real x' = Ax + Bu + input_B*r, y = Cx + Du + input_D*r.
+
+        The optional external input r defaults to threshold excitation
+        (input_B=0, input_D=-1). Supplying input_B defaults input_D to zero.
 
         A is square; B and C are vectors (or a column and a row). A leading
         batch axis broadcasts with D and delay. State coordinates are preserved.
@@ -77,10 +83,20 @@ class Loop(_Settings):
             c = c[..., 0, :]
         if b.ndim not in (1, 2) or c.ndim not in (1, 2) or b.shape[-1] != n or c.shape[-1] != n:
             raise ValueError("expected one input B and one output C matching A")
-        batch = np.broadcast_shapes(a.shape[:-2], b.shape[:-1], c.shape[:-1], d.shape)
+        br = np.zeros(n) if input_B is None else _real_array(input_B, "input_B")
+        if br.shape[-2:] == (n, 1):
+            br = br[..., 0]
+        if input_D is None:
+            input_D = -1. if input_B is None else 0.
+        dr = _real_array(input_D, "input_D")
+        if dr.shape[-2:] == (1, 1):
+            dr = dr[..., 0, 0]
+        if br.ndim not in (1, 2) or br.shape[-1] != n or dr.ndim > 1:
+            raise ValueError("input_B must match B and input_D must be scalar or a vector")
+        batch = np.broadcast_shapes(a.shape[:-2], b.shape[:-1], c.shape[:-1], d.shape, br.shape[:-1], dr.shape)
         shape = batch or (1,)
         arrays = (np.broadcast_to(x, (*shape, *tail)) for x, tail in
-                  ((a, (n, n)), (b, (n,)), (c, (n,)), (d, ())))
+                  ((a, (n, n)), (b, (n,)), (c, (n,)), (d, ()), (br, (n,)), (dr, ())))
         systems = tuple(Matrix.balanced(*row) for row in zip(*arrays, strict=True))
         num, den = np.array([s.coefficients() for s in systems]).transpose(1, 0, 2)
         loop = cls(num if batch else num[0], den if batch else den[0], delay, **settings)
@@ -104,37 +120,50 @@ class Loop(_Settings):
                             for f in fields(_Settings)})
 
     def transient(self, duration: float, *, threshold: ArrayLike | None = None,
-                  initial: str | Sweep | tuple[Sweep, int] | TransientState | list = "rest",
+                  input_voltage: ArrayLike | None = None,
+                  initial: str | Sweep | tuple[Sweep, int] | TransientState | OperatingPoint | list = "rest",
                   initial_output: int = 1, time_tol_s: float = 1e-15, max_events: int = 100_000,
                   backend: str | None = None) -> Transient | list[Transient]:
         """Free-running CPU simulation; batches return one event trace per circuit.
 
-        Threshold is a constant or (time, level) steps starting at zero. If omitted,
-        use zero at rest or retain the initial state's threshold. Start from rest,
-        a solved branch (with sample index for a sweep), or a previous final_state.
+        Pass either threshold or input_voltage as a constant or (time, level)
+        steps starting at zero. If omitted, use zero at rest or retain the saved
+        excitation. An OperatingPoint supplies both state and excitation.
         """
         from ._transient import simulate
 
-        return simulate(self, duration, threshold, initial, initial_output, time_tol_s, max_events,
-                        self.backend if backend is None else backend)
+        return simulate(self, duration, threshold, input_voltage, initial, initial_output, time_tol_s,
+                        max_events, self.backend if backend is None else backend)
 
-    def solve(self, duties: ArrayLike = 0.5, *, include_invalid: bool = False,
+    def solve(self, duties: ArrayLike | None = None, *, input_voltage: float | None = None,
+              include_invalid: bool = False,
               backend: str | None = None, precision: _Precision | None = None, stability: bool | None = None,
               harmonics: int | None = None, frequency_range_hz: tuple[float, float] | None = None,
               frequency_points: int | None = None, frequency_rtol: float | None = None,
               waveform_points: int | None = None, max_logit_step: float | None = None,
-              cuda_batch_size: int | None = None, cuda_workspace_mib: int | None = None) -> Solutions:
+              cuda_batch_size: int | None = None, cuda_workspace_mib: int | None = None,
+              ) -> Solutions | OperatingPoints | list[OperatingPoints]:
         """Find all detected modes, not just those connected to idle.
 
         Duties must increase strictly inside (0, 1). Each branch retains its
         source row. Check status for missing roots and unresolved brackets.
-        include_invalid also exposes rejected comparator waveforms.
+        include_invalid also exposes rejected comparator waveforms. Alternatively
+        pass input_voltage alone to search for verified cycles and rail equilibria.
         """
         settings = self._options(backend=backend, precision=precision, stability=stability, harmonics=harmonics,
                                  frequency_range_hz=frequency_range_hz, frequency_points=frequency_points,
                                  frequency_rtol=frequency_rtol, waveform_points=waveform_points,
                                  max_logit_step=max_logit_step, cuda_batch_size=cuda_batch_size,
                                  cuda_workspace_mib=cuda_workspace_mib)
+        if input_voltage is not None:
+            from ._operating import solve_input
+
+            if duties is not None or include_invalid or not settings.stability:
+                raise ValueError("input_voltage requires stability and cannot combine with duties or include_invalid")
+            return solve_input(self, input_voltage, settings)
+        return self._solve_duties(.5 if duties is None else duties, settings, include_invalid)
+
+    def _solve_duties(self, duties, settings, include_invalid=False):
         h = _duties(duties).copy()
         axis, folded = fold(h)
         scan = self._scan(axis, settings)

@@ -30,6 +30,9 @@ path **without** inversion or delay. Delay is in seconds.
 
 - `solve(duties=0.5)` finds all detected modes, including unstable ones.
   Each branch has its own duty axis. Check `solutions.status` for missing or unresolved roots.
+- [`solve(input_voltage=...)`](docs/api.md#fixed-input-solve-prototype) searches
+  for coexisting cycles and rail equilibria. Use `result.classify(trace, target_frequency_hz=...)`
+  to identify the observed mode. Both features are prototypes.
 - `characterize()` samples **5–95% duty** by default. If `selection_required`
   is true, pass `target_frequency_hz` to select the nearest idle mode. Inspect
   `result.branches` for alternatives. Sampling is not proof over every duty.

@@ -29,8 +29,15 @@ at time zero, use strictly increasing times, and end at or before `duration`.
 The new threshold applies at the step, including when an old-threshold crossing
 coincides with it. Already scheduled bridge transitions are not cancelled.
 
-The threshold is **not** the harmonic solver's `dc_input` or an external source
-voltage. In this non-inverted feedback convention, the periodic threshold is
+Use `input_voltage` instead of `threshold` for an [external input path](api.md#loop).
+It accepts the same constant or step schedule. The state equation gains
+`input_B * input_voltage`, and the effective threshold is
+`-input_D * input_voltage`. Without an explicit path the two ways of driving
+the comparator are equivalent. A threshold-only schedule sets the external
+input to zero. Omitting both preserves the initial excitation.
+
+The threshold is **not** the harmonic solver's `dc_input`. In this
+non-inverted feedback convention, the periodic threshold at zero external input is
 `G(0) * (2*duty - 1) + dc_input` when G has finite DC gain, up to harmonic
 and root errors. For an ideal integrator a threshold change cannot cancel a
 nonzero mean drive. See [DC balance](api.md#solvestatus). Periodic starts use
@@ -40,6 +47,8 @@ the computed state and comparator voltage, not this formula.
   `initial_output=1` or `-1` selects the initial bridge level. The threshold
   defaults to zero. If feedback starts exactly at the threshold, the first
   nonzero derivative determines which way it departs. A decision at zero is possible.
+- `initial=point` starts on a cycle from [a fixed-input solve](api.md#fixed-input-solve-prototype).
+  Use the same loop and row; pass a new excitation to apply a step at t=0.
 - `initial=branch` accepts a single-point `Sweep`. Use `initial=(branch, index)`
   for a zero-based sample on a longer branch. The simulator checks the orbit
   and refines its period, then starts **just after** a rising comparator decision.
@@ -47,17 +56,17 @@ the computed state and comparator voltage, not this formula.
   That initial decision is not counted again. Unstable cycles are allowed.
 - `initial=trace.final_state` resumes a run on the same circuit. Times restart
   at zero. `TransientState` stores the vector `x`, bridge `output`, active
-  `threshold` and ordered `pending_s` times relative to the current state.
+  `threshold`, `input_voltage` and ordered `pending_s` times relative to the current state.
   Each pending event flips the output. For perturbations, use `dataclasses.replace`
   on a saved state. With `Loop.from_state_space`, x is in the supplied physical
   coordinates. Coefficient models use either complex modal coordinates (follow
   `trace.poles` order and preserve conjugate pairs) or real scaled companion
   coordinates. Do not move a saved state between realizations.
 
-For either non-rest start, `threshold=None` preserves the inherited threshold.
-Supplying a different value applies a step at zero. A batch returns a list of
+Omit both excitation arguments to preserve the inherited values. Supplying
+a new schedule applies its first level at zero. A batch returns a list of
 traces in circuit order, even for one row. Independent rows run in CPU threads.
-Use one shared initial condition or a list with one per row; the threshold
+Use one shared initial condition or a list with one per row; the excitation
 schedule and duration are shared.
 
 ```python
@@ -88,9 +97,28 @@ stop at the last accepted event. `duration_s` is the time actually covered.
   intervals only. They are empty without two rising edges. A period spanning
   a long rail hold is not a steady-state frequency estimate.
 - `sample(sample_rate_hz)` returns a `Waveform` with `time_s`, `output`,
-  `feedback` and `threshold` on a uniform grid from zero up to but excluding
+  `feedback` (Cx + Du), effective `threshold` and `input_voltage` on a uniform grid from zero up to but excluding
   `duration_s`. Values at steps are right-continuous. Sampling replays the
   events analytically; changing its rate cannot change the decisions.
+
+## Mode classification (prototype)
+
+Call `solutions.classify(trace, target_frequency_hz=..., rtol=1e-4)` on a
+fixed-input result from the same loop and row. The trace must end at that
+excitation. The target is the detected point nearest the supplied frequency,
+not necessarily a stable one. Inspect `match.point` and `match.outcome`:
+
+- `TARGET` or `COMPETING`: four consecutive complete cycles after the last
+  step match a known mode. The classifier compares period, duty and state
+  at rising decisions and checks event spacing against the delay.
+- `RAIL`: the final state matches a known equilibrium with no pending toggle.
+- `PERIODIC_OTHER`: a repeating two-edge pattern matches no listed point.
+- `UNSETTLED`: insufficient cycles or no repeatable pattern yet.
+- `UNRESOLVED`: simulation failed or the search was inconclusive for
+  an unmatched repeating pattern.
+
+This is a finite observation, not a proof of asymptotic convergence.
+A trace near an unstable orbit can still leave it later.
 
 ## Overload and recovery
 
@@ -107,6 +135,9 @@ loop = Loop(*reconstructed(NCORE))
 trace = loop.transient(2e-3, threshold=[(0., 0.), (0.5e-3, 2.), (1e-3, 0.)])
 assert trace.status == TransientStatus.OK
 print(round(trace.frequency_hz[200]), round(trace.frequency_hz[-1]))  # 496146 25585
+idle = loop.solve(input_voltage=0)
+match = idle.classify(trace, target_frequency_hz=500e3)
+print(match.outcome.name, round(match.point.frequency_hz))  # COMPETING 25585
 PY
 ```
 

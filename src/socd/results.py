@@ -149,6 +149,7 @@ class TransientState:
     output: int
     threshold: float
     pending_s: np.ndarray
+    input_voltage: float = 0.
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,7 @@ class Waveform:
     output: np.ndarray
     feedback: np.ndarray
     threshold: np.ndarray
+    input_voltage: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -174,6 +176,8 @@ class Transient:
     _weights: np.ndarray
     _steps: np.ndarray
     _system: Matrix | None
+    _source: tuple
+    _rise_states: np.ndarray
 
     @property
     def periods_s(self):
@@ -193,3 +197,51 @@ class Transient:
         from ._transient import sample
 
         return sample(self, sample_rate_hz)
+
+
+class Outcome(IntEnum):
+    """Observed behavior at the end of a trace, not a basin guarantee."""
+    TARGET = 0
+    COMPETING = 1
+    RAIL = 2
+    PERIODIC_OTHER = 3
+    UNSETTLED = 4
+    UNRESOLVED = 5
+
+
+@dataclass(frozen=True)
+class OperatingPoint:
+    """A verified two-edge orbit at fixed input, sampled at the rising decision."""
+    duty: float
+    frequency_hz: float
+    state: TransientState
+    stability_status: StabilityStatus
+    multipliers: np.ndarray
+    spectral_radius: float
+    _source: tuple
+
+    @property
+    def stable(self) -> bool:
+        return self.stability_status == StabilityStatus.STABLE
+
+
+@dataclass(frozen=True)
+class Classification:
+    outcome: Outcome
+    point: OperatingPoint | None = None
+
+
+@dataclass(frozen=True)
+class OperatingPoints:
+    """Detected cycles and constant-output equilibria under one applied voltage."""
+    input_voltage: float
+    points: list[OperatingPoint]
+    rails: list[TransientState]
+    unresolved: bool
+    _source: tuple
+
+    def classify(self, trace: Transient, *, target_frequency_hz: float, rtol: float = 1e-4) -> Classification:
+        """Compare the last four complete comparator cycles with the known orbits."""
+        from ._operating import classify
+
+        return classify(self, trace, target_frequency_hz, rtol)

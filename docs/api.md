@@ -15,13 +15,19 @@ times in seconds, phases in radians. The two switching levels are −1 and +1.
   Supply complex roots in conjugate pairs. Gain is the leading coefficient
   ratio, not necessarily the DC gain. An empty root list is allowed.
 
-- `Loop.from_state_space(A, B, C, D=0., delay=0.)` accepts real continuous-time
-  SISO systems, `dx/dt = A x + B u`, `y = C x + D u`. As above, u is the
+- `Loop.from_state_space(A, B, C, D=0., delay=0., *, input_B=None, input_D=None)`
+  accepts real continuous-time systems, `dx/dt = A x + B u + input_B r`,
+  `y = C x + D u + input_D r`. Here r is an external input voltage; u is the
   bridge level; supply the path **before** inversion and delay. Use square
   `A (n,n)`, vectors `B (n,)` and `C (n,)`, and scalar D. A B column, C row
   and 1×1 D are also accepted. Prepend a batch axis to any of these shapes;
   a two-dimensional column B or row C denotes one system. To make a batch
   of one unambiguous, use `A (1,n,n)` or a length-one delay vector.
+
+The optional `input_B` and `input_D` follow the shapes of B and D. Without
+either, `input_voltage=r` is equivalent to `threshold=r` (zero input vector,
+`input_D=-1`). Supplying `input_B` defaults `input_D` to zero instead.
+Duty-driven analysis and characterization still use the unforced feedback path.
 
 All three constructors broadcast rows. A root or coefficient vector is shared;
 a matrix gives one set per row. A scalar gain or delay is shared, a vector
@@ -115,6 +121,48 @@ are heuristic, not physical mode labels.
   By default invalid sampled waveforms are discarded before linking.
   Use `include_invalid=True` to retain them with `valid=False`.
 
+### Fixed-input solve (prototype)
+
+`loop.solve(input_voltage=r) -> OperatingPoints | list[OperatingPoints]`
+
+Use one finite scalar shared across rows instead of duties. Requires
+`stability=True` and excludes rejected waveforms. A batch returns one result
+per row. Each result contains:
+
+- `points`: time-domain refined cycles ordered by `frequency_hz`. Each
+  `OperatingPoint` has `duty`, `state` at the rising decision, `multipliers`,
+  `spectral_radius`, `stability_status` and `stable`. Pass it directly as
+  `initial=point` on the same loop.
+- `rails`: constant-output equilibria strictly on the commanded side of
+  the comparator. These are states, not claims about stability.
+- `unresolved`: at least one known numerical or model limitation. False
+  does **not** certify that the search found every mode.
+
+For nonsingular systems the solver traces branches at 1–99% duty with
+`max_logit_step` spacing. It refines threshold intersections, including
+sampled turning points, and checks periodic closure and stability on CPU.
+The frequency band, grid, branch linking and short-delay restriction still
+apply. Narrow branches or tangencies between samples can be missed.
+
+For one independent integrator constraint, mean balance fixes the duty:
+`A mean(x) + B (2h − 1) + input_B r = 0`. The rising threshold fixes
+the free offset. This search uses at least 3,000 harmonics to seed period
+refinement. Multiple free offsets and non-isolated rail equilibria are
+not resolved. Example with a normalized error integrator:
+
+```python
+from socd import Loop, Outcome
+
+loop = Loop.from_state_space([[0]], [1e6], [1], D=-1, input_B=[-1e6])
+solutions = loop.solve(input_voltage=0.5)
+point, = solutions.points
+assert point.duty == 0.75
+trace = loop.transient(100e-6, input_voltage=0.5)
+assert solutions.classify(trace, target_frequency_hz=190e3).outcome == Outcome.TARGET
+```
+
+See [mode classification](transients.md#mode-classification-prototype).
+
 ### characterize
 
 `loop.characterize(duty_range=(0.05, 0.95), *, audio_band_hz=(20, 20000), target_frequency_hz=None, mode="adaptive", max_evaluations=500, ...) -> Characteristics`
@@ -177,7 +225,7 @@ at the sampled duties but do not drive refinement; select one with
 
 ### transient
 
-`loop.transient(duration, *, threshold=None, initial="rest", initial_output=1, time_tol_s=1e-15, max_events=100_000, backend=None) -> Transient | list[Transient]`
+`loop.transient(duration, *, threshold=None, input_voltage=None, initial="rest", initial_output=1, time_tol_s=1e-15, max_events=100_000, backend=None) -> Transient | list[Transient]`
 
 Run for a positive duration in seconds. This CPU-only analysis searches for
 events in time without assuming a frequency, duty, or steady state.

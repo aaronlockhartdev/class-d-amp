@@ -61,6 +61,16 @@ class BackendContract(unittest.TestCase):
         np.testing.assert_array_equal(result.valid, [False, True, False])
         self.assertAlmostEqual(result.refined_frequency_hz[1], 250000)
 
+    def test_common_input_modes(self):
+        loop = Loop(*reconstructed(NCORE))
+        result = loop.solve(input_voltage=.1, **self.settings)
+        np.testing.assert_allclose([p.duty for p in result.points], [.523319, .549641, .549895], atol=1e-6)
+        self.assertEqual([p.stable for p in result.points], [True, False, True])
+        driven = Loop.from_state_space([[0]], [1e6], [1], -1., input_B=[-1e6])
+        point, = driven.solve(input_voltage=.5, **self.settings).points
+        self.assertAlmostEqual(point.duty, .75)
+        self.assertAlmostEqual(point.frequency_hz, 187500.)
+
     def test_state_space_hidden_mode_survives_both_scans(self):
         # The invisible second state cannot affect switching times but grows
         # by exp(p*T) over a cycle. Reducing the transfer function loses it.

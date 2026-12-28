@@ -12,13 +12,17 @@ class Matrix(NamedTuple):
     d: float
     scale: np.ndarray
     dc_ok: bool
+    input_b: np.ndarray
+    input_d: float
 
     @classmethod
-    def balanced(cls, a, b, c, d):
+    def balanced(cls, a, b, c, d, input_b=None, input_d=-1.):
         from scipy.linalg import matrix_balance
 
+        if input_b is None:
+            input_b = np.zeros_like(b)
         if not b.size:
-            return cls(a, b, c, d, b, True)
+            return cls(a, b, c, d, b, True, input_b, input_d)
         a, (scale, _) = matrix_balance(a, permute=False, separate=True)
         b, c = b / scale, c * scale
         # A periodic state requires A mean(x) = -B mean(u).
@@ -26,9 +30,15 @@ class Matrix(NamedTuple):
         if not dc_ok:
             residual = a @ np.linalg.lstsq(a, b, rcond=None)[0] - b
             dc_ok = np.linalg.norm(residual) <= 1e-10 * np.linalg.norm(b)
-        for array in (a, b, c, scale):
+        input_b = input_b / scale
+        for array in (a, b, c, scale, input_b):
             array.flags.writeable = False
-        return cls(a, b, c, d, scale, dc_ok)
+        return cls(a, b, c, d, scale, dc_ok, input_b, input_d)
+
+    @property
+    def driven(self):
+        # Two held inputs: bridge level and independent external voltage.
+        return np.vstack((np.column_stack((self.a, self.b, self.input_b)), np.zeros((2, self.b.size + 2))))
 
     @property
     def augmented(self):

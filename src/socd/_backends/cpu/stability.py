@@ -72,50 +72,68 @@ def _cycle(modes, duty, frequency, delay, matrix, points):
     return None, 1 / period
 
 
-def _matrix_cycle(model, duty, frequency, delay, matrix, points):
+def _matrix_cycle(model, duty, frequency, delay, matrix, points, voltage=None):
     """Periodic affine state, then event-time Jacobian on the comparator plane."""
     from scipy.linalg import expm
 
     a, b, c, d = model.a, model.b, model.c, model.d
     if not b.size or not np.any(c):
         return StabilityStatus.UNSUPPORTED_LOOP, None, None
-    if duty != .5 and not model.dc_ok:
+    constrained = voltage is not None
+    if not constrained and duty != .5 and not model.dc_ok:
         return StabilityStatus.NO_DC_EQUILIBRIUM, None, None
     eye = np.eye(b.size)
-    aug = model.augmented
+    aug = model.driven if constrained else model.augmented
     lag = expm(aug * delay)
+    n = b.size
+    forcing = model.input_b * voltage if constrained else np.zeros_like(b)
+    target = -model.input_d * voltage if constrained else 0.
+    antisymmetric = duty == .5 and not constrained
 
-    def pulse(width):
-        # First hold the previous level for the delay, then drive +1.
+    def pulse(width, u):
         end = expm(aug * (width - delay))
-        return end[:-1, :-1] @ lag[:-1, :-1], end[:-1, -1] - end[:-1, :-1] @ lag[:-1, -1]
+        transition = end[:n, :n] @ lag[:n, :n]
+        shift = u * (end[:n, n] - end[:n, :n] @ lag[:n, n])
+        if constrained:
+            shift += voltage * (end[:n, -1] + end[:n, :n] @ lag[:n, -1])
+        return transition, shift
 
     period = 1 / frequency
     for _ in range(8):
         if delay >= min(duty, 1 - duty) * period:
             return StabilityStatus.UNSUPPORTED_DELAY, None, None
         high, low = duty * period, (1 - duty) * period
-        h, q = pulse(high)
-        if duty == .5:
+        h, q = pulse(high, 1)
+        if antisymmetric:
             # Half-wave antisymmetry fixes the free DC offset of an integrator.
             l, rise = h, np.linalg.solve(eye + h, -q)
             fall = -rise
         else:
-            l, r = pulse(low)
+            l, r = pulse(low, -1)
             closure = eye - l @ h
-            rise = np.linalg.solve(closure, l @ q - r)
+            rhs = l @ q + r
+            if constrained:
+                # Mean balance fixes duty; the rising threshold fixes the free state offset.
+                norm = np.linalg.norm(c)
+                section = np.vstack((closure, c / norm))
+                rise, _, rank, _ = np.linalg.lstsq(section, np.r_[rhs, (target + d) / norm], rcond=None)
+                if rank != n or not np.allclose(closure @ rise, rhs, rtol=1e-9, atol=1e-12):
+                    return StabilityStatus.UNRESOLVED, None, None
+            else:
+                rise = np.linalg.solve(closure, rhs)
             fall = h @ rise + q
         # Both comparator events see the old level, including at zero delay.
         error = c @ (fall - rise) + 2 * d
         scale = abs(d) + np.linalg.norm(c) * (np.linalg.norm(rise) + period * np.linalg.norm(b))
         if abs(error) <= 1e-12 * scale:
             break
-        dh = duty * (a @ fall + b)
-        if duty == .5:
+        dh = duty * (a @ fall + b + forcing)
+        if antisymmetric:
             delta = -2 * np.linalg.solve(eye + h, -dh)
         else:
-            dl = (1 - duty) * (a @ rise - b)
-            dr = np.linalg.solve(closure, l @ dh + dl)
+            dl = (1 - duty) * (a @ rise - b + forcing)
+            dr = (np.linalg.lstsq(section, np.r_[l @ dh + dl, 0.], rcond=None)[0]
+                  if constrained else np.linalg.solve(closure, l @ dh + dl))
             delta = (h - eye) @ dr + dh
         period -= error / (c @ delta)
         if not np.isfinite(period) or abs(period * frequency - 1) > 1e-3:
@@ -124,19 +142,23 @@ def _matrix_cycle(model, duty, frequency, delay, matrix, points):
         return StabilityStatus.UNRESOLVED, None, None
 
     threshold = c @ rise - d
+    if constrained and abs(threshold - target) > 1e-10 * scale:
+        return StabilityStatus.UNRESOLVED, None, None
     basis = np.linalg.qr(c[:, None], mode="complete")[0][:, 1:]
     jac = basis
     for start, end, u, width, transition in ((rise, fall, 1, high, h), (fall, rise, -1, low, l)):
-        switch = lag[:-1, :-1] @ start - lag[:-1, -1] * u
+        switch = lag[:n, :n] @ start - lag[:n, n] * u
+        if constrained:
+            switch += lag[:n, -1] * voltage
         for x, drive, duration in ((start, -u, delay), (switch, u, width - delay)):
             if not duration:
                 continue
             step = expm(aug * (duration / points))
             # Include the right limit of the bridge jump, not a continuous crossing.
             first = 0 if drive == u and (delay or d) else 1
-            if not _polarity(step, x, c, drive, d, threshold, u, first, points):
+            if not _polarity(step, x, c, drive, d, threshold, u, first, points, voltage or 0.):
                 return StabilityStatus.INVALID_WAVEFORM, None, None
-        velocity = a @ end + b * u
+        velocity = a @ end + b * u + forcing
         slope = c @ velocity
         if abs(slope) <= 1e-10 * np.linalg.norm(c) * np.linalg.norm(velocity):
             return StabilityStatus.UNRESOLVED, None, None
@@ -151,26 +173,32 @@ def _matrix_cycle(model, duty, frequency, delay, matrix, points):
 
 
 @njit(cache=True)
-def _polarity(step, x, c, drive, d, threshold, u, first, points):
-    state = np.empty(x.size + 1)
-    state[:-1] = x
-    state[-1] = drive
+def _polarity(step, x, c, drive, d, threshold, u, first, points, voltage):
+    state = np.empty(step.shape[0])
+    state[:x.size] = x
+    state[-1] = voltage
+    state[x.size] = drive
     for j in range(points):
-        if j >= first and not u * (np.sum(c * state[:-1]) + d * drive - threshold) < 0:
+        if j >= first and not u * (np.sum(c * state[:x.size]) + d * drive - threshold) < 0:
             return False
         state = step @ state
     return True
 
 
-def periodic(modes, duty, frequency, delay, matrix, points):
+def periodic(modes, duty, frequency, delay, matrix, points, voltage=None):
     if isinstance(modes, Matrix):
         try:
             with np.errstate(over="raise", invalid="raise", divide="raise"):
-                return _matrix_cycle(modes, duty, frequency, delay, matrix, points)
+                return _matrix_cycle(modes, duty, frequency, delay, matrix, points, voltage)
         except (FloatingPointError, np.linalg.LinAlgError, ValueError, OverflowError):
             return StabilityStatus.UNRESOLVED, None, None
     issue, hz = _cycle(modes, duty, frequency, delay, matrix, points)
     return issue, hz, None
+
+
+def _classify_radius(radii):
+    return np.where(abs(radii - 1) <= 1e-6, StabilityStatus.MARGINAL,
+                    np.where(radii < 1, StabilityStatus.STABLE, StabilityStatus.UNSTABLE))
 
 
 def _empty_timing(size, order):
@@ -235,8 +263,7 @@ def _analyze(modes, delay, duties, frequencies, codes, status, frequency, multip
         indices, radii = indices[ok], radii[ok]
         multipliers[indices, :dimension] = values[ok]
         radius[indices] = radii
-        status[indices] = np.where(abs(radii - 1) <= 1e-6, StabilityStatus.MARGINAL,
-                                   np.where(radii < 1, StabilityStatus.STABLE, StabilityStatus.UNSTABLE))
+        status[indices] = _classify_radius(radii)
         stable = indices[status[indices] == StabilityStatus.STABLE]
         with np.errstate(divide="ignore"):
             decay[stable] = -1 / (frequency[stable] * np.log(radius[stable]))

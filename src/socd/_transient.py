@@ -9,7 +9,14 @@ from ._backends.cpu.dynamics import _edges, _realization
 from ._backends.cpu.stability import periodic
 from ._backends.cpu.transient import matrix_segment, modal_segment, run, sample_feedback
 from ._state_space import Matrix
-from .results import Sweep, Transient, TransientState, TransientStatus, Waveform
+from .results import (
+    OperatingPoint,
+    Sweep,
+    Transient,
+    TransientState,
+    TransientStatus,
+    Waveform,
+)
 from .settings import _real_array
 
 
@@ -46,7 +53,8 @@ def _initial(initial, output, modes, delay, points):
             conjugates = np.argmin(abs(p[:, None] - p.conj()), axis=1)
             if not np.allclose(x, x[conjugates].conj(), atol=1e-13, rtol=1e-12):
                 raise ValueError("initial modal state must preserve conjugate pairs")
-        return TransientState(x.copy(), int(initial.output), float(initial.threshold), pending.copy())
+        return TransientState(x.copy(), int(initial.output), float(initial.threshold), pending.copy(),
+                              float(initial.input_voltage))
     if isinstance(initial, Sweep):
         if initial.duties.size != 1:
             raise ValueError("select one operating point with initial=(branch, index)")
@@ -73,7 +81,7 @@ def _initial(initial, output, modes, delay, points):
     return TransientState(rise, -1 if delay else 1, threshold, pending)
 
 
-def simulate(loop, duration, threshold, initial, output, tol, max_events, backend):
+def simulate(loop, duration, threshold, input_voltage, initial, output, tol, max_events, backend):
     if backend != "cpu":
         raise ValueError("transient simulation requires backend='cpu'")
     duration = _positive(duration, "duration")
@@ -86,30 +94,45 @@ def simulate(loop, duration, threshold, initial, output, tol, max_events, backen
     seeds = initial if isinstance(initial, list) else [initial] * len(delays)
     if len(seeds) != len(delays):
         raise ValueError("provide one initial condition per circuit")
+    if threshold is not None and input_voltage is not None:
+        raise ValueError("supply threshold or input_voltage, not both")
     schedule = None if threshold is None else _schedule(threshold, duration)
+    voltage = None if input_voltage is None else _schedule(input_voltage, duration)
 
     def trace(i):
         modes = _realization(num[i], den[i], systems[i])
         if modes is None:
             raise ValueError(f"cannot realize circuit {i} at this precision")
-        state = _initial(seeds[i], int(output), modes, delays[i], loop.waveform_points)
-        steps = _schedule(state.threshold, duration) if schedule is None else schedule
+        seed = seeds[i]
+        if isinstance(seed, OperatingPoint):
+            if seed._source != (loop, i):
+                raise ValueError("operating point belongs to another circuit")
+            seed = seed.state
+        state = _initial(seed, int(output), modes, delays[i], loop.waveform_points)
+        if voltage is not None:
+            dr = modes.input_d if isinstance(modes, Matrix) else -1.
+            steps = np.column_stack((voltage[:, 0], -dr * voltage[:, 1], voltage[:, 1]))
+        elif schedule is not None:
+            steps = np.column_stack((schedule, np.zeros(len(schedule))))
+        else:
+            steps = _real_array([[0., state.threshold, state.input_voltage]], "saved excitation")
         if isinstance(modes, Matrix):
-            segment, operator, c, d = matrix_segment, modes.augmented, modes.c, modes.d
+            segment, operator, c, d = matrix_segment, modes.driven, modes.c, modes.d
             poles = np.linalg.eigvals(modes.a)
             x = state.x / modes.scale
         else:
             poles, c = modes[:2]
             segment, operator, d, x = modal_segment, poles, 0., state.x
-        code, t, x, drive, step, decisions, switches, head = run(
+        code, t, x, drive, step, decisions, switches, head, rises = run(
             segment, operator, c, d, delays[i], x, state.output, state.pending_s, steps, duration, tol, max_events,
         )
         if isinstance(modes, Matrix):
             x = x * modes.scale
-        final = TransientState(x, drive, steps[step, 1], np.minimum(switches[head:] - t, delays[i]))
+            rises *= modes.scale
+        final = TransientState(x, drive, steps[step, 1], np.minimum(switches[head:] - t, delays[i]), steps[step, 2])
         levels = np.where(np.arange(head) % 2, state.output, -state.output)
         return Transient(TransientStatus(code), t, state, final, decisions, switches[:head], levels, poles, c, steps,
-                         modes if isinstance(modes, Matrix) else None)
+                         modes if isinstance(modes, Matrix) else None, (loop, i), rises)
 
     if loop._single:
         return trace(0)
@@ -123,35 +146,44 @@ def sample(result, rate):
     times = times[times < result.duration_s]
     state, switches = result.initial_state, result.switching_times_s
     levels = np.r_[state.output, result.switching_levels][np.searchsorted(switches, times, side="right")]
-    threshold = result._steps[np.searchsorted(result._steps[:, 0], times, side="right") - 1, 1]
+    excitation = result._steps[np.searchsorted(result._steps[:, 0], times, side="right") - 1]
     if result._system is None:
         values = sample_feedback(result.poles, result._weights, state.x, state.output, switches, times)
     else:
-        values = _matrix_feedback(result._system, state, switches, times, rate)
-    return Waveform(times, levels, values, threshold)
+        values = _matrix_feedback(result._system, state, switches, result._steps, times, rate)
+    return Waveform(times, levels, values, excitation[:, 1], excitation[:, 2])
 
 
-def _matrix_feedback(system, state, switches, times, rate):
+def _matrix_feedback(system, state, switches, steps, times, rate):
     from scipy.linalg import expm
 
-    aug = system.augmented
+    aug = system.driven
     step = expm(aug / rate)
     values = np.empty(times.size)
-    x = np.r_[state.x / system.scale, float(state.output)]
+    x = np.r_[state.x / system.scale, float(state.output), steps[0, 2]]
     start = 0.
-    j = 0
+    j, k = 0, 1
     for i, t in enumerate(times):
         jumped = False
-        while j < switches.size and switches[j] <= t:
-            x = expm(aug * (switches[j] - start)) @ x
-            x[-1] *= -1
-            start = switches[j]
-            j += 1
+        while True:
+            switch = switches[j] if j < switches.size else np.inf
+            change = steps[k, 0] if k < len(steps) else np.inf
+            event = min(switch, change)
+            if event > t:
+                break
+            x = expm(aug * (event - start)) @ x
+            if event == switch:
+                x[-2] *= -1
+                j += 1
+            if event == change:
+                x[-1] = steps[k, 2]
+                k += 1
+            start = event
             jumped = True
         if jumped:
             x = expm(aug * (t - start)) @ x
         elif i:
             x = step @ x
         start = t
-        values[i] = system.c @ x[:-1] + system.d * x[-1]
+        values[i] = system.c @ x[:-2] + system.d * x[-2]
     return values

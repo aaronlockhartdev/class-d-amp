@@ -2,7 +2,11 @@
 from .loop import Loop
 from .results import (
     Characteristics,
+    Classification,
     Diagnostics,
+    OperatingPoint,
+    OperatingPoints,
+    Outcome,
     Solutions,
     SolveStatus,
     StabilityStatus,
@@ -14,6 +18,7 @@ from .results import (
 )
 
 __all__ = [
-    "Characteristics", "Diagnostics", "Loop", "Solutions", "SolveStatus", "StabilityStatus", "Sweep",
-    "Transient", "TransientState", "TransientStatus", "Waveform",
+    "Characteristics", "Classification", "Diagnostics", "Loop", "OperatingPoint", "OperatingPoints",
+    "Outcome", "Solutions", "SolveStatus", "StabilityStatus", "Sweep", "Transient", "TransientState",
+    "TransientStatus", "Waveform",
 ]

@@ -146,7 +146,7 @@ def free_multipliers(loop, state, period, poles):
         elif pole.imag > 0:
             w = poles == pole.conjugate()
             basis.extend([v + w, 1j * (v - w)])
-    basis = np.array(basis)
+    basis = np.eye(state.x.size) if np.isrealobj(state.x) else np.array(basis)
 
     def cycle(dx):
         result = loop.transient(period, initial=replace(state, x=state.x + dx))

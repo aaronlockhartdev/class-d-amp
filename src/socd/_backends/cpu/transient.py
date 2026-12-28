@@ -112,7 +112,7 @@ def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge):
 
 
 @njit(cache=True)
-def modal_segment(p, c, x, drive, threshold, decision, limit, tol, on_edge):
+def modal_segment(p, c, x, drive, voltage, threshold, decision, limit, tol, on_edge):
     dt = _first(p, c, x, drive, threshold, decision, limit, tol, on_edge)
     return dt, _advance(p, x, drive, min(dt, limit)) if dt > 0 else x
 
@@ -126,14 +126,14 @@ def _value(coeff, t):
 
 
 @njit(cache=True)
-def _window(terms, aug, x, drive, remaining, norm):
-    # Action of exp([A B; 0 0] dt) on [x; u]. With ||A dt||inf <= 4
+def _window(terms, aug, x, drive, voltage, remaining, norm):
+    # Action of the augmented exponential on [x; drive; voltage]. With ||A dt||inf <= 4
     # the omitted tail is below 2*4**32/33! times the first increment's norm.
     dt = min(remaining, 4 / norm) if norm else remaining
     terms[0] = x
     for k in range(1, terms.shape[0]):
         for i in range(x.size):
-            v = aug[i, -1] * drive if k == 1 else 0.
+            v = (aug[i, -2] * drive + aug[i, -1] * voltage) if k == 1 else 0.
             for j in range(x.size):
                 v += aug[i, j] * terms[k - 1, j]
             terms[k, i] = v * (dt / k)
@@ -149,7 +149,7 @@ def _state(terms, fraction):
 
 
 @njit(cache=True)
-def matrix_segment(aug, c, x, drive, threshold, decision, limit, tol, on_edge):
+def matrix_segment(aug, c, x, drive, voltage, threshold, decision, limit, tol, on_edge):
     """First crossing in the real matrix exponential, including growing modes."""
     if not x.size:
         return (0. if decision * threshold < 0 else np.inf), x
@@ -157,7 +157,7 @@ def matrix_segment(aug, c, x, drive, threshold, decision, limit, tol, on_edge):
         # Scalar trajectories are monotone. Solve in closed form, including
         # the integrator limit and asymptotic approach to a rail.
         a = aug[0, 0]
-        velocity = a * x[0] + aug[0, 1] * drive
+        velocity = a * x[0] + aug[0, 1] * drive + aug[0, 2] * voltage
         slope = decision * c[0] * velocity
         f = decision * (c[0] * x[0] - threshold)
         if on_edge or abs(f) <= 32 * np.finfo(np.float64).eps * abs(threshold):
@@ -176,13 +176,13 @@ def matrix_segment(aug, c, x, drive, threshold, decision, limit, tol, on_edge):
         if not np.isfinite(y[0]):
             return np.nan, x
         return dt, y
-    norm = np.max(np.sum(np.abs(aug[:-1, :-1]), axis=1))
+    norm = np.max(np.sum(np.abs(aug[:-2, :-2]), axis=1))
     terms = np.empty((33, x.size))
     f = np.empty(terms.shape[0])
     eps = 64 * np.finfo(np.float64).eps
     t = 0.
     for _ in range(8192):
-        dt = _window(terms, aug, x, drive, limit - t, norm)
+        dt = _window(terms, aug, x, drive, voltage, limit - t, norm)
         if not dt > 0 or not np.isfinite(terms).all():
             return np.nan, x
         for k in range(f.size):
@@ -268,13 +268,16 @@ def run(segment, p, c, direct, delay, x, drive, pending, steps, duration, tol, m
     head = 0
     decision = -drive if len(switches) % 2 else drive
     decisions = []
+    # Keep five recent section states, not a full state history.
+    rises = np.empty((5, x.size), dtype=x.dtype)
+    count = 0
     t, step, on_edge = 0., 0, False
     status = TransientStatus.OK
     while t < duration:
         bridge = switches[head] if head < len(switches) else np.inf
         change = steps[step + 1, 0] if step + 1 < len(steps) else np.inf
         deadline = min(bridge, change, duration)
-        dt, following = segment(p, c, x, drive, steps[step, 1] - direct * drive,
+        dt, following = segment(p, c, x, drive, steps[step, 2], steps[step, 1] - direct * drive,
                                 decision, deadline - t, tol, on_edge)
         if np.isnan(dt):
             status = TransientStatus.UNRESOLVED
@@ -302,6 +305,9 @@ def run(segment, p, c, direct, delay, x, drive, pending, steps, duration, tol, m
         if crossing:
             decisions.append(t)
             decision = -decision
+            if decision == 1:
+                rises[count % len(rises)] = x
+                count += 1
             switches.append(t + delay)
         if head < len(switches) and switches[head] == t:
             drive = -drive
@@ -311,7 +317,8 @@ def run(segment, p, c, direct, delay, x, drive, pending, steps, duration, tol, m
                 if delay == 0 and decision * (np.sum(c * x).real + direct * drive - steps[step, 1]) > 0:
                     status = TransientStatus.UNRESOLVED
                     break
-    return status, t, x, drive, step, np.asarray(decisions), np.asarray(switches), head
+    recent = np.arange(max(0, count - len(rises)), count) % len(rises)
+    return status, t, x, drive, step, np.asarray(decisions), np.asarray(switches), head, rises[recent]
 
 
 @njit(cache=True)
