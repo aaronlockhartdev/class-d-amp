@@ -78,6 +78,18 @@ class BackendContract(unittest.TestCase):
         np.testing.assert_array_equal(result.valid, [False, True, False])
         self.assertAlmostEqual(result.refined_frequency_hz[1], 250000)
 
+    def test_driven_and_disconnected_integrators_in_one_batch(self):
+        amp = Amplifier([[0]], [[[1e6, -2e6]], [[1e6, 0]]], [[1], [0]], [[-1, 0], [1, 0]])
+        for mode in ("screen", "adaptive"):
+            result = amp.characterize((.35, .65), mode=mode, options=replace(self.settings, harmonics=1000))
+            np.testing.assert_array_equal(result.full_duty_coverage, [True, False])
+            sw = result.sweep
+            h = sw.duties[0, sw.valid[0]]
+            np.testing.assert_allclose(sw.refined_frequency_hz[0, sw.valid[0]], 1e6*h*(1-h), rtol=1e-10)
+            np.testing.assert_array_equal(sw.stable[0, sw.valid[0]], True)
+            self.assertEqual(sw.status[1, 0], SolveStatus.NO_DC_EQUILIBRIUM)
+            self.assertEqual(sw.stability_status[1, 0], StabilityStatus.NO_DC_EQUILIBRIUM)
+
     def test_repeated_probes_match_full_scans(self):
         loop = fixture_loop(*reconstructed(NCORE))
         probe = self.settings._backend.prepare_probe(loop._circuits, self.settings)

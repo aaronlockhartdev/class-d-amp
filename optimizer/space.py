@@ -82,11 +82,16 @@ class Space:
         return _amplifier(_matrices(plant, sections, self.order, current, bridge), plant.delay_s)
 
 
-def _amplifier(matrices, delay):
+def _amplifier(matrices, delay, reference=None, *, batch=False):
     a, b, c, d = matrices
-    zero = np.zeros_like(b[0])
-    return Amplifier(a[0], np.column_stack((b[0], zero)), np.stack((c[0], zero)),
-                     [[d[0], -1.], [1., 0.]], delay)
+    br, dr = (np.zeros_like(b), -np.ones_like(d)) if reference is None else reference
+    inputs = np.stack((b, br), axis=2)
+    outputs = np.stack((c, np.zeros_like(c)), axis=1)
+    direct = np.zeros((len(d), 2, 2))
+    direct[:, 0, 0], direct[:, 0, 1], direct[:, 1, 0] = d, dr, 1.
+    if batch:
+        return Amplifier(a, inputs, outputs, direct, delay)
+    return Amplifier(a[0], inputs[0], outputs[0], direct[0], delay)
 
 
 def _roots(w, q):

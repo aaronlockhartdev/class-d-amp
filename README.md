@@ -55,7 +55,7 @@ from socd import Amplifier
 
 # x' = 1e5 (bridge - x), error = x - input, measured output = x
 amp = Amplifier([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6)
-result = amp.loop.characterize((.1, .9))
+result = amp.characterize((.1, .9))
 trace = amp.transient(100e-6, input_voltage=.2)
 wave = trace.sample(2e6)  # wave.bridge is ±1; wave.output is filtered
 gain = amp.response([100, 1000, 10000])
@@ -89,6 +89,10 @@ Each run saves resumable batches and a Pareto CSV. Repeat `--corner` with
 JSON plant overrides to optimize across loads and tolerances. Add `--switching 1`
 to simulate the top adaptive pass at every plant, including startup and clipping
 checks. See the [order-10 study](optimizer/README.md#order-10-robustness-study).
+
+Use `--architecture v-ir-rr` for a [driven error integrator](optimizer/README.md#error-integrators).
+Use `amp.characterize()` for its duty sweep: `amp.loop` deliberately disconnects
+the reference, so its integrator would drift off idle.
 
 Compare [independent sensor paths and freely placed roots](optimizer/README.md#free-pole-zero-and-sensor-structures)
 with `--architecture v-r-r+i-r-r`. Add `--refine 3` to search nominally first,

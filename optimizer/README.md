@@ -202,7 +202,7 @@ A completed CSV is reused on replay.
 - Separately, test startup from rest for 3 ms, then test each ±2 input pulse
   (0.5–1 ms) from the intended idle orbit. A timeout means four matching cycles
   were not confirmed by 3 ms. Neither timeout nor a competing mode vetoes an
-  otherwise good feedback design. No protection or reference shaping is modeled.
+  otherwise good feedback design. No overload protection is modeled.
 
 ### Pilot results
 
@@ -384,8 +384,8 @@ Coordinates in [0, 1] are consumed left to right, block by block:
    is scaled by the section's angular frequency and the block output scale
    applies to the whole block. These weights are realization-specific.
 
-Single voltage paths keep their factored roots during screening. Parallel and
-shared-state paths use the physical state equations. The latter are checked
+Single nonintegrating voltage paths keep their factored roots during screening.
+Integrating, parallel and shared-state paths use the physical state equations, checked
 against their factored response at 12 frequencies; unresolved rows fail
 `unresolved_realization` rather than stopping the population. Switching
 verification checks the generalized realization again at 128 frequencies.
@@ -398,6 +398,58 @@ space = Architecture("v-r-r+i-r-r")
 points = space.sobol(7, seed=229)
 print(space.order, space.dimension, evaluate(space, points).feasible.sum())
 ```
+
+### Error integrators
+
+`i` in the **sensor** field means inductor current. In the **pole** field
+it means an ideal integrator. Use `l` for a leaky pole. For example:
+
+```bash
+uv run --locked --group search python -m optimizer.benchmark driven \
+  --architecture v-ir-rr --architecture v-lr-rr --architecture v-iir-rrr \
+  --architecture v-r-r+v-i-0 --methods moead --population 64 --generations 5 \
+  --seeds 229 --refine 2 --verify 4 --switching 1 \
+  --corner '{"load_ohm":3}' --corner '{"load_ohm":6}'
+```
+
+Each block containing `i` or `l` takes the **error** at its first sensor:
+`v_C − r`, `u − r`, or `i_L − r/(4 Ω)`. The current scale stays fixed across
+load corners. Other sensors in the block remain feedback taps. The reference
+passes through the same states and zeros, including direct feedthrough.
+If the first block is nonintegrating, the comparator also subtracts `r` as
+in the baseline. Thus `v-r-r+v-i-0` adds a slow voltage-error correction to
+a conventional comparator-driven loop. This is a test input network, not
+an optimized audio response.
+
+```python
+from optimizer import Architecture, evaluate
+
+space = Architecture("v-ir-rr")
+point = [.73926814, .40395066, .56412666]  # real pole, two zeros
+assert evaluate(space, [point]).feasible.item()
+amp = space.amplifier(point)
+orbit, = amp.solve(.3).points
+assert abs(orbit.duty - .65) < 1e-9
+```
+
+`space.decode(...)` still returns feedback alone. Screening and adaptive
+verification use [amplifier characterization](../docs/api.md#characterize)
+for error paths, not a fictitious leak. At a constant reference a voltage
+error integrator requires mean bridge level `2h − 1 = r`. A cascade of
+integrators can impose just one independent constraint. Two separate ideal
+integrators can leave an undetermined state offset; those designs are not
+accepted on harmonic balance alone. Complex poles from integrators with
+local feedback need no special handling unless a pole remains at zero.
+
+In a single-seed CUDA run of the example, 109/320 single-integrator,
+129/320 leaky and 110/320 double-integrator candidates passed nominally.
+Each had four adaptive passes. The selected finalist from each stayed on
+target during switching-level tone checks at 3, 4 and 6 Ω. Only the first
+two recovered from both clipping polarities within 3 ms at all three loads.
+The separate correction path passed 82/320 nominally but none of four
+adaptive rechecks. These are individual trials, not limits on the structures.
+
+### Enumerating voltage structures
 
 `Architecture.voltage_structures(order)` enumerates all proper single-path
 combinations of real and conjugate-pair **counts** using `r,c` only. There

@@ -6,7 +6,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from ._state_space import Matrix, realizations
-from .loop import _DEFAULT_OPTIONS, Loop
+from .loop import _DEFAULT_OPTIONS, Loop, _DutyAnalysis
 from .results import (
     Distortion,
     Intermodulation,
@@ -21,7 +21,7 @@ from .settings import SolverOptions, _real_array
 
 
 @dataclass(frozen=True, eq=False, init=False)
-class Amplifier:
+class Amplifier(_DutyAnalysis):
     """Inputs [bridge, reference], outputs [comparator error, measured voltage].
 
     Negative comparator error commands +1. Delay applies to the bridge only.

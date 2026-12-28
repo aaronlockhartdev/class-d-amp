@@ -252,7 +252,11 @@ def _analyze(modes, delay, duties, frequencies, codes, status, frequency, multip
         indices = np.empty_like(valid)
         count = 0
         for j in valid:
-            code, refined, _ = periodic(modes, duties[j], frequencies[j], delay, maps[count], points)
+            duty = duties[j]
+            voltage = None
+            if duty != .5 and isinstance(modes, Matrix) and modes.can_drive_mean:
+                voltage = (2*duty - 1) / modes.mean_per_volt
+            code, refined, _ = periodic(modes, duty, frequencies[j], delay, maps[count], points, voltage)
             if refined is None:
                 status[j] = code
                 continue

@@ -3,7 +3,6 @@ from dataclasses import replace
 from functools import cache
 
 import numpy as np
-from scipy.linalg import null_space
 from scipy.optimize import brentq, minimize_scalar
 
 from ._backends.cpu.stability import _classify_radius, periodic
@@ -48,16 +47,14 @@ def _search(amp, row, modes, delay, voltage, settings, scan):
     n = modes.b.size
     forcing = modes.input_b * voltage
     scale = max(abs(threshold), abs(modes.d))
-    left = null_space(modes.a.T)
-    if left.size:
-        # Project A mean(x) + B mean(u) + Br r = 0 onto the left nullspace.
-        # One independent constraint fixes h. More free states need extra data.
-        drive = left.T @ modes.b
-        if left.shape[1] != 1 or modes.dc_ok:
+    if modes.mean_per_volt is not None:
+        if not np.isfinite(modes.mean_per_volt):
             return OperatingPoints(voltage, [], [], True, source)
-        mean = -(left.T @ forcing).item() / drive.item()
-        if abs(mean) >= 1:
-            return OperatingPoints(voltage, [], [], abs(mean) == 1, source)
+        mean = modes.mean_per_volt * voltage
+        # Nullspace projection can round the exact rail to either side of ±1.
+        at_rail = abs(abs(mean) - 1) <= 1e-12
+        if at_rail or abs(mean) > 1:
+            return OperatingPoints(voltage, [], [], at_rail, source)
         constrained = .5 * (1 + mean)
         shift = np.zeros(n)
     else:

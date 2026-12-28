@@ -236,7 +236,25 @@ See [mode classification](transients.md#mode-classification-prototype).
 
 `loop.characterize(duty_range=(0.05, 0.95), *, audio_band_hz=(20, 20000), target_frequency_hz=None, mode="adaptive", max_evaluations=500, options=SolverOptions(), ...) -> Characteristics`
 
-`solve` and `characterize` use the same root search. Each call runs independently.
+`amp.characterize(...)` has the same options and result. Both characterize
+the **modulator** by duty. With nonsingular dynamics a constant input only
+shifts the state and comparator threshold; both give the same intrinsic
+metrics. This is not a test of whether the input can reach every duty.
+
+With an error integrator, the reference matters even for existence. For a
+left null vector `z` of A the mean equation gives
+`2h − 1 = −(zᵀ B[:,1]) r / (zᵀ B[:,0])`. The amplifier solves for the
+required constant reference at each duty. Stability analysis holds it fixed
+while refining the periodic state and computing the return map. For the
+example above, `r = 2h − 1`. On `amp.loop`, the reference is disconnected:
+only idle balances. A comparator offset alone cannot balance an integrator.
+Multiple independent free offsets are not resolved.
+
+`sweep.dc_input` and `sweep.dc_gain` are still comparator quantities, not the
+external reference and closed-loop gain. Use `amp.solve(input_voltage=...)`
+to check a specific drive, and `amp.response(f)` for averaged audio gain.
+
+`loop.solve` and `characterize` use the same root search. Each call runs independently.
 Characterization selects the valid idle root closest to `target_frequency_hz`
 (a positive scalar shared by all rows). The target does not impose stability
 or constrain the frequency away from idle. Without a target, multiple valid
@@ -420,7 +438,7 @@ mismatch and test comparator polarity at `waveform_points` samples per interval.
 | `BRANCH_LOST` | Candidate outside continuation window or duty not reached after failure. Also used at padded slots. |
 | `NO_DC_EQUILIBRIUM` | Harmonic candidate with no periodic mean state. Not a valid operating point. |
 
-A repeatable state requires `A mean(x) = −B (2h − 1)`. An ideal integrator
+Without a reference, a repeatable state requires `A mean(x) = −B (2h − 1)`. An ideal integrator
 driven directly by the bridge therefore requires 50% duty. An internal
 integrator with local feedback need not impose this restriction. When DC
 balance fails the harmonic curve stays visible, but `valid` is false,

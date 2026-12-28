@@ -23,8 +23,44 @@ from .settings import SolverOptions, _duties, _real_array
 _DEFAULT_OPTIONS = SolverOptions()
 
 
+class _DutyAnalysis:
+    def _scan(self, axis, settings, **options):
+        circuits = self._circuits
+        scan = settings._backend.scan(circuits, axis, settings, **options)
+        # Harmonics omit DC; keep drifting candidates for inspection only.
+        for i, system in enumerate(self._systems):
+            if system is None:
+                balanced = np.all(circuits[1][i, :-1] != 0)
+            else:
+                balanced = system.dc_ok or system.can_drive_mean
+            if balanced:
+                continue
+            status = scan.status[:, i]
+            status[(status == SolveStatus.OK) & (scan.duties[i] != .5)] = SolveStatus.NO_DC_EQUILIBRIUM
+        return scan
+
+    def characterize(self, duty_range: tuple[float, float] = (.05, .95), *,
+                     audio_band_hz: tuple[float, float] = (20., 20_000.),
+                     target_frequency_hz: float | None = None, mode: Literal["adaptive", "screen"] = "adaptive",
+                     include_duties: ArrayLike | None = None,
+                     max_evaluations: int = 500, duty_points: int = 9, min_duty_step: float = 1e-4,
+                     refinement_scale: float = 1., audio_points: int = 256,
+                     options: SolverOptions = _DEFAULT_OPTIONS) -> Characteristics:
+        """Compare two resolutions and summarize one idle-connected mode per row.
+
+        With an amplifier, use its reference to balance a driven integrator
+        at each duty. This characterizes the modulator, not input sensitivity.
+        A target selects the closest valid idle mode in Hz, not the most stable.
+        Check selection_required, full_duty_coverage and converged before ranking.
+        Screen samples a fixed grid. Adaptive also probes and refines intervals,
+        including changes in the selected mode's stability when enabled.
+        """
+        return characterize(self, options, duty_range, audio_band_hz, target_frequency_hz, mode,
+                            max_evaluations, duty_points, min_duty_step, refinement_scale, audio_points, include_duties)
+
+
 @dataclass(frozen=True, eq=False, init=False)
-class Loop:
+class Loop(_DutyAnalysis):
     """Autonomous feedback from the bridge to the comparator, before inversion and delay."""
 
     _num: np.ndarray
@@ -42,8 +78,8 @@ class Loop:
     def _feedback(cls, systems, batch, delay):
         # Project out the ports, not the states: hidden modes still affect stability.
         loop = cls.__new__(cls)
-        feedback = tuple(s._replace(input_b=np.broadcast_to(0., s.b.shape), input_d=0., measurement=None)
-                         for s in systems)
+        feedback = tuple(s._replace(input_b=np.broadcast_to(0., s.b.shape), input_d=0.,
+                                    mean_per_volt=None, measurement=None) for s in systems)
         loop._set_systems(feedback, batch, delay)
         return loop
 
@@ -92,18 +128,6 @@ class Loop:
             values = values[:, 0]
         return values[0] if self._single else values
 
-    def _scan(self, axis, settings, **options):
-        circuits = self._circuits
-        scan = settings._backend.scan(circuits, axis, settings, **options)
-        # Harmonics omit DC; keep drifting candidates for inspection only.
-        for i, system in enumerate(self._systems):
-            balanced = np.all(circuits[1][i, :-1] != 0) if system is None else system.dc_ok
-            if balanced:
-                continue
-            status = scan.status[:, i]
-            status[(status == SolveStatus.OK) & (scan.duties[i] != .5)] = SolveStatus.NO_DC_EQUILIBRIUM
-        return scan
-
     def transient(self, duration: float, *, threshold: ArrayLike | None = None,
                   initial: str | Sweep | tuple[Sweep, int] | TransientState | list = "rest",
                   initial_bridge: int = 1, time_tol_s: float = 1e-15, max_events: int = 100_000,
@@ -131,23 +155,6 @@ class Loop:
         codes = scan.status[0][:, np.searchsorted(scan.duties[0], folded)]
         h.flags.writeable = False
         return Solutions(h, runs, codes[0] if self._single else codes)
-
-    def characterize(self, duty_range: tuple[float, float] = (.05, .95), *,
-                     audio_band_hz: tuple[float, float] = (20., 20_000.),
-                     target_frequency_hz: float | None = None, mode: Literal["adaptive", "screen"] = "adaptive",
-                     include_duties: ArrayLike | None = None,
-                     max_evaluations: int = 500, duty_points: int = 9, min_duty_step: float = 1e-4,
-                     refinement_scale: float = 1., audio_points: int = 256,
-                     options: SolverOptions = _DEFAULT_OPTIONS) -> Characteristics:
-        """Compare two resolutions and summarize one idle-connected mode per row.
-
-        A target selects the closest valid idle mode in Hz, not the most stable.
-        Check selection_required, full_duty_coverage and converged before ranking.
-        Screen samples a fixed grid. Adaptive also probes and refines intervals,
-        including changes in the selected mode's stability when enabled.
-        """
-        return characterize(self, options, duty_range, audio_band_hz, target_frequency_hz, mode,
-                            max_evaluations, duty_points, min_duty_step, refinement_scale, audio_points, include_duties)
 
     @classmethod
     def from_zpk(cls, zeros: ArrayLike, poles: ArrayLike, gain: ArrayLike, delay: ArrayLike = 0.) -> "Loop":

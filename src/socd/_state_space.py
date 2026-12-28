@@ -14,6 +14,7 @@ class Matrix(NamedTuple):
     dc_ok: bool
     input_b: np.ndarray
     input_d: float
+    mean_per_volt: float | None = None
     measurement: np.ndarray | None = None
 
     @classmethod
@@ -26,15 +27,28 @@ class Matrix(NamedTuple):
             return cls(a, b, c, d, b, True, input_b, input_d)
         a, (scale, _) = matrix_balance(a, permute=False, separate=True)
         b, c = b / scale, c * scale
-        # A periodic state requires A mean(x) = -B mean(u).
-        dc_ok = np.linalg.matrix_rank(a) == b.size
-        if not dc_ok:
-            residual = a @ np.linalg.lstsq(a, b, rcond=None)[0] - b
-            dc_ok = np.linalg.norm(residual) <= 1e-10 * np.linalg.norm(b)
         input_b = input_b / scale
+        # Project A mean(x) + B mean(u) + Br r = 0 onto the left nullspace.
+        # One constraint fixes mean(u) per volt; more leave free state offsets.
+        u, s, _ = np.linalg.svd(a)
+        left = u[:, s <= s[0] * b.size * np.finfo(float).eps]
+        dc_ok = True
+        ratio = None
+        if left.size:
+            drive = left.T @ b
+            dc_ok = np.linalg.norm(drive) <= 1e-10 * np.linalg.norm(b)
+            ratio = np.nan
+            if not dc_ok and drive.size == 1:
+                ref = (left.T @ input_b).item()
+                ratio = -ref / drive.item() if abs(ref) > 1e-10 * np.linalg.norm(input_b) else 0.
         for array in (a, b, c, scale, input_b):
             array.flags.writeable = False
-        return cls(a, b, c, d, scale, dc_ok, input_b, input_d)
+        return cls(a, b, c, d, scale, dc_ok, input_b, input_d, ratio)
+
+    @property
+    def can_drive_mean(self):
+        k = self.mean_per_volt
+        return k is not None and np.isfinite(k) and k != 0.
 
     @property
     def driven(self):

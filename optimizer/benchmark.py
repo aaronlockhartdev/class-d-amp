@@ -100,6 +100,8 @@ def run(directory, space, method, *, population, generations, seed, requirements
     config = json.dumps({"space": asdict(space), "method": method, "seed": seed, "population": population,
                          "requirements": asdict(requirements), "options": asdict(options), "scales": SCALES,
                          "plants": [asdict(p) for p in plants],
+                         **({"reference": "sensor-error"} if isinstance(space, Architecture)
+                            and space.error_feedback else {}),
                          **({"refine": refine, "radius": radius} if refine else {})}, indent=2)
     manifest = directory / "config.json"
     if manifest.exists():

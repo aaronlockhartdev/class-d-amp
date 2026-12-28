@@ -101,14 +101,26 @@ class Architecture:
     def _voltage_only(self):
         return self.feedback.startswith("v-") and "+" not in self.feedback
 
+    @property
+    def error_feedback(self):
+        return any("i" in poles or "l" in poles for _, poles, _ in self.paths)
+
     def screen_batch(self, points, plant):
         """Keep an unresolved pencil from aborting a population of unrelated designs."""
-        if self._voltage_only:
+        if self._voltage_only and not self.error_feedback:
             return self.decode(points, plant), np.zeros(len(points), bool)
-        matrices = self._matrices(_coordinates(points, self.dimension), plant)
+        matrices, reference = self._matrices(_coordinates(points, self.dimension), plant)
+
+        def build():
+            if self.error_feedback:
+                amp = _amplifier(matrices, plant.delay_s, reference, batch=True)
+                return amp, amp.loop
+            loop = Loop(*matrices, plant.delay_s)
+            return loop, loop
+
         failed = np.zeros(len(points), bool)
         try:
-            loop = Loop(*matrices, plant.delay_s)
+            model, loop = build()
         except np.linalg.LinAlgError:
             for i, row in enumerate(zip(*matrices, strict=True)):
                 try:
@@ -118,9 +130,13 @@ class Architecture:
             # Keep row indices and batch shape. A disconnected comparator has no roots.
             matrices[2][failed] = 0.
             matrices[3][failed] = 0.
-            loop = Loop(*matrices, plant.delay_s)
-        failed |= ~_consistent(matrices, loop, plant.delay_s, np.geomspace(20., 4e6, 12))
-        return loop, failed
+            model, loop = build()
+        hz = np.geomspace(20., 4e6, 12)
+        failed |= ~_consistent(matrices, loop, plant.delay_s, hz)
+        if self._voltage_only:
+            expected = self.decode(points, plant).response(hz)
+            failed |= ~np.isclose(loop.response(hz), expected, rtol=1e-6, atol=1e-12).all(axis=1)
+        return model, failed
 
     def decode(self, points, plant=NOMINAL):
         x = _coordinates(points, self.dimension)
@@ -134,11 +150,12 @@ class Architecture:
             p.extend(np.roots([lc, plant.inductance_h / plant.load_ohm, 1.]))
             return Loop.from_zpk(np.column_stack(z) if z else [], np.column_stack(np.broadcast_arrays(*p)),
                                  kp/kz/lc, plant.delay_s)
-        return Loop(*self._matrices(x, plant), plant.delay_s)
+        matrices, _ = self._matrices(x, plant)
+        return Loop(*matrices, plant.delay_s)
 
     def amplifier(self, point, plant=NOMINAL):
-        matrices = self._matrices(_coordinates([point], self.dimension), plant)
-        amp = _amplifier(matrices, plant.delay_s)
+        matrices, reference = self._matrices(_coordinates([point], self.dimension), plant)
+        amp = _amplifier(matrices, plant.delay_s, reference)
         # A very wide root spread can erase low-frequency terms in the realization.
         hz = np.geomspace(20., 4e6, 128)
         expected = self.decode([point], plant) if self._voltage_only else amp.loop
@@ -150,6 +167,7 @@ class Architecture:
     def _matrices(self, x, plant):
         a, b = _plant(plant, len(x), self.order)
         c, d = np.zeros_like(b), np.zeros(len(x))
+        br, dr = np.zeros_like(b), np.zeros_like(d)
         coords = iter(x.T)
         start = 2
         for path, (sensors, poles, zeros) in enumerate(self.paths):
@@ -162,6 +180,12 @@ class Architecture:
             out = np.zeros_like(c)
             feed = np.zeros_like(d)
             _inject(sensors[0], 1., out, feed)
+            # Integrate sensor error, not feedback alone. Never retune for a load corner.
+            ref = 0.
+            if "i" in poles or "l" in poles:
+                ref = -1/NOMINAL.load_ohm if sensors[0] == "i" else -1.
+            elif not path:
+                dr.fill(-1.)
             scales = []
             for k in range(0, len(p), 2):
                 pair, top = p[k:k+2], z[k:k+2]
@@ -179,11 +203,13 @@ class Architecture:
                 weight *= scale*w**(len(top)-len(pair))
                 a[:, j, :i] = w[:, None] * out[:, :i]
                 b[:, j] = w*feed
+                br[:, j] = w*ref
                 if j > i:
                     a[:, i, j] = w
                 direct = num[j-i+1]
                 out[:, :i] *= direct[:, None]
                 feed *= direct
+                ref = ref*direct
                 for h in range(j-i+1):
                     a[:, j, i+h] = -w*den[h]
                     out[:, i+h] = num[h] - direct*den[h]
@@ -193,8 +219,9 @@ class Architecture:
                 _inject(sensor, _gain(sensor, next(coords)), out, feed)
             c += weight[:, None]*out
             d += weight*feed
+            dr += weight*ref
             start += len(p)
-        return a, b, c, d
+        return (a, b, c, d), (br, dr)
 
 
 def _consistent(matrices, loop, delay, hz):

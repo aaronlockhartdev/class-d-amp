@@ -116,4 +116,63 @@ class ArchitectureTests(unittest.TestCase):
         leaky = Architecture('v-l-r')
         self.assertIn(0., ideal.decode([[.4]]).poles)
         self.assertTrue((leaky.decode([[.4, .4]]).poles.real < 0).all())
-        self.assertFalse(evaluate(ideal, [[.4]]).feasible.item())
+        # A PI alone falls below the frequency window, not the DC check.
+        result = evaluate(ideal, [[.4]])
+        self.assertFalse(result.constraints["missing_mode"].item())
+        self.assertGreater(result.constraints["idle_low"].item(), 0)
+
+    def test_driven_integrator_search_and_replay(self):
+        space = Architecture("v-ir-rr")
+        x = [.73926814, .40395066, .56412666]
+        amp = space.amplifier(x)
+        self.assertFalse(amp.loop.characterize(mode="screen").full_duty_coverage)
+        for mode in ("screen", "adaptive"):
+            result = evaluate(space, [x], mode=mode)
+            self.assertTrue(result.feasible.item())
+            self.assertAlmostEqual(result.diagnostics["idle_hz"][0], 544800., delta=1.)
+        sweep = amp.characterize(include_duties=[.35, .65]).sweep
+        for voltage in [-.3, .3]:
+            point, = amp.solve(voltage).points
+            self.assertAlmostEqual(point.duty, (1+voltage)/2)
+            j = np.argmin(abs(sweep.duties - point.duty))
+            np.testing.assert_allclose(sweep.refined_frequency_hz[j], point.frequency_hz, rtol=1e-8)
+            np.testing.assert_allclose(sweep.spectral_radius[j], point.spectral_radius, rtol=1e-8)
+            trace = amp.transient(12/point.frequency_hz, initial=point)
+            self.assertGreater(len(trace.duty), 8)
+            np.testing.assert_allclose(trace.duty, point.duty, atol=1e-9)
+
+    def test_integrator_sensor_scaling_is_fixed_across_loads(self):
+        for sensor in "viu":
+            space = Architecture(f"v-r-r+{sensor}-i-0")
+            for load in (4., 8.):
+                amp = space.amplifier([.7, .45, .85], Plant(load))
+                # The current target is r/4 A even under an 8 ohm load.
+                ratio = load/4 if sensor == "i" else 1.
+                self.assertAlmostEqual(amp.response(0., target_frequency_hz=5e5).real, ratio)
+                self.assertTrue(amp.solve(1/ratio).unresolved)
+                self.assertFalse(amp.solve(1.1/ratio).unresolved)
+                point, = amp.solve(.3).points
+                self.assertAlmostEqual(point.duty, .5*(1 + .3*ratio))
+
+    def test_cascaded_and_independent_integrators(self):
+        cascade = Architecture("v-iir-rrr")
+        x = [.65163149, .27775891, .50771472, .33415739]
+        point, = cascade.amplifier(x).solve(.3).points
+        self.assertAlmostEqual(point.duty, .65)
+        self.assertTrue(evaluate(cascade, [x]).feasible.item())
+        # Two parallel ideal integrators have an unconstrained relative offset.
+        parallel = Architecture("v-i-r+u-i-0")
+        self.assertTrue(parallel.amplifier([.45, .85]).solve(.3).unresolved)
+        self.assertFalse(evaluate(parallel, [[.45, .85]]).feasible.item())
+
+    def test_leaky_integrator_uses_the_same_error_signal(self):
+        s = Architecture("v-lr-rr")
+        x = [.62676782, .99284535, .81771157, .12068829]
+        amp = s.amplifier(x)
+        f = np.array([1e3, 6e3])
+        jw = 2j*np.pi*f
+        controller = ((1+jw/frequency(x[2]))*(1+jw/frequency(x[3]))
+                      / ((1+jw/(2*np.pi*1000**x[0]))*(1+jw/frequency(x[1]))))
+        idle, = amp.loop.solve().branches
+        expected = controller*np.exp(-jw*150e-9) / (amp.loop.response(f) + 1/idle.dc_gain.item())
+        np.testing.assert_allclose(amp.response(f), expected, rtol=1e-9)
