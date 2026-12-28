@@ -22,7 +22,7 @@ CORNERS = {
 }
 
 
-def controllers(params, plant=NCORE, corner="base"):
+def plant_matrices(params, plant, corner):
     """Parallel feedback from one LC, with one comparator and one transport queue."""
     fp, qp, _, _, fz, qz, zero, pole, _, *extra = params
     fl, ql, delay = plant[2], plant[3], plant[8]
@@ -53,18 +53,25 @@ def controllers(params, plant=NCORE, corner="base"):
     nominal, fallback = np.zeros_like(B), np.zeros_like(B)
     nominal[1], nominal[3:] = d.item(), c[0]
     fallback[1:3] = gain, 1 - gain
+    return A, B, nominal, fallback, delay*dm*1e-9
+
+
+def controllers(params, plant=NCORE, corner="base"):
+    A, B, nominal, fallback, delay = plant_matrices(params, plant, corner)
+    a, b, c = A[3:, 3:], A[3:, 1], nominal[None, 3:]
+    rate = 2*np.pi*50e3
 
     def loop(matrix, output):
-        return Loop.from_state_space(matrix, B, output, delay=delay*dm*1e-9)
+        return Loop.from_state_space(matrix, B, output, delay=delay)
 
     # During tracking only, inject K(y_fallback - y_nominal) into the inactive
     # nominal states. Same pole-placement recipe, different K per controller.
     tracking = A.copy()
-    k = place_poles(a.T, c.T, -np.geomspace(.8, 4., len(a))).gain_matrix[0]
+    k = place_poles(a.T/rate, c.T, -np.geomspace(.8, 4., len(a))).gain_matrix[0]
     tracking[3:] += np.outer(rate*k, fallback - nominal)
     blend = [loop(A, (1-r)*fallback + r*nominal) for r in np.arange(8)/8]
     # Steady state of the nominal controller per volt at its input.
-    dc = -np.linalg.solve(a, b[:, 0])
+    dc = -np.linalg.solve(a, b)
     return loop(A, nominal), blend[0], loop(tracking, fallback), blend, dc
 
 

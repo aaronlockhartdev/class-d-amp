@@ -247,6 +247,104 @@ states are ideal mathematical coordinates. Check actual reset circuitry,
 component tolerances, detector behavior and moving signals before treating
 a protected design as robust.
 
+### Automatic recovery with a moving input
+
+`tests/explore_tracking.py` uses the same three filters, shared plant and
+five corners. It adds a sine/cosine state pair to integrate a continuous
+reference `r` within each segment, and a watchdog that observes **bridge
+edges only**. To reproduce the results:
+
+```sh
+uv run --locked python tests/explore_tracking.py > tracking.csv
+uv run --locked python tests/explore_tracking.py --margins > margins.csv
+```
+
+After an 8 µs gap without a bridge transition the fallback takes control.
+After a train spanning 20 µs with no such gap, the selector switches back
+200 ns after the qualifying edge. The script replays each segment up to
+the first latch change and discards later speculative events. It preserves
+both filters, the LC and pending switches. Input changes do not reset the
+watchdog. A later dropout can trigger another attempt.
+
+The previous experiment compared `H(v)` to `r`, where `v` is capacitor
+voltage. Here we also test `H(v − r)` against zero in both paths. This
+**changes the reference transfer**, not just recovery. With a constant
+input near the output, the error filter's desired mean state is near zero.
+For a moving input we can keep driving it from the measured error while
+adding damping during fallback:
+
+```text
+normal:    z' = A z + B (v − r)
+fallback:  z' = A z + B (v − r) − z/τ
+```
+
+A common decay rate shifts every controller pole left by `1/τ` while
+inactive. One possible implementation in capacitor coordinates is a
+switched shunt conductance `C/τ` per grounded integrator capacitor. No
+component realization, switch injection or saturation is modeled here.
+
+**Moving-input test.** From fast idle, apply ±1.5 for 40 µs, then a sine
+of amplitude 0.6 at 1, 5, 10 or 20 kHz, with four release phases. Allow
+250 µs for handoff. In the following 1 ms require nominal control, ≥200 kHz
+mean switching rate, no gap over 8 µs (or the shorter watchdog limit),
+and complex fundamental gain within 0.05 of unity. The output phasor is
+integrated from the bridge events and the two LC boundary states. This is
+not THD or a proof of periodicity. `last_return_us` measures the selector
+change relative to overload release, not audio settling time.
+
+| Nominal filter while fallback drives the bridge | Passed / 480 | One fallback visit and pass |
+| --- | ---: | ---: |
+| Previous threshold architecture, 2 µs DC preset follower | 120 | 85 |
+| Error input, left running | 3 | 0 |
+| Error input, disconnected and discharged in 2 µs | 480 | 480 |
+| Error input, 2 µs added damping | 480 | 480 |
+| Error input, 5 µs added damping | 476 | 258 |
+| Error input, 10 µs added damping | 312 | 71 |
+
+A visit is one entry and exit. The CSV records `changes` separately from
+`result`; an exit does not guarantee a pass.
+
+With 2 µs damping, median handoff was 21.1 µs after release, maximum
+34.2 µs. The maximum fundamental error in the measurement window was
+0.24%. Both fast discharge and added damping passed, but 51 discharge
+trials versus one damped trial had a pulse below the transport delay.
+Treat near-zero pulse widths as unresolved hardware behavior.
+
+**Detector checks (2 µs damping).** On 120 below-rail sine starts at a
+zero crossing (amplitude 0.6 or 0.85), 105 passed unassisted. The 8 µs
+watchdog intervened 16 times, all at 20 kHz, covering the 15 failures and
+one otherwise successful run. All 120 passed. A 5 µs timeout passed only
+101. With 1 ms of overdriven cosine at amplitude 1.1 or 1.5 followed by
+0.6, all 120 passed for both 20 and 80 µs qualification. Increasing the
+interval cut the maximum number of selector changes from 42 to 6, but
+increased the maximum final handoff time from 46.8 to 105.6 µs.
+
+**Sensitivity.** All 600 seeded trials varying overload (±1.02–2 for
+8–250 µs), carrier phase, sine phase, amplitude (0.1–0.85), frequency
+(integer kHz from 1–20) and independent damping times (1.6–2.4 µs) passed;
+590 needed just one visit. Of 52 trials with a pulse shorter than the
+delay, 47 had their shortest pulse within 1 µs of the abrupt overload onset
+and five within 1 µs of a selector change. Pulse widths are measured between
+observed transitions, excluding partial pulses at recording boundaries.
+
+`--margins` perturbs one controller coordinate at the first return to
+nominal operation. For each sign, increase the kick on a discrete grid
+until an 8 µs dropout occurs in the next 100 µs, without retries. Scale by
+the coordinate's contribution to comparator voltage (`|Cᵢ Δzᵢ|`, percent
+of a unit rail). The smallest observed trip per coordinate across 1 and
+20 kHz, four phases and five corners was:
+
+| Model | State 0 | State 1 | State 2 | State 3 |
+| --- | ---: | ---: | ---: | ---: |
+| AES1-derived | 0.75% | 0.075% | 0.15% | — |
+| AES2-derived | 20% | 0.35% | 0.25% | 0.5% |
+| Ncore-derived | 2% | 0.35% | 0.75% | — |
+
+These are observed upper bounds on the smallest retriggering kick in this
+particular companion realization, **not** component tolerances or basin
+boundaries. A trip does not imply permanent failure. The results concern
+synthetic models, not commercial amplifiers.
+
 ## Event search and limits
 
 The filter must be proper. A direct term D changes feedback by
