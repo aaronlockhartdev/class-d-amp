@@ -104,6 +104,46 @@ count once.
   Recheck batches are saved as `adaptive-<generations>-<N>.npz`. They still use
   estimated distortion. Confirm promising tradeoffs by switching simulation.
 
+### Corner search and switching checks
+
+```bash
+uv run --locked --group search python -m optimizer.benchmark robust \
+  --methods moead cmaes --orders 10 --seeds 231 --generations 20 \
+  --corner '{"load_ohm":2,"inductance_h":27e-6,"capacitance_f":646e-9,"delay_s":142.5e-9}' \
+  --corner '{"load_ohm":2,"inductance_h":33e-6,"capacitance_f":714e-9,"delay_s":157.5e-9}' \
+  --corner '{"load_ohm":8,"inductance_h":27e-6,"capacitance_f":646e-9,"delay_s":142.5e-9}' \
+  --corner '{"load_ohm":8,"inductance_h":33e-6,"capacitance_f":714e-9,"delay_s":157.5e-9}' \
+  --verify 6 --switching 1
+```
+
+Each `--corner` adds **one** plant to the nominal plant, not a Cartesian product.
+Unspecified fields take nominal values. The optimizer sees the worst value of
+each objective and constraint over all plants, plus the idle-frequency spread.
+Each candidate therefore costs five plant evaluations in this example. Do not
+compare the six-objective hypervolume to a five-objective nominal run.
+
+`--switching N` checks up to N adaptive passes per run, in descending individual
+hypervolume. It does not affect selection. Use `--resume` to add these checks
+to a completed search with the same corners and verification budget. Each
+`switching-<generations>-<verify>-<N>.csv` row identifies a zero-based candidate
+in the adaptive NPZ `points` array and a plant in `config.json` (nominal first).
+A completed CSV is reused on replay.
+
+- `Space.amplifier(point, plant)` realizes the same feedback with direct
+  comparator injection and bridge measurement. `optimizer.verify.switching`
+  scales the drive for each tone using the averaged response, then repeats
+  the screen's six tests by CPU switching simulation (1 ms ramp, 1 ms settle,
+  16 common periods, 22 kHz bandwidth). The CSV records the worst THD and
+  IMD per plant. These are intrinsic bridge metrics, not loudspeaker THD.
+- `on_target` counts designs with usable spectra at **every** plant. Reject
+  carrier errors above 1%, mean rates at or below half idle, or edge gaps
+  of five idle periods or longer. These checks catch obvious mode excursions,
+  not every loss of lock. Off-target or unresolved rows get no distortion score.
+- Separately, test startup from rest for 3 ms, then test each ±2 input pulse
+  (0.5–1 ms) from the intended idle orbit. A timeout means four matching cycles
+  were not confirmed by 3 ms. Neither timeout nor a competing mode vetoes an
+  otherwise good feedback design. No protection or reference shaping is modeled.
+
 ### Pilot results
 
 ```bash
@@ -138,11 +178,9 @@ shortlist member) is worth reproducing separately:
 from dataclasses import replace
 from optimizer import DEFAULT_OPTIONS, Space, evaluate
 
-x = [[0.4897382631867338, 0.5241473937933147, 0.12497908146489226, 0.8964934811219181,
-      0.8849338702857494, 0.43075507041066885, 0.09222993720322847, 0.955309003924909,
-      0.8146218797297278, 0.21897330059162493, 0.1479651880258026, 0.9371275654154096,
-      0.5170036185301353, 0.9524704237738495, 0.8736050367481145, 0.44523800327551455]]
-check = evaluate(Space(10), x, mode="adaptive", options=replace(DEFAULT_OPTIONS, harmonics=2000))
+from optimizer.pilot import PILOT
+
+check = evaluate(Space(10), [PILOT], mode="adaptive", options=replace(DEFAULT_OPTIONS, harmonics=2000))
 print(check.feasible, check.objectives)
 ```
 
@@ -154,6 +192,76 @@ measurement, drive scaled by the averaged response, the same stimuli as the
 screen, 1 ms ramp and settling, and 16 coherent cycles. Worst THD / IMD was
 −135.56 / −137.14 dB at 4 Ω, but −111.33 / −131.18 dB at 8 Ω. These are
 idealized simulations, not predictions of hardware noise or clipping recovery.
+
+### Order-10 robustness study
+
+The pilot feedback is the LC filter times these unity-DC sections and the
+150 ns delay. Frequencies are natural frequencies in kHz, not the imaginary
+parts of the roots. A biquad's numerator is `1 + s/(ωz Qz) + (s/ωz)²`,
+with the corresponding pole terms in the denominator.
+
+| Pole | Pole Q | Zero | Zero Q |
+| ---: | ---: | ---: | ---: |
+| 376.78 | — | 115.70 | — |
+| 19.39 | 5.67 | 33.60 | 5.15 |
+| 16.30 | 4.59 | 30.64 | 3.11 |
+| 21.90 | 1.88 | 40.15 | 3.52 |
+| 1023.74 | — | 948.90 | — |
+
+The three biquads concentrate feedback near the top of the audio band.
+At 4 Ω the feedback magnitude peaks 20.44 dB above DC near 16.71 kHz.
+Direct comparator injection therefore produces a **non-flat** input-to-bridge
+response (gain 0.095 there). The tone calibration above permits equal-output
+comparisons; a practical amplifier still needs an input network.
+
+At idle the solver found stable cycles at 517.47 and 16.52 kHz (radii 0.9595
+and 0.4781). Starting from rest with either bridge polarity reached 517.47 kHz.
+After either overload polarity, a full 3 ms trace ended at **16.52 kHz**.
+This diagnosis uses the full trace, not just a recovery timeout.
+
+```bash
+uv run --locked python -m optimizer.pilot > vertices.csv
+```
+
+This repeats the adaptive and switching checks at nominal and at every
+combination of 2/4/8 Ω, L ±10%, C ±5%, delay ±5% (24 vertices). Two vertices
+exceeded the 600 kHz idle ceiling, both at 2 Ω, 646 nF and 142.5 ns. Moving
+only the lead pole from 376.78 to 360.58 kHz (coordinate 0 minus .04) fixed
+both. These are deterministic stress cases, not a yield estimate.
+
+The five-plant benchmark command above (CUDA, seed 231) passed 5 of 6 adaptive
+rechecks for each method. The top rechecked MOEA/D and CMA-ES designs had
+45.33 and 42.03 dB minimum gain, respectively; worst simulated THD was −97.72
+and −96.04 dB. These are single-seed results, not a method ranking.
+
+Next, a local search started from the trim. Use `trim + .04 * (2 *
+Space(10).sobol(8, 231) - 1)` as in `pilot.py`. Screen with 1,000 harmonics
+at nominal and vertices 0, 1, 7, 16, 19 and 23 (zero-based `itertools.product`
+order as above, delay varying fastest). Of 256 points, 146 passed and 142
+kept at least 55 dB minimum gain. Of the six best by worst estimated THD,
+three survived adaptive verification at 1,500 harmonics on the full grid.
+This grid was used for selection, so it is not an independent validation set.
+
+[Detailed results](vertices.csv). Worst values across the 24 vertices, excluding
+nominal. THD and IMD are from switching simulation, not the search estimates.
+Gain is the minimum over the normal operating range. Each column can have a
+different limiting vertex.
+
+| Design | Passes | Idle kHz | Gain dB | THD dB | IMD dB | Max radius |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original | 22/24 | 463–605 | 56.67 | −109.19 | −122.84 | .9820 |
+| Trim | 24/24 | 450–593 | 56.44 | −108.61 | −123.06 | .9816 |
+| Local 186 | 24/24 | 436–580 | 58.03 | −110.44 | −119.09 | .9697 |
+| Local 231 | 24/24 | 455–598 | 57.81 | −110.30 | −117.18 | .9618 |
+| Local 17 | 24/24 | 451–597 | 58.42 | −110.07 | −126.17 | .9602 |
+
+Local 17 trades about 0.36 dB of THD for 7.1 dB of IMD versus 186. Its
+worst THD is only 0.07 dB below the −110 dB goal, and worst radius exceeds
+the .95 aspiration (the hard limit is 1). Doubling the measurement to 32
+cycles reproduced its limiting THD and IMD within 0.001 dB. All five designs
+started correctly at all vertices, but none returned to the target in the
+2 ms after either overload. This test varies the plant, not the controller
+components. It does not establish performance between vertices or on hardware.
 
 ## Design space
 

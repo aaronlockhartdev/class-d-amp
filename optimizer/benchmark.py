@@ -10,7 +10,8 @@ import numpy as np
 
 from .screen import DEFAULT_OPTIONS, Evaluation, Requirements, evaluate
 from .search import METHODS, SCALES, Front, Search, scores
-from .space import NOMINAL, Space
+from .space import NOMINAL, Plant, Space
+from .verify import switching
 
 
 def _save(path, x, result, seconds):
@@ -42,12 +43,29 @@ def _csv(path, rows):
     temp.replace(path)
 
 
+def _switching(path, space, x, chosen, plants, requirements, options):
+    jobs = [(i, j) for i in chosen for j in range(len(plants))]
+    if path.exists():
+        with path.open(newline="") as file:
+            rows = list(csv.DictReader(file))
+        if [(int(r["candidate"]), int(r["plant"])) for r in rows] != jobs:
+            raise ValueError(f"{path}: switching replay diverged")
+    else:
+        rows = [{"candidate": i, "plant": j, **switching(space, x[i], plants[j], requirements, options)}
+                for i, j in jobs]
+        _csv(path, rows)
+    good = np.array([r["status"] == "ok" for r in rows]).reshape(len(chosen), -1)
+    return int(good.all(axis=1).sum())
+
+
 def run(directory, space, method, *, population, generations, seed, requirements, options=DEFAULT_OPTIONS,
-        plants=(NOMINAL,), resume=False, verify=0):
+        plants=(NOMINAL,), resume=False, verify=0, simulate=0):
     """Replay completed batches without simulation. Extend only the generation count."""
     search = Search(space, method, population=population, seed=seed, corners=len(plants) > 1)
     if generations < 1 or verify < 0:
         raise ValueError("need a positive generation count and nonnegative verification budget")
+    if not 0 <= simulate <= verify:
+        raise ValueError("switching budget must be between zero and the adaptive verification budget")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=resume)
     config = json.dumps({"space": asdict(space), "method": method, "seed": seed, "population": population,
@@ -102,6 +120,15 @@ def run(directory, space, method, *, population, generations, seed, requirements
             passed = int((cv == 0).sum())
             verified.update(x[cv == 0], f[cv == 0])
         summary.update(rechecked=len(x), passed=passed, adaptive_hv=verified.hypervolume, adaptive_seconds=seconds)
+        if simulate:
+            summary.update(simulated=0, on_target=0)
+            if passed:
+                chosen = np.flatnonzero(cv == 0)
+                volume = np.prod(np.maximum(1. - f[chosen], 0.), axis=1)
+                chosen = chosen[np.argsort(-volume, kind="stable")[:simulate]]
+                path = directory / f"switching-{generations}-{verify}-{simulate}.csv"
+                count = _switching(path, space, x, chosen, plants, requirements, options)
+                summary.update(simulated=len(chosen), on_target=count)
     return summary
 
 
@@ -116,17 +143,25 @@ def main():
     parser.add_argument("--population", type=int, default=64)
     parser.add_argument("--generations", type=int, default=10, help="includes the shared initial Sobol batch")
     parser.add_argument("--verify", type=int, default=0, help="adaptively recheck up to N diverse front members per run")
+    parser.add_argument("--switching", type=int, default=0, help="switching checks on N adaptive passes per run")
     parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--requirements", type=json.loads, default={})
+    parser.add_argument("--corner", type=json.loads, action="append", default=[],
+                        help="additional Plant overrides as JSON; repeat for multiple corners")
     args = parser.parse_args()
     if args.generations < 1 or args.verify < 0 or min(args.seeds) < 0:
         parser.error("need a positive generation count, nonnegative verification budget and nonnegative seeds")
+    if not 0 <= args.switching <= args.verify:
+        parser.error("use 0 <= --switching <= --verify")
     if args.population < 16 or args.population & (args.population-1):
         parser.error("population must be a power of two >= 16")
     if any(len(set(group)) != len(group) for group in (args.orders, args.feedback, args.seeds, args.methods)):
         parser.error("duplicate runs: check orders, feedback families, seeds and methods")
     try:
         requirements = Requirements(**args.requirements)
+        plants = (NOMINAL, *(Plant(**corner) for corner in args.corner))
+        if len(set(plants)) != len(plants):
+            raise ValueError("duplicate corner: the nominal plant is always included")
         args.directory.mkdir(parents=True, exist_ok=args.resume)
     except (TypeError, ValueError, OSError) as exc:
         parser.error(str(exc))
@@ -139,16 +174,18 @@ def main():
             space = Space(order, family)
             # Compile the backend before timing any method.
             if not args.resume:
-                evaluate(space, space.sobol(1, args.seeds[0]), requirements=requirements, options=options)
+                evaluate(space, space.sobol(1, args.seeds[0]), requirements=requirements, options=options, plants=plants)
             for seed in args.seeds:
                 for method in args.methods:
                     dest = args.directory / f"{order}-{family}-{seed}-{method}"
                     row = run(dest, space, method, population=args.population, generations=args.generations,
                               seed=seed, requirements=requirements, options=options, resume=args.resume,
-                              verify=args.verify)
+                              verify=args.verify, plants=plants, simulate=args.switching)
                     summaries.append(row)
                     extra = (f"  {row['passed']:3}/{row['rechecked']:<3} {row['adaptive_hv']:12.6f}"
                              if args.verify else "")
+                    if args.switching:
+                        extra += f"  on target {row['on_target']}/{row['simulated']}"
                     print(f"{order:5} {family:8} {seed:4} {method:7} {row['feasible']:6}/{row['evaluations']:<6} "
                           f"{row['front']:6} {row['hypervolume']:12.6f} {row['seconds']:8.2f}{extra}", flush=True)
     _csv(args.directory / "summary.csv", summaries)

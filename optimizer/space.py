@@ -6,7 +6,7 @@ from typing import Literal
 import numpy as np
 from scipy.stats import qmc
 
-from socd import Loop
+from socd import Amplifier, Loop
 
 
 @dataclass(frozen=True)
@@ -43,8 +43,7 @@ class Space:
         sampler = qmc.Sobol(2*(self.order - 2) + 2, rng=np.random.default_rng(seed))
         return sampler.random_base2(power)[:, :self.dimension]
 
-    def decode(self, points, plant=NOMINAL):
-        """Build a batched Loop for rows in the closed unit cube."""
+    def _sections(self, points):
         x = np.asarray(points)
         if (x.ndim != 2 or not len(x) or x.shape[1] != self.dimension or np.iscomplexobj(x)
                 or not np.all((0 <= x) & (x <= 1))):
@@ -62,8 +61,25 @@ class Space:
                 qp = qz = None
             sections.append((pole, zero, qp, qz))
         if self.feedback == "voltage":
+            current = bridge = np.zeros(len(x))
+        else:
+            current, bridge = .015*(2*x[:, -2]-1), .00025*(2*x[:, -1]-1)
+        return sections, current, bridge
+
+    def decode(self, points, plant=NOMINAL):
+        """Build a batched Loop for rows in the closed unit cube."""
+        sections, current, bridge = self._sections(points)
+        if self.feedback == "voltage":
             return _voltage(plant, sections)
-        return _mixed(plant, sections, self.order, .015*(2*x[:, -2]-1), .00025*(2*x[:, -1]-1))
+        return Loop(*_matrices(plant, sections, self.order, current, bridge), plant.delay_s)
+
+    def amplifier(self, point, plant=NOMINAL):
+        """One test realization: comparator injection, normalized bridge measurement."""
+        sections, current, bridge = self._sections([point])
+        a, b, c, d = _matrices(plant, sections, self.order, current, bridge)
+        zero = np.zeros(self.order)
+        return Amplifier(a[0], np.column_stack((b[0], zero)), np.stack((c[0], zero)),
+                         [[d[0], -1.], [1., 0.]], plant.delay_s)
 
 
 def _roots(w, q):
@@ -85,7 +101,7 @@ def _voltage(plant, sections):
     return Loop.from_zpk(np.column_stack(zeros), np.column_stack(np.broadcast_arrays(*poles)), gain, plant.delay_s)
 
 
-def _mixed(plant, sections, order, current, bridge):
+def _matrices(plant, sections, order, current, bridge):
     # One physical LC. Feed v_C + current*i_L + bridge*u through the same controller.
     a = np.zeros((len(current), order, order))
     b = np.zeros((len(current), order))
@@ -112,4 +128,4 @@ def _mixed(plant, sections, order, current, bridge):
             a[:, j, j] = -wp/qp
             c[:, j] = wp/(wz*qz) - direct/qp
         i = j + 1
-    return Loop(a, b, c, d, plant.delay_s)
+    return a, b, c, d

@@ -106,6 +106,12 @@ def _stable_depth(sw):
     return 2*np.minimum(.5-low, high-.5)
 
 
+THD_TESTS = tuple((f, a) for f in (1e3, 6e3) for a in (.25, .5))
+IMD_TONES = (19e3, 20e3)
+IMD_LEVELS = (.15, .2)
+BANDWIDTH_HZ = 22e3
+
+
 def _evaluate(loop, mode, options, req):
     lo, hi = req.idle_frequency_range_hz
     result = loop.characterize(
@@ -115,9 +121,8 @@ def _evaluate(loop, mode, options, req):
     )
     sw = result.sweep
     idle = result.idle_frequency_hz
-    thd = [result.estimate_distortion(f, m, bandwidth_hz=22e3).thd_db
-           for f in (1e3, 6e3) for m in (.25, .5)]
-    imd = [result.estimate_imd((19e3, 20e3), (a, a), bandwidth_hz=22e3).imd_db for a in (.15, .2)]
+    thd = [result.estimate_distortion(f, m, bandwidth_hz=BANDWIDTH_HZ).thd_db for f, m in THD_TESTS]
+    imd = [result.estimate_imd(IMD_TONES, (a, a), bandwidth_hz=BANDWIDTH_HZ).imd_db for a in IMD_LEVELS]
     left, right = req.stability_duty_range
     normal = (sw.duties >= left) & (sw.duties <= right)
     # The frequency factor min |G| is duty-independent. Reuse the wide scan's audio grid.

@@ -85,8 +85,10 @@ Compare six search methods with a shared initial population and evaluation budge
 uv run --locked --group search python -m optimizer.benchmark runs --orders 5 --verify 6
 ```
 
-Each run saves resumable batches and a Pareto CSV. The adaptive recheck still
-uses distortion estimates, not switching simulations or hardware measurements.
+Each run saves resumable batches and a Pareto CSV. Repeat `--corner` with
+JSON plant overrides to optimize across loads and tolerances. Add `--switching 1`
+to simulate the top adaptive pass at every plant, including startup and clipping
+checks. See the [order-10 study](optimizer/README.md#order-10-robustness-study).
 
 ## Plotting
 

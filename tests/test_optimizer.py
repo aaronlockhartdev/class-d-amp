@@ -5,6 +5,8 @@ from unittest.mock import patch
 import numpy as np
 
 from optimizer import DEFAULT_OPTIONS, Plant, Requirements, Space, evaluate
+from optimizer.pilot import PILOT
+from optimizer.verify import switching
 from socd import Loop
 
 
@@ -28,6 +30,28 @@ class SearchSpaceTests(unittest.TestCase):
                          + .00025*(2*x[:, -1:]-1)*(1 + s*plant.inductance_h*y))
                 np.testing.assert_allclose(mixed.decode(x, plant).response(f),
                                            loop.response(f)*ratio, rtol=1e-9)
+
+    def test_switching_realization_matches_screened_feedback(self):
+        f = np.geomspace(20., 1e7, 100)
+        plant = Plant(3., 27e-6, 714e-9, 157.5e-9)
+        for order in (3, 5, 10, 12):
+            for family in ("voltage", "mixed"):
+                space = Space(order, family)
+                x = space.sobol(1, 229)[0]
+                amp = space.amplifier(x, plant)
+                expected = space.decode([x], plant).response(f)[0]
+                np.testing.assert_allclose(amp.loop.response(f), expected, rtol=1e-7)
+
+    def test_pilot_switching_and_recovery_are_separate(self):
+        space = Space(10)
+        row = switching(space, PILOT, Plant(), Requirements())
+        self.assertEqual(row["status"], "ok")
+        self.assertLess(row["carrier_error"], 1e-5)
+        self.assertAlmostEqual(row["thd_db"], -135.56, delta=.05)
+        self.assertAlmostEqual(row["imd_db"], -137.14, delta=.05)
+        self.assertEqual(row["startup"], "recovered")
+        self.assertEqual(row["clip_positive"], "timeout")
+        self.assertEqual(row["clip_negative"], "timeout")
 
     def test_structure_and_coordinate_checks(self):
         for order in (2, 13):
