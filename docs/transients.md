@@ -187,6 +187,66 @@ These are **scheduled** switches, not a detector or a reproduction of the
 hardware. An optimizer should test the actual detection and release rules,
 including false triggers, before accepting a protected design.
 
+### Can three controllers share one recovery loop?
+
+`tests/explore_recovery.py` compares a separate, fixed [Philips-style lead-lag](putzeys-validation.md#philips-ucd-patent)
+with three nominal filters derived from the [higher-order fits](putzeys-validation.md#higher-order-reconstructions).
+Run `uv run --locked python tests/explore_recovery.py > recovery.csv` to get one row per trial and policy.
+
+The shared plant uses the fitted Ncore LC pair and delay, assuming a 4 Ω
+nominal load. All three nominal filters have locally stable fast and slow
+idle modes on this plant. The AES filters on this plant are synthetic stress
+cases, **not** the AES prototypes. On their original fitted plants both AES
+filters already recovered unassisted in all 64 idle trials combined.
+
+Each run starts on the fast idle orbit. The fallback takes over 5 µs into
+a scheduled overload. Both paths see the same capacitor voltage; switching
+paths preserves the inductor current, capacitor voltage, bridge polarity and
+queued transitions. Only the inactive nominal filter states may be changed.
+The classifier checks the last four cycles of a 1 ms window measured from
+release, against the fast orbit at the returning input.
+
+For a synchronized handoff, wait 20 µs after release, then another 200 ns
+past the next bridge transition. For a controller with `z' = a z + b v`,
+the preset is `z* = −a⁻¹ b r`, where `r` is the returning input level. This
+uses the controller's DC response, not knowledge of its target periodic state.
+The finite precharge variant relaxes the inactive states toward zero during
+overload, then toward `z*` with a first-order time constant. Since those
+states do not drive the fallback, the script integrates that relaxation
+analytically and only writes its result at handoff.
+
+| Handoff on shared plant | Return to zero | Return to nonzero level |
+| --- | ---: | ---: |
+| No intervention | 0/480 | 0/720 |
+| Preset at release without fallback | 0/480 | 5/720 |
+| Fallback for 20 µs, direct handoff | 0/480 | 0/720 |
+| Eight-step blend over 20 µs | 0/480 | — |
+| Output-error tracking during fallback | 270/480 | — |
+| Synchronized reset to zero | 480/480 | 0/720 |
+| Synchronized ideal DC preset | Same as reset | 720/720 |
+| Synchronized 2 µs precharge | 416/480¹ | 720/720 |
+| Synchronized 5 µs precharge | 416/480¹ | 564/720 |
+| 2 µs precharge with preset 2% low | — | 402/720 |
+
+¹ The other 64 idle runs were numerically unresolved on the AES2-derived
+controller after long clipping. The nominal state had decayed nearly to zero;
+this isn't evidence of capture by a competing mode. Only `TARGET` counts as
+success. The CSV distinguishes unsettled, competing and inconclusive cases.
+
+A fixed 20 µs hold plus ideal zero reset also passed 480/480 at idle, but
+126 trials contained a bridge pulse shorter than the propagation delay at
+or after handoff, versus none with synchronized reset. This is a timing
+warning, not a modeled hardware minimum pulse width.
+
+The grid uses five combinations of load (2–8 Ω), L, C and delay. Per
+controller and combination: 32 idle returns (four phases, ±1.05 or ±2,
+20 or 500 µs), 16 each to +0.4 and +0.7 (two phases), and 16 seeded trials
+to −0.6 with varied phases, levels and durations. Counts are not probabilities.
+The inputs are steps, detection and release are scheduled, and the internal
+states are ideal mathematical coordinates. Check actual reset circuitry,
+component tolerances, detector behavior and moving signals before treating
+a protected design as robust.
+
 ## Event search and limits
 
 The filter must be proper. A direct term D changes feedback by
