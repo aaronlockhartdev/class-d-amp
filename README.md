@@ -78,8 +78,15 @@ pair = amp.imd((19000, 20000), (.1, .1), bandwidth_hz=22000)
 
 From the repository root, `uv run --locked python -m optimizer --orders 3 5 --power 5`
 screens paired Sobol populations with voltage-only and mixed feedback. The
-[optimizer baseline](optimizer/README.md) is a separate experiment, not part of
-the `socd` wheel. Its estimates are for screening, not hardware predictions.
+[search package](optimizer/README.md) is separate from the `socd` wheel.
+Compare six search methods with a shared initial population and evaluation budget:
+
+```bash
+uv run --locked --group search python -m optimizer.benchmark runs --orders 5 --verify 6
+```
+
+Each run saves resumable batches and a Pareto CSV. The adaptive recheck still
+uses distortion estimates, not switching simulations or hardware measurements.
 
 ## Plotting
 

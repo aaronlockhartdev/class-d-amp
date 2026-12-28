@@ -1,0 +1,158 @@
+"""Equal-budget comparison: uv run --group search python -m optimizer.benchmark --help."""
+import argparse
+import csv
+import json
+from dataclasses import asdict, replace
+from pathlib import Path
+from time import perf_counter
+
+import numpy as np
+
+from .screen import DEFAULT_OPTIONS, Evaluation, Requirements, evaluate
+from .search import METHODS, SCALES, Front, Search, scores
+from .space import NOMINAL, Space
+
+
+def _save(path, x, result, seconds):
+    data = {f"{group}/{name}": column for group, values in vars(result).items() for name, column in values.items()}
+    temp = path.with_suffix(".tmp")
+    with temp.open("wb") as file:
+        np.savez(file, points=x, seconds=seconds, **data)
+    temp.replace(path)
+
+
+def _load(path, expected):
+    with np.load(path, allow_pickle=False) as data:
+        if not np.array_equal(expected, data["points"]):
+            raise ValueError(f"{path}: search replay diverged; use a new directory")
+        groups = {"objectives": {}, "constraints": {}, "diagnostics": {}}
+        for key in data.files:
+            if "/" in key:
+                group, name = key.split("/")
+                groups[group][name] = data[key]
+        return Evaluation(**groups), float(data["seconds"])
+
+
+def _csv(path, rows):
+    temp = path.with_suffix(".tmp")
+    with temp.open("w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=rows[0])
+        writer.writeheader()
+        writer.writerows(rows)
+    temp.replace(path)
+
+
+def run(directory, space, method, *, population, generations, seed, requirements, options=DEFAULT_OPTIONS,
+        plants=(NOMINAL,), resume=False, verify=0):
+    """Replay completed batches without simulation. Extend only the generation count."""
+    search = Search(space, method, population=population, seed=seed, corners=len(plants) > 1)
+    if generations < 1 or verify < 0:
+        raise ValueError("need a positive generation count and nonnegative verification budget")
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=resume)
+    config = json.dumps({"space": asdict(space), "method": method, "seed": seed, "population": population,
+                         "requirements": asdict(requirements), "options": asdict(options), "scales": SCALES,
+                         "plants": [asdict(p) for p in plants]}, indent=2)
+    manifest = directory / "config.json"
+    if manifest.exists():
+        if manifest.read_text() != config or (directory / f"{generations:06d}.npz").exists():
+            raise ValueError(f"{directory}: incompatible checkpoint or smaller budget")
+    else:
+        with manifest.open("x") as file:
+            file.write(config)
+    history, elapsed = [], 0.
+    for generation in range(generations):
+        path = directory / f"{generation:06d}.npz"
+        start = perf_counter()
+        x = search.ask()
+        if path.exists():
+            result, seconds = _load(path, x)
+            search.tell(x, result)
+        else:
+            result = evaluate(space, x, requirements=requirements, options=options, plants=plants)
+            search.tell(x, result)
+            seconds = perf_counter() - start
+            _save(path, x, result, seconds)
+        elapsed += seconds
+        history.append({"generation": generation+1, "evaluations": (generation+1)*population,
+                        "feasible": search.passed, "front": len(search.front.points),
+                        "hypervolume": search.front.hypervolume, "seconds": elapsed})
+    _csv(directory / "history.csv", history)
+    lo, hi = np.array([SCALES[k] for k in search.names]).T
+    table = np.column_stack((search.front.values*(hi-lo)+lo, search.front.points))
+    header = [*search.names, *(f"x{i}" for i in range(space.dimension))]
+    np.savetxt(directory / "pareto.csv", table, delimiter=",", header=",".join(header), comments="")
+    summary = {"order": space.order, "feedback": space.feedback, "seed": seed, "method": method, **history[-1]}
+    if verify:
+        x = search.front.shortlist(verify)
+        verified = Front(x[:0], search.front.values[:0])
+        passed, seconds = 0, 0.
+        if len(x):
+            path = directory / f"adaptive-{generations}-{verify}.npz"
+            if path.exists():
+                result, seconds = _load(path, x)
+            else:
+                start = perf_counter()
+                result = evaluate(space, x, requirements=requirements, mode="adaptive", plants=plants,
+                                  options=replace(options, harmonics=max(1500, options.harmonics),
+                                                  cuda_workspace_mib=max(1024, options.cuda_workspace_mib)))
+                seconds = perf_counter() - start
+                _save(path, x, result, seconds)
+            f, cv = scores(result, search.names)
+            passed = int((cv == 0).sum())
+            verified.update(x[cv == 0], f[cv == 0])
+        summary.update(rechecked=len(x), passed=passed, adaptive_hv=verified.hypervolume, adaptive_seconds=seconds)
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Benchmark batched feedback search methods with equal screen budgets.")
+    parser.add_argument("directory", type=Path, help="new directory for checkpoints, history and Pareto CSVs")
+    parser.add_argument("--resume", action="store_true", help="replay or extend runs in this directory")
+    parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
+    parser.add_argument("--orders", nargs="+", type=int, choices=range(3, 13), default=[5])
+    parser.add_argument("--feedback", nargs="+", choices=("voltage", "mixed"), default=["voltage"])
+    parser.add_argument("--seeds", nargs="+", type=int, default=[229, 230, 231])
+    parser.add_argument("--population", type=int, default=64)
+    parser.add_argument("--generations", type=int, default=10, help="includes the shared initial Sobol batch")
+    parser.add_argument("--verify", type=int, default=0, help="adaptively recheck up to N diverse front members per run")
+    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--requirements", type=json.loads, default={})
+    args = parser.parse_args()
+    if args.generations < 1 or args.verify < 0 or min(args.seeds) < 0:
+        parser.error("need a positive generation count, nonnegative verification budget and nonnegative seeds")
+    if args.population < 16 or args.population & (args.population-1):
+        parser.error("population must be a power of two >= 16")
+    if any(len(set(group)) != len(group) for group in (args.orders, args.feedback, args.seeds, args.methods)):
+        parser.error("duplicate runs: check orders, feedback families, seeds and methods")
+    try:
+        requirements = Requirements(**args.requirements)
+        args.directory.mkdir(parents=True, exist_ok=args.resume)
+    except (TypeError, ValueError, OSError) as exc:
+        parser.error(str(exc))
+    options = replace(DEFAULT_OPTIONS, backend=args.backend)
+    summaries = []
+    print("order feedback seed method  feasible/budget  front  hypervolume  seconds"
+          + ("  recheck  adaptive HV" if args.verify else ""))
+    for order in args.orders:
+        for family in args.feedback:
+            space = Space(order, family)
+            # Compile the backend before timing any method.
+            if not args.resume:
+                evaluate(space, space.sobol(1, args.seeds[0]), requirements=requirements, options=options)
+            for seed in args.seeds:
+                for method in args.methods:
+                    dest = args.directory / f"{order}-{family}-{seed}-{method}"
+                    row = run(dest, space, method, population=args.population, generations=args.generations,
+                              seed=seed, requirements=requirements, options=options, resume=args.resume,
+                              verify=args.verify)
+                    summaries.append(row)
+                    extra = (f"  {row['passed']:3}/{row['rechecked']:<3} {row['adaptive_hv']:12.6f}"
+                             if args.verify else "")
+                    print(f"{order:5} {family:8} {seed:4} {method:7} {row['feasible']:6}/{row['evaluations']:<6} "
+                          f"{row['front']:6} {row['hypervolume']:12.6f} {row['seconds']:8.2f}{extra}", flush=True)
+    _csv(args.directory / "summary.csv", summaries)
+
+
+if __name__ == "__main__":
+    main()

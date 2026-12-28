@@ -59,6 +59,19 @@ class SearchSpaceTests(unittest.TestCase):
         self.assertAlmostEqual(result.objectives["imd_db"][0], -91.14, delta=.02)
         self.assertLess(result.objectives["negative_audio_gain_db"][0], -30.)
 
+    def test_normal_gain_objectives_reuse_wide_scan(self):
+        space = Space(5)
+        x = space.sobol(7, 229)[[10]]
+        result = evaluate(space, x)
+        sweep = space.decode(x).characterize((.05, .95), include_duties=[.1, .9], target_frequency_hz=5e5,
+                                             options=DEFAULT_OPTIONS, mode="screen").sweep
+        gain = sweep.dc_gain[(sweep.duties >= .1) & (sweep.duties <= .9)]
+        d = result.diagnostics
+        self.assertAlmostEqual(result.objectives["gain_ripple_db"].item(), 20*np.log10(gain.max()/gain.min()))
+        self.assertLess(result.objectives["gain_ripple_db"].item(), d["full_gain_ripple_db"].item())
+        expected = d["min_full_audio_gain_db"].item() + 20*np.log10(gain.min()/sweep.dc_gain.min())
+        self.assertAlmostEqual(-result.objectives["negative_audio_gain_db"].item(), expected)
+
     def test_outer_instability_is_an_objective_not_a_veto(self):
         space = Space(5)
         points = space.sobol(7, 229)[10:11]

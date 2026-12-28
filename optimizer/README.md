@@ -1,8 +1,10 @@
-# Nominal feedback search: Sobol baseline
+# Nominal feedback search
 
-Run from the checkout, not from an installed `socd` wheel. This is the baseline
-for comparing future search algorithms. It doesn't evolve candidates or combine
-objectives into one score.
+Run from the checkout, not from an installed `socd` wheel. The [algorithm
+benchmark](#algorithm-benchmark) needs the `search` dependency group. The
+screening evaluator and Sobol baseline don't.
+
+## Sobol baseline
 
 ```bash
 uv run --locked python -m optimizer --power 7 --seed 229 --output baseline.csv
@@ -20,6 +22,138 @@ row, including failures. The `coordinates` and `requirements` columns are JSON;
 replay the decoded values with
 `evaluate(Space(order, feedback), [coordinates], requirements=Requirements(**requirements))`.
 Indices are zero-based within each family and order.
+
+## Algorithm benchmark
+
+```bash
+uv run --locked --group search python -m optimizer.benchmark runs --orders 5 --verify 6
+# Extend these runs to 20 total generations without resimulating the first 10:
+uv run --locked --group search python -m optimizer.benchmark runs --orders 5 --verify 6 --resume --generations 20
+```
+
+Use `--extra cuda` before `python` and `--backend cuda` after `optimizer.benchmark`
+for the GPU evaluator. `--requirements` accepts the same JSON as the baseline.
+The `search` group installs pymoo, cma and moocore in the development environment,
+not as dependencies of the simulator.
+
+Each order, feedback family and seed is an independent comparison. Population
+must be a power of two ≥16. Every method starts from the **same** scrambled
+Sobol batch for that cell. That batch counts as generation one; repeats count
+against the budget. The default is 64 × 10 screen evaluations per method per
+seed (229, 230, 231). There are no free retries. Use `--methods` to select:
+
+| Method | Search after initialization |
+| --- | --- |
+| `sobol` | Continue the same net without selection. |
+| `nsga2` | Non-dominated sorting and crowding distance. |
+| `nsga3` | Reference-direction survival with seeded tournament tie breaks. |
+| `moead` | Parallel MOEA/D, one child per neighborhood, Tchebycheff decomposition. |
+| `gde3` | Multi-objective differential evolution (`rand/1/bin`). |
+| `cmaes` | Four equal subpopulations seeded at the best initial balanced, distortion, gain and ripple/depth scores. Initial σ = 0.15 in unit coordinates. |
+
+NSGA-III and MOEA/D share directions (objective axes plus seeded uniform-simplex
+draws). Constraint violation sums positive excesses, counting each failed flag,
+nonfinite constraint and missing objective vector as one. MOEA/D and CMA-ES use
+`0.5 + atan(scaled - 0.5)/π` for each feasible objective and `1 + violation`
+for every infeasible coordinate. CMA-ES uses weighted sums with all weights one,
+except a factor of 4 for both distortion metrics, 8 for gain, or 4 for both ripple
+and modulation depth in the respective specialist searches. Archive membership
+never uses these preferences.
+
+```python
+from optimizer import Space, evaluate
+from optimizer.search import Search
+
+space = Space(5)
+search = Search(space, "nsga2", population=32, seed=229)
+for _ in range(5):
+    x = search.ask()
+    search.tell(x, evaluate(space, x))
+print(len(search.front.points), search.front.hypervolume)
+```
+
+Use `corners=True` when constructing `Search` for evaluations with multiple
+plants. `search.front.points` are replayable coordinates; `front.values` are
+normalized, minimized objectives. Every feasible non-dominated objective vector
+seen so far survives, even if the algorithm discarded it. Exact duplicate vectors
+count once.
+
+### Reading the results
+
+- `summary.csv` describes the latest invocation. Per-run folders retain config,
+  numbered NumPy batches (including failures), `history.csv` with cumulative
+  counts, timing and hypervolume, and `pareto.csv` with unscaled objective
+  columns followed by `x0`, `x1`, … . Search time includes ask, evaluate, tell
+  and archive maintenance, not warm-up, reporting, checkpoint I/O or rechecks.
+  Resumed jobs skip warm-up, so new batches can include cold-start overhead.
+- `--resume` regenerates proposals from the seed and replays saved evaluations.
+  Use the same locked environment, code, options and hardware. A changed
+  configuration, reduced budget or differing proposal stops replay. Use a
+  new directory after changing the model or evaluator.
+- Hypervolume is higher for a better or broader front. Each minimized objective
+  uses fixed linear scales (zero → reference): THD −130 → −60 dB, IMD −135 →
+  −60 dB, negative gain −60 → −15 dB, ripple 0 → 20 dB, negative stable depth
+  −1 → −0.7, and, with corners, idle spread 0 → 200 kHz. Designs outside the
+  reference point contribute zero volume but remain eligible for the archive.
+  This is not a percentage or a universal ranking; compare like problems only.
+- `--verify N` spends a **separate** adaptive budget on up to N members of each
+  final front at ≥1,500 base harmonics and a CUDA workspace budget of at least
+  1,024 MiB (versus 512 MiB for screening). First take the largest individual volume,
+  then repeatedly maximize distance to the nearest already selected point.
+  `adaptive_hv` covers only the rechecked, feasible subset, **not** the full front.
+  Recheck batches are saved as `adaptive-<generations>-<N>.npz`. They still use
+  estimated distortion. Confirm promising tradeoffs by switching simulation.
+
+### Pilot results
+
+```bash
+uv run --locked --group search --extra cuda python -m optimizer.benchmark pilot \
+  --orders 5 10 --feedback voltage mixed --seeds 229 230 231 \
+  --population 64 --generations 10 --backend cuda --verify 6
+```
+
+[Run summaries](pilot.csv) for 46,080 screens and 420 adaptive rechecks on an
+RTX 4070 Ti. Each cell below is the median screen hypervolume across three seeds;
+higher is better. V = voltage feedback, M = mixed. Wins count the 12 individual
+order/family/seed comparisons, **not** the four medians.
+
+| Method | V5 | M5 | V10 | M10 | Wins | Adaptive passes | Adaptive wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sobol | .240 | .229 | .227 | .156 | 0 | 58/65 | 0 |
+| NSGA-II | **.396** | .360 | .352 | .326 | 2 | 66/72 | 3 |
+| NSGA-III | .352 | .326 | .452 | .343 | 1 | 64/71 | 1 |
+| MOEA/D | .345 | .353 | **.738** | **.462** | 6 | 71/72 | 5 |
+| GDE3 | .321 | .286 | .243 | .319 | 0 | 61/68 | 0 |
+| CMA-ES | .387 | **.393** | .455 | .192 | 3 | 69/72 | 3 |
+
+MOEA/D led at order 10, but its mixed order-10 scores varied from .095 to
+.680. CMA-ES had the highest median across all 12 runs (.391 vs .380 for
+MOEA/D). These are short searches; keep both in the next comparison. Neither
+this sample nor the hypervolume reference establishes an optimal algorithm.
+
+One voltage-feedback order-10 MOEA/D candidate (seed 231, first adaptive
+shortlist member) is worth reproducing separately:
+
+```python
+from dataclasses import replace
+from optimizer import DEFAULT_OPTIONS, Space, evaluate
+
+x = [[0.4897382631867338, 0.5241473937933147, 0.12497908146489226, 0.8964934811219181,
+      0.8849338702857494, 0.43075507041066885, 0.09222993720322847, 0.955309003924909,
+      0.8146218797297278, 0.21897330059162493, 0.1479651880258026, 0.9371275654154096,
+      0.5170036185301353, 0.9524704237738495, 0.8736050367481145, 0.44523800327551455]]
+check = evaluate(Space(10), x, mode="adaptive", options=replace(DEFAULT_OPTIONS, harmonics=2000))
+print(check.feasible, check.objectives)
+```
+
+At 4 Ω it idles at 517.47 kHz, with a 62.89 dB normal-operation gain floor,
+1.97 dB ripple and a maximum sampled radius of 0.9595. It also has a stable
+16.52 kHz competitor. Its estimates (−142.65 dB THD / −158.41 dB IMD) are
+optimistic. A separate switching check used direct comparator injection, bridge
+measurement, drive scaled by the averaged response, the same stimuli as the
+screen, 1 ms ramp and settling, and 16 coherent cycles. Worst THD / IMD was
+−135.56 / −137.14 dB at 4 Ω, but −111.33 / −131.18 dB at 8 Ω. These are
+idealized simulations, not predictions of hardware noise or clipping recovery.
 
 ## Design space
 
@@ -100,7 +234,10 @@ outside it won't be found. The summary counts overlap:
   harmonics up to fifth within 22 kHz.
 - Worst estimated bridge IMD at 19 + 20 kHz, 0.15 and 0.20 peak **per tone**;
   products through third order within 22 kHz.
-- Negative minimum audio loop gain and DC gain ripple, both in dB.
+- Negative minimum audio loop gain and DC gain ripple over the required
+  **stability** interval (normally 10–90%), both in dB. The full-range values
+  remain in `min_full_audio_gain_db` and `full_gain_ripple_db`. The audio band
+  must remain below half the switching rate throughout characterization.
 - `negative_stable_modulation`: maximize the symmetric modulation depth around
   idle, stopping at the last stable sample before a gap or non-stable sample
   on either side. This uses physical stability, not the optional tighter ceiling.

@@ -118,14 +118,21 @@ def _evaluate(loop, mode, options, req):
     thd = [result.estimate_distortion(f, m, bandwidth_hz=22e3).thd_db
            for f in (1e3, 6e3) for m in (.25, .5)]
     imd = [result.estimate_imd((19e3, 20e3), (a, a), bandwidth_hz=22e3).imd_db for a in (.15, .2)]
+    left, right = req.stability_duty_range
+    normal = (sw.duties >= left) & (sw.duties <= right)
+    # The frequency factor min |G| is duty-independent. Reuse the wide scan's audio grid.
+    minimum = np.where(normal, sw.dc_gain, np.inf).min(axis=1)
+    maximum = np.where(normal, sw.dc_gain, -np.inf).max(axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        full_minimum = np.where(np.isnan(sw.duties), np.inf, sw.dc_gain).min(axis=1)
+        gain = result.min_audio_loop_gain_db + 20*np.log10(minimum / full_minimum)
+        ripple = 20*np.log10(maximum / minimum)
     objectives = {
         "thd_db": np.maximum.reduce(thd),
         "imd_db": np.maximum.reduce(imd),
-        "negative_audio_gain_db": -result.min_audio_loop_gain_db,
-        "gain_ripple_db": result.dc_gain_ripple_db,
+        "negative_audio_gain_db": -gain,
+        "gain_ripple_db": ripple,
     }
-    left, right = req.stability_duty_range
-    normal = (sw.duties >= left) & (sw.duties <= right)
     unstable = np.isin(sw.stability_status, (StabilityStatus.UNSTABLE, StabilityStatus.MARGINAL))
     radius = np.max(np.where(normal, sw.spectral_radius, -np.inf), axis=1)
     depth = _stable_depth(sw)
@@ -146,6 +153,8 @@ def _evaluate(loop, mode, options, req):
         constraints["switching_low"] = 1 - result.min_frequency_hz/lower
         constraints["switching_high"] = result.max_frequency_hz/upper - 1
     diagnostics = {
+        "min_full_audio_gain_db": result.min_audio_loop_gain_db,
+        "full_gain_ripple_db": result.dc_gain_ripple_db,
         "normal_max_radius": radius,
         "stable_modulation": depth,
         "stable_power_fraction": depth**2,
