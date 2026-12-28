@@ -2,8 +2,10 @@
 import argparse
 import csv
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 
 import numpy as np
@@ -52,6 +54,10 @@ def _csv(path, rows):
     temp.replace(path)
 
 
+# Switching verification calls the CPU solver, whose Numba workqueue is not reentrant.
+_switching_lock = Lock()
+
+
 def _switching(path, space, x, chosen, plants, requirements, options, measurements):
     jobs = [(i, j) for i in chosen for j in range(len(plants))]
     if path.exists():
@@ -60,9 +66,10 @@ def _switching(path, space, x, chosen, plants, requirements, options, measuremen
         if [(int(r["candidate"]), int(r["plant"])) for r in rows] != jobs:
             raise ValueError(f"{path}: switching replay diverged")
     else:
-        rows = [{"candidate": i, "plant": j, **switching(space, x[i], plants[j], requirements, options,
-                                                        measurements=measurements)}
-                for i, j in jobs]
+        with _switching_lock:
+            rows = [{"candidate": i, "plant": j, **switching(space, x[i], plants[j], requirements, options,
+                                                            measurements=measurements)}
+                    for i, j in jobs]
         _csv(path, rows)
     good = np.array([r["status"] == "ok" for r in rows]).reshape(len(chosen), -1)
     return int(good.all(axis=1).sum())
@@ -224,12 +231,40 @@ def run(directory, space, method, *, population, generations, seed, requirements
         summary.update(_verify(directory, front, stages["adaptive"], generations, verify, simulate,
                                space, plants, requirements, options, scoring))
     if archives is not None:
-        for stage, archive in stages.items():
-            if stage in archives:
-                archives[stage].merge(archive)
-            else:
-                archives[stage] = archive
+        _merge(archives, stages)
     return summary
+
+
+def _merge(archives, stages):
+    for stage, archive in stages.items():
+        if stage in archives:
+            archives[stage].merge(archive)
+        else:
+            archives[stage] = archive
+
+
+def worker_count(parser, args):
+    if args.workers is None:
+        return 4 if args.backend == "cuda" else 1
+    if args.workers < 1 or (args.backend == "cpu" and args.workers != 1):
+        parser.error("use positive --workers; concurrent searches require --backend cuda")
+    return args.workers
+
+
+def schedule(fn, jobs, workers):
+    """Independent CUDA searches; publish results in input order on the calling thread."""
+    if workers == 1:
+        yield from map(fn, jobs)
+        return
+
+    import cupy as cp
+
+    def search(job):
+        with cp.cuda.Stream(non_blocking=True):
+            return fn(job)
+
+    with ThreadPoolExecutor(workers) as pool:
+        yield from pool.map(search, jobs)
 
 
 def main():
@@ -254,10 +289,12 @@ def main():
     parser.add_argument("--verify", type=int, default=0, help="adaptively recheck up to N diverse front members per run")
     parser.add_argument("--switching", type=int, default=0, help="switching checks on N adaptive passes per run")
     parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--workers", type=int, help="concurrent searches (CUDA: 4, CPU: 1)")
     parser.add_argument("--requirements", type=json.loads, default={})
     parser.add_argument("--corner", type=json.loads, action="append", default=[],
                         help="additional Plant overrides as JSON; repeat for multiple corners")
     args = parser.parse_args()
+    workers = worker_count(parser, args)
     if args.generations < 1 or args.verify < 0 or min(args.seeds) < 0:
         parser.error("need a positive generation count, nonnegative verification budget and nonnegative seeds")
     if not 0 <= args.switching <= args.verify:
@@ -299,23 +336,31 @@ def main():
         order, family = space.order, space.feedback
         if not args.resume:
             evaluate(space, space.sobol(1, args.seeds[0]), requirements=requirements, options=options)
-        for seed in args.seeds:
-            for method in args.methods:
-                dest = args.directory / f"{order}-{family}-{seed}-{method}"
-                row = run(dest, space, method, population=args.population, generations=args.generations,
-                          seed=seed, requirements=requirements, options=options, resume=args.resume,
-                          verify=args.verify, plants=plants, simulate=args.switching, refine=args.refine,
-                          radius=args.radius, archives=archives)
-                summaries.append(row)
-                extra = ""
-                if args.refine:
-                    extra += f"  {row['local_feasible']}/{row['local_evaluations']}"
-                if args.verify:
-                    extra += f"  {row['passed']:3}/{row['rechecked']:<3} {row['adaptive_hv']:12.6f}"
-                if args.switching:
-                    extra += f"  on target {row['on_target']}/{row['simulated']}"
-                print(f"{order:5} {family:8} {seed:4} {method:7} {row['feasible']:6}/{row['evaluations']:<6} "
-                      f"{row['front']:6} {row['hypervolume']:12.6f} {row['seconds']:8.2f}{extra}", flush=True)
+
+        def search(job, space=space):
+            seed, method = job
+            dest = args.directory / f"{space.order}-{space.feedback}-{seed}-{method}"
+            stages = {}
+            row = run(dest, space, method, population=args.population, generations=args.generations,
+                      seed=seed, requirements=requirements, options=options, resume=args.resume,
+                      verify=args.verify, plants=plants, simulate=args.switching, refine=args.refine,
+                      radius=args.radius, archives=stages)
+            return row, stages
+
+        jobs = ((seed, method) for seed in args.seeds for method in args.methods)
+        for row, stages in schedule(search, jobs, workers):
+            _merge(archives, stages)
+            seed, method = row["seed"], row["method"]
+            summaries.append(row)
+            extra = ""
+            if args.refine:
+                extra += f"  {row['local_feasible']}/{row['local_evaluations']}"
+            if args.verify:
+                extra += f"  {row['passed']:3}/{row['rechecked']:<3} {row['adaptive_hv']:12.6f}"
+            if args.switching:
+                extra += f"  on target {row['on_target']}/{row['simulated']}"
+            print(f"{order:5} {family:8} {seed:4} {method:7} {row['feasible']:6}/{row['evaluations']:<6} "
+                  f"{row['front']:6} {row['hypervolume']:12.6f} {row['seconds']:8.2f}{extra}", flush=True)
     _csv(args.directory / "summary.csv", summaries)
     for stage, archive in archives.items():
         rows = archive.rows()

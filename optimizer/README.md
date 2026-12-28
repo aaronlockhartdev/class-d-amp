@@ -119,6 +119,13 @@ for the GPU evaluator. `--requirements` accepts the same JSON as the baseline.
 The `search` group installs pymoo, cma and moocore in the development environment,
 not as dependencies of the simulator.
 
+CUDA defaults to four concurrent searches. Each uses its own nonblocking
+stream, population and checkpoints. Only the coordinator merges archives
+and writes shared reports, in submission order. CPU switching checks are
+serialized because Numba's workqueue is not reentrant. Reduce `--workers`
+if VRAM is tight; the workspace budget applies to each concurrent search.
+Use `--workers 1` for isolated timing. CPU-only runs require one worker.
+
 Each order, feedback family and seed is an independent comparison. Population
 must be a power of two ≥16. Every method starts from the **same** scrambled
 Sobol batch for that cell. That batch counts as generation one; repeats count

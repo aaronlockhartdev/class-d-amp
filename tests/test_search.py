@@ -2,7 +2,8 @@ import unittest
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from threading import Barrier, Event
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
@@ -10,7 +11,7 @@ from optimizer import Architecture, Evaluation, Plant, Requirements, Space
 
 if find_spec("pymoo"):
     from optimizer.archive import Archive
-    from optimizer.benchmark import run
+    from optimizer.benchmark import run, schedule
     from optimizer.search import METHODS, SCALES, Front, Search, scores
 
 
@@ -27,6 +28,25 @@ def synthetic(space, points, **kwargs):
 
 @unittest.skipUnless(find_spec("pymoo"), "requires the search dependency group")
 class AlgorithmTests(unittest.TestCase):
+    def test_streams_overlap_but_results_keep_submission_order(self):
+        ready = Barrier(4, timeout=5)
+        last = Event()
+
+        def search(i):
+            ready.wait()
+            if i == 3:
+                last.set()
+            self.assertTrue(last.wait(timeout=5))
+            return i
+
+        cupy = MagicMock()
+        with patch.dict("sys.modules", cupy=cupy):
+            self.assertEqual(list(schedule(search, range(4), 4)), list(range(4)))
+            self.assertEqual(cupy.cuda.Stream.call_count, 4)
+            cupy.cuda.Stream.assert_called_with(non_blocking=True)
+            self.assertEqual(list(schedule(int, ["7"], 1)), [7])
+            self.assertEqual(cupy.cuda.Stream.call_count, 4)
+
     def test_fixed_budget_initial_population_and_repeatability(self):
         space = Space(5)
         net = space.sobol(6, 229)

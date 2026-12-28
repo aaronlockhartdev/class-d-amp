@@ -23,6 +23,13 @@ extend each trajectory instead of starting independent runs. The full study
 costs 1,966,080 screening evaluations plus verification. Keep the backend
 and run configuration fixed when resuming.
 
+CUDA schedules four independent searches by default. Use `--workers 1`
+for comparable single-run timings or a smaller VRAM budget. CPU runs
+stay serial. Changing worker count on resume does not invalidate checkpoints.
+Budgets still run in sequence. The time columns measure elapsed time per
+search, including contention; don't sum them or compare rates across
+different concurrency settings as if they measured dedicated GPU time.
+
 - Use the restricted post-filter voltage family from the [order-10 pilot](../optimizer/README.md#order-10-robustness-study),
   30 µH, 680 nF, 4 Ω and 150 ns delay. This measures search efficiency
   within one family, not the limits of arbitrary transfer functions.
@@ -113,6 +120,31 @@ candidates/s versus existing mixed precision. The same experiment helped
 orders 3 and 6 more (1,543 → 2,319 and 803 → 890). These tests cover only
 the fixed post-filter family; they do not establish reliable bracketing on
 arbitrary feedback paths.
+
+### FP64 refinement trials
+
+On five late NSGA-II populations per order, CUDA events measured the
+following median time in `refine` per 128 designs (first batch excluded):
+
+| Variant | Order 3 | Order 6 | Order 10 |
+| --- | ---: | ---: | ---: |
+| Existing kernel, 8 guarded secant steps | 21.6 ms | 82.8 ms | 156.5 ms |
+| Allow 16 guarded steps before bisection | 21.5 ms | 78.3 ms | 145.9 ms |
+| Unroll products for exactly 8 zeros and 10 poles | — | — | 144.6 ms |
+
+The last variant assumed unpadded root arrays and specialized both the
+response and refinement kernels. It reduced order-10 wall time from 312
+to 289 ms. It cannot be applied blindly to padded populations. Both trials
+passed replay tolerances, not a proof of identical optimization trajectories.
+Cutting secant steps to four made refinement slower and failed replay checks.
+More aggressive register limits, staging roots in shared memory, skipping
+zero weights and unrolling waveform evaluation gave no material improvement.
+
+For attribution only, stopping after bracket refinement took 87 ms at
+order 10. Omitting just the waveform Horner loop took 113 ms. These disabled
+checks change the result and compiler optimization, so the numbers are
+indicative, not additive. Neither shortcut belongs in a real screen. No
+kernel or precision changes were applied when resuming the convergence study.
 
 ## First two checkpoints (RTX 4070 Ti)
 

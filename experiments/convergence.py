@@ -15,7 +15,7 @@ from optimizer import (
     Requirements,
     Space,
 )
-from optimizer.benchmark import _csv, optimize
+from optimizer.benchmark import _csv, optimize, schedule, worker_count
 
 METHODS = ("sobol", "nsga2", "moead", "cmaes")
 BUDGETS = (512, 2048, 8192, 32768)
@@ -111,10 +111,12 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("directory", type=Path)
     p.add_argument("--backend", choices=("cuda", "cpu"), default="cpu")
+    p.add_argument("--workers", type=int, help="concurrent searches (CUDA: 4, CPU: 1)")
     p.add_argument("--budget", type=int, choices=BUDGETS, default=BUDGETS[-1])
     p.add_argument("--resume", action="store_true")
     p.add_argument("--report-only", action="store_true", help="summarize existing runs without simulating")
     args = p.parse_args()
+    workers = worker_count(p, args)
     options = replace(DEFAULT_OPTIONS, backend=args.backend)
     if not args.report_only:
         args.directory.mkdir(parents=True, exist_ok=args.resume)
@@ -130,19 +132,25 @@ def main():
     for budget in BUDGETS:
         if args.report_only or budget > args.budget:
             break
-        for order in (3, 6, 10):
+        jobs = [(order, seed, method) for order in (3, 6, 10) for seed in range(229, 234)
+                for method in METHODS if (budget, order, seed, method) not in done]
+        if not jobs:
+            continue
+
+        def search(job, budget=budget):
+            order, seed, method = job
             problem = study(order)
-            for seed in range(229, 234):
-                for method in METHODS:
-                    if (budget, order, seed, method) in done:
-                        continue
-                    directory = args.directory / f"{order}-{seed}-{method}"
-                    result = optimize(directory, problem, method, seed=seed, population=128,
-                                      generations=budget//128, options=options, resume=directory.exists(),
-                                      verify=6, simulate=1)
-                    rows.append(report(directory, result, problem))
-                    _csv(table, rows)
-                    print(budget, order, seed, method, result["hypervolume"], result["passed"], flush=True)
+            directory = args.directory / f"{order}-{seed}-{method}"
+            result = optimize(directory, problem, method, seed=seed, population=128,
+                              generations=budget//128, options=options, resume=directory.exists(),
+                              verify=6, simulate=1)
+            return report(directory, result, problem)
+
+        for result in schedule(search, jobs, workers):
+            rows.append(result)
+            _csv(table, rows)
+            print(budget, result["order"], result["seed"], result["method"],
+                  result["hypervolume"], result["passed"], flush=True)
     _csv(summary, list(summarize(rows)))
     if checks := list(finalists(args.directory, rows)):
         _csv(args.directory / "finalists.csv", checks)
