@@ -7,7 +7,7 @@ from numba import get_num_threads
 
 from ._backends.cpu.dynamics import _edges, _realization
 from ._backends.cpu.stability import _classify_radius, periodic
-from ._backends.cpu.transient import matrix_segment, modal_segment, run, sample_feedback
+from ._backends.cpu.transient import run, sample_feedback
 from ._state_space import Matrix
 from .results import (
     OperatingPoint,
@@ -119,12 +119,12 @@ def _input_steps(modes, voltage):
 
 def _run(modes, delay, state, steps, duration, tol, max_events, target=None):
     if isinstance(modes, Matrix):
-        segment, operator, c, d = matrix_segment, modes.driven, modes.c, modes.d
+        operator, c, d = modes.driven, modes.c, modes.d
         x = state.x / modes.scale
     else:
         operator, c = modes[:2]
-        segment, d, x = modal_segment, 0., state.x
-    return run(segment, operator, c, d, delay, x, state.output, state.pending_s, steps, duration, tol,
+        d, x = 0., state.x
+    return run(operator, c, d, delay, x, state.output, state.pending_s, steps, duration, tol,
                max_events, target)
 
 

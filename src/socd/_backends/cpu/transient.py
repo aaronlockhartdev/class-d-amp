@@ -284,7 +284,9 @@ def matches_target(events, rises, last, delay, target):
 
 
 @njit(cache=True, nogil=True)
-def run(segment, p, c, direct, delay, x, drive, pending, steps, duration, tol, max_events, target=None):
+def run(p, c, direct, delay, x, drive, pending, steps, duration, tol, max_events, target=None):
+    # Specialize on array rank; a dispatcher argument leaves process-local keys in Numba's disk cache.
+    segment = modal_segment if p.ndim == 1 else matrix_segment
     # Constant transport delay preserves FIFO order, even for sub-delay pulses.
     switches = [t for t in pending]
     head = 0
