@@ -78,10 +78,69 @@ def branches(circuits, scan, settings, grids, include_invalid=False):
     return result
 
 
-def selected_sweep(circuits, runs, duties, data, codes, single):
+def _compact_timing(circuits, scan, settings, grid):
+    """Skip branch linking. One attracting competing orbit suffices for the archive."""
+    selected = scan.metrics[-1, 0]
+    valid = (scan.status[-1] == SolveStatus.OK) & np.isfinite(grid)
+    others = []
+    for i, roots in enumerate(scan.roots):
+        cols = np.searchsorted(scan.duties[i], roots[:, 0])
+        mask = valid[i, cols] & np.isfinite(roots[:, 4]) & (roots[:, 1] != selected[i, cols])
+        others.append(roots[mask, :2])
+    competitors = np.array([len(row) > 0 for row in others])
+    stable = np.zeros_like(competitors)
+    timing = scan.timing
+    if timing is None:
+        # Probe the lowest competing mode nearest idle in the same batch as the selected sweep.
+        extra = np.full((len(grid), 2), np.nan)
+        if settings.stability:
+            for i in np.flatnonzero(competitors):
+                row = others[i]
+                first = np.searchsorted(row[:, 0], row[-1, 0])
+                j = first + row[first:, 1].argmin()
+                extra[i] = row[j]
+                row[j] = row[-1]
+                others[i] = row[:-1]
+        check = np.column_stack((valid, np.isfinite(extra[:, 0])))
+        timing = settings._backend.stability_arrays(
+            circuits, np.column_stack((grid, extra[:, 0])), np.column_stack((selected, extra[:, 1])),
+            np.where(check, SolveStatus.OK, SolveStatus.NO_BRACKET), settings.stability, settings.waveform_points,
+        )
+        stable = timing[0][:, -1] == StabilityStatus.STABLE
+    if settings.stability:
+        for i, row in enumerate(others):
+            if len(row) and not stable[i]:
+                states = settings._backend.stability_arrays(
+                    tuple(x[i:i+1] for x in circuits), row[None, :, 0], row[None, :, 1],
+                    np.full((1, len(row)), SolveStatus.OK), True, settings.waveform_points,
+                )[0]
+                stable[i] = (states == StabilityStatus.STABLE).any()
+    return timing, competitors, stable
+
+
+def selected_timing(circuits, scan, settings, grid, include_branches):
+    if not include_branches:
+        return None, *_compact_timing(circuits, scan, settings, grid)
+    runs = branches(circuits, scan, settings, grid)
+    return runs, *_linked_timing(circuits, runs, grid, scan.metrics[-1], scan.status[-1])
+
+
+def selected_sweep(timing, indices, duties, data, codes, single):
+    rows = np.arange(len(duties))[:, None]
+    state, hz, eigen, radius, decay = (x[rows, indices] for x in timing)
+    missing = ~np.isfinite(duties)
+    state[missing] = StabilityStatus.SKIPPED
+    state[codes == SolveStatus.INVALID_WAVEFORM] = StabilityStatus.INVALID_WAVEFORM
+    state[codes == SolveStatus.NO_DC_EQUILIBRIUM] = StabilityStatus.NO_DC_EQUILIBRIUM
+    for values in (hz, eigen, radius, decay):
+        values[missing] = np.nan
+    fields = (*data[:5], codes, state, hz, eigen, radius, decay, duties)
+    return Sweep(*(x[0] if single else x for x in fields))
+
+
+def _linked_timing(circuits, runs, duties, data, codes):
     """Match the exact selected samples; never recompute a return map."""
     state = np.full(codes.shape, StabilityStatus.SKIPPED, dtype=np.int8)
-    state[codes == SolveStatus.INVALID_WAVEFORM] = StabilityStatus.INVALID_WAVEFORM
     refined, radius, decay = np.full((3, *codes.shape), np.nan)
     eigen = np.full((*codes.shape, max(0, circuits[1].shape[1] - 2)), np.nan + 0j)
     competitors = np.zeros(len(duties), dtype=bool)
@@ -96,5 +155,4 @@ def selected_sweep(circuits, runs, duties, data, codes, single):
         for out, values in ((state, run.stability_status), (refined, run.refined_frequency_hz),
                             (eigen, run.multipliers), (radius, run.spectral_radius), (decay, run.decay_time_s)):
             out[i, cols[selected]] = values[selected]
-    values = (*data[:5], codes, state, refined, eigen, radius, decay, duties)
-    return Sweep(*(x[0] if single else x for x in values)), competitors, stable
+    return (state, refined, eigen, radius, decay), competitors, stable

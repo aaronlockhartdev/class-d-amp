@@ -129,7 +129,7 @@ class Characteristics:
     max_decay_time_s: Value
     worst_duty: dict[str, Value]
     selection_required: Flag
-    branches: list[Sweep]
+    branches: list[Sweep] | None
     has_competitor: Flag
     has_stable_competitor: Flag
     _feedback: tuple = field(repr=False)

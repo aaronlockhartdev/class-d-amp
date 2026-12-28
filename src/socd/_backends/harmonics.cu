@@ -68,7 +68,9 @@ extern "C" __global__ void response(const double2* num, int nn, const double2* d
     if (i >= size) return;
     const int k = i % width, row = (i / width) / harmonics, h = (i / width) % harmonics;
     const Circuit c{num + row*nn, den + row*nd, nn, nd, delay[row], direct[row]};
-    const double2 v = c.dynamic(grid[row*width + k] * (tau * (h+1)));
+    const double f = grid[row*width + k];
+    if (f == 0.) { out[i] = 0.; return; }  // Padded columns have no physical frequency.
+    const double2 v = c.dynamic(f * (tau * (h+1)));
     out[i] = isfinite(v.x) && isfinite(v.y) ? v.y : nan("");
 }
 

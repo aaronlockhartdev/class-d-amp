@@ -3,14 +3,14 @@ from operator import index
 
 import numpy as np
 
-from ._branches import branches, selected_sweep
+from ._branches import selected_sweep, selected_timing
 from ._symmetry import expand_branches, expand_grid, fold
 from .results import Characteristics, Diagnostics, SolveStatus
 from .settings import _band, _duties
 
 
 def characterize(loop, settings, bounds, audio, target, mode, budget,
-                 duty_points, min_duty_step, refinement_scale, audio_points, include_duties):
+                 duty_points, min_duty_step, refinement_scale, audio_points, include_duties, include_branches):
     bounds = _band(bounds, "duty_range")
     audio = _band(audio, "audio_band_hz")
     low, high = bounds
@@ -52,17 +52,13 @@ def characterize(loop, settings, bounds, audio, target, mode, budget,
     # continuation beyond the requested interval before mirroring any results.
     lengths = (h <= axis[-1]).sum(axis=1)
     grid = np.where(h <= axis[-1], h, np.nan)
-    runs = branches(circuits, scan, settings, grid)
+    runs, timing, competitors, stable = selected_timing(circuits, scan, settings, grid, include_branches)
     coverage = complete & ((codes[-1] == SolveStatus.OK) | np.isnan(grid)).all(axis=1)
     audio_gain, audio_frequency, crossover, margin = backend.frequency_metrics(
         circuits, data[-1, 0], data[-1, 2], np.where(coverage, lengths, 0), audio, audio_points,
     )
     h, indices = expand_grid(grid, seed, folded)
     padding = np.isnan(h)
-    if high > .5:
-        sources = np.take_along_axis(grid, indices, axis=1)
-        sources[padding] = np.nan
-        runs = expand_branches(runs, h, sources)
     data = np.take_along_axis(data, indices[None, None], axis=-1)
     data[:, 1, h > .5] *= -1
     codes = np.take_along_axis(codes, indices[None], axis=-1)
@@ -77,7 +73,11 @@ def characterize(loop, settings, bounds, audio, target, mode, budget,
                  & (dg <= 1e-3 * abs(fine[2]))
                  & np.isclose(base[3:5], fine[3:5], rtol=5e-3, atol=0).all(axis=0))
     converged = complete & (agreement | padding).all(axis=1)
-    sweep, competitors, stable = selected_sweep(circuits, runs, h, fine, codes[1], single)
+    sweep = selected_sweep(timing, indices, h, fine, codes[1], single)
+    if high > .5 and include_branches:
+        sources = np.take_along_axis(grid, indices, axis=1)
+        sources[padding] = np.nan
+        runs = expand_branches(runs, h, sources)
 
     def shape(values):
         if not single:

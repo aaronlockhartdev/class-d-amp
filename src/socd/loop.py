@@ -54,7 +54,7 @@ class _DutyAnalysis:
     def characterize(self, duty_range: tuple[float, float] = (.05, .95), *,
                      audio_band_hz: tuple[float, float] = (20., 20_000.),
                      target_frequency_hz: float | None = None, mode: Literal["adaptive", "screen"] = "adaptive",
-                     include_duties: ArrayLike | None = None,
+                     include_duties: ArrayLike | None = None, include_branches: bool = True,
                      max_evaluations: int = 500, duty_points: int = 9, min_duty_step: float = 1e-4,
                      refinement_scale: float = 1., audio_points: int = 256,
                      options: SolverOptions = _DEFAULT_OPTIONS) -> Characteristics:
@@ -66,9 +66,11 @@ class _DutyAnalysis:
         Check selection_required, full_duty_coverage and converged before ranking.
         Screen samples a fixed grid. Adaptive also probes and refines intervals,
         including changes in the selected mode's stability when enabled.
+        Set include_branches=False to retain competitor flags without linked runs.
         """
         return characterize(self, options, duty_range, audio_band_hz, target_frequency_hz, mode,
-                            max_evaluations, duty_points, min_duty_step, refinement_scale, audio_points, include_duties)
+                            max_evaluations, duty_points, min_duty_step, refinement_scale, audio_points,
+                            include_duties, include_branches)
 
 
 @dataclass(frozen=True, eq=False, init=False)

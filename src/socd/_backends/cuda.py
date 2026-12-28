@@ -30,35 +30,47 @@ def _blocks(circuits, grids, landmarks, duties, budget, settings):
     same_degree = np.isfinite(nums).sum(axis=1) == np.isfinite(dens).sum(axis=1)
     direct = np.where(same_degree, -nums[:, -1].real, 0.)
 
-    width = max(map(len, landmarks))
-    row_bytes = 8 * sum((grid.size + width) * harmonics for grid, harmonics in grids)
-    edge_bytes = 8 * duties * (grids[-1][0].size + width)
     limit = int(settings.cuda_workspace_mib) << 20
-    if max(row_bytes, edge_bytes) > limit:
-        raise MemoryError("CUDA row exceeds cuda_workspace_mib; increase it or reduce resolution")
-    # Adaptive rounds may need separate weight and edge grids for every row.
-    workspace = 8 * ((budget + 7) // 8 * 8) * max(grids[-1][0].size + width, grids[-1][1])
-    step = max(1, limit // max(row_bytes, edge_bytes, workspace))
-    if settings.cuda_batch_size is not None:
-        step = min(step, settings.cuda_batch_size)
-    for start in range(0, delays.size, step):
-        stop = min(start + step, delays.size)
+    max_rows = settings.cuda_batch_size or delays.size
+    # The widest row in each block sets its stride, not the widest in the population.
+    start = 0
+    while start < delays.size:
+        stop = start
+        width = 0
+        while stop < min(start + max_rows, delays.size):
+            width = max(width, len(landmarks[stop]))
+            columns = grids[-1][0].size + width
+            row_bytes = 8 * sum((grid.size + width) * h for grid, h in grids)
+            edge_bytes = 8 * duties * columns
+            workspace = 8 * ((budget + 7) // 8 * 8) * max(columns, grids[-1][1])
+            if stop > start and (stop-start+1) * max(row_bytes, edge_bytes, workspace) > limit:
+                break
+            if max(row_bytes, edge_bytes) > limit:
+                raise MemoryError("CUDA row exceeds cuda_workspace_mib; increase it or reduce resolution")
+            stop += 1
         num, den, delay, feedthrough = (
             cp.asarray(np.ascontiguousarray(x[start:stop])) for x in (*circuits[:3], direct)
         )
         params = num, np.int32(num.shape[1]), den, np.int32(den.shape[1]), delay, feedthrough
         yield start, stop, params
+        start = stop
 
 
-def _response(module, params, grid, harmonics, landmarks):
+def _axes(grid, landmarks):
     axes = [np.union1d(grid, x) if x.size else grid for x in landmarks]
     lengths = np.array(list(map(len, axes)), dtype=np.int32)
     width = int(lengths.max())
-    padded = np.ones((len(axes), width))
+    padded = np.zeros((len(axes), width))
     for j, axis in enumerate(axes):
         padded[j, :axis.size] = axis
+    return padded, lengths
+
+
+def _response(module, params, grid, harmonics, landmarks):
+    padded, lengths = _axes(grid, landmarks)
     grid = cp.asarray(padded)
-    out = cp.empty((len(axes), harmonics, width), dtype=cp.float64)
+    width = padded.shape[1]
+    out = cp.empty((len(landmarks), harmonics, width), dtype=cp.float64)
     module.get_function("response")(((out.size + 255) // 256,), (256,), (
         *params, grid, np.int32(width), np.int32(harmonics), np.int32(out.size), out,
     ))
@@ -66,13 +78,22 @@ def _response(module, params, grid, harmonics, landmarks):
 
 
 def _tables(module, params, grids, landmarks):
-    # Landmark insertion can break the even-column nesting of the grids.
-    if len(grids) == 1 or any(x.size for x in landmarks):
-        return [_response(module, params, grid, h, landmarks) for grid, h in grids]
+    full = _response(module, params, *grids[-1], landmarks)
+    if len(grids) == 1:
+        return [full]
     grid, harmonics = grids[0]
-    full = _response(module, params, *grids[1], landmarks)
-    coarse = (cp.ascontiguousarray(full[0][:, :harmonics, ::2]),
-              cp.ascontiguousarray(full[1][:, ::2]), cp.full(len(landmarks), grid.size, dtype=cp.int32))
+    if any(x.size for x in landmarks):
+        # Both grids include the same landmarks; only the column stride changes.
+        axes, lengths = _axes(grid, landmarks)
+        cols = np.zeros_like(axes, dtype=np.int32)
+        for i, extra in enumerate(landmarks):
+            axis = np.union1d(grids[1][0], extra)
+            cols[i, :lengths[i]] = np.searchsorted(axis, axes[i, :lengths[i]])
+        table = cp.take_along_axis(full[0][:, :harmonics], cp.asarray(cols)[:, None, :], axis=2)
+        coarse = table, cp.asarray(axes), cp.asarray(lengths)
+    else:
+        coarse = (cp.ascontiguousarray(full[0][:, :harmonics, ::2]),
+                  cp.ascontiguousarray(full[1][:, ::2]), cp.full(len(landmarks), grid.size, dtype=cp.int32))
     return [coarse, full]
 
 
@@ -107,7 +128,9 @@ def _crossings(module, params, table, grid, lengths, duties, count, settings):
             *params, grid, width, harmonics, duties, count, stride, weights,
             edge, indices, np.float64(settings.frequency_rtol), roots,
         ))
-    return roots.get(), bad.get()
+    # Both transfers use the current stream; the mandatory flags read waits for both.
+    host_roots = roots.get(blocking=False)
+    return host_roots, bad.get()
 
 
 @njit(cache=True)
@@ -167,6 +190,13 @@ def scan(circuits, duties, settings, *, target=np.nan, mode=None, budget=500,
     seed, grids, landmarks, result = _plan(circuits, duties, settings, mode, budget)
     adaptive = mode == "adaptive"
     module = _module(settings.waveform_points)
+    # Group similar grid widths and keep landmark-free rows together for nested tables.
+    widths = np.fromiter(map(len, landmarks), dtype=int)
+    order = None
+    if np.any(widths[1:] < widths[:-1]):
+        order = np.argsort(widths, kind="stable")
+        circuits = (*(x[order] for x in circuits[:3]), tuple(circuits[3][i] for i in order))
+        landmarks = [landmarks[i] for i in order]
     blocks = _blocks(circuits, grids, landmarks, seed.size, budget if adaptive else 0, settings)
     for start, stop, params in blocks:
         # Both resolutions stay resident across all midpoint refinement rounds.
@@ -202,4 +232,13 @@ def scan(circuits, duties, settings, *, target=np.nan, mode=None, budget=500,
             result.roots.extend(np.concatenate(parts) for parts in zip(*rounds, strict=True))
         else:
             result.roots.extend(rounds[0])
-    return _sorted(result) if adaptive else result
+    if adaptive:
+        result = _sorted(result)
+    if order is None:
+        return result
+    original = np.argsort(order)
+    timing = None if result.timing is None else tuple(x[original] for x in result.timing)
+    return result._replace(duties=result.duties[original], metrics=result.metrics[:, :, original],
+                           status=result.status[:, original], evaluations=result.evaluations[original],
+                           complete=result.complete[original], roots=[result.roots[i] for i in original],
+                           timing=timing)

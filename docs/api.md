@@ -320,6 +320,7 @@ Additional characterization options:
 | --- | --- |
 | `duty_points=9` | Uniform seed samples including both bounds (at least 2). Idle and continuation points are added, not counted against this number. |
 | `include_duties=None` | Additional strictly increasing samples inside the requested range, e.g. exact operating limits. Both modes include them in the initial grid. |
+| `include_branches=True` | Set to `False` to omit the linked branch list. The selected sweep, competitor flags and all metrics are still computed. |
 | `max_evaluations=500` | Per-circuit adaptive budget for distinct duties at or below 0.5, including idle and continuation steps. Must fit the folded seed grid. Does not cap root iterations. |
 | `min_duty_step=1e-4` | Stop subdividing intervals this wide or narrower, in duty fraction (strictly between 0 and 1). Not a promise of uniform spacing. |
 | `refinement_scale=1.0` | Positive multiplier for adaptive interpolation tolerances. Below 1 probes smaller deviations; above 1 accepts larger ones. Does not relax the coarse/fine convergence tests, stability classifications or unconditional near-boundary probes. |
@@ -523,7 +524,7 @@ Summaries are scalars or one value per batch row. Check `full_duty_coverage`
 | Field | Interpretation |
 | --- | --- |
 | `duty_range`, `sweep` | Requested bounds and the selected fine-resolution measurements. Inspect the actual grid for missing samples. |
-| `branches` | Valid runs on the fine grid, including alternative modes. No extra frequency search. |
+| `branches` | Valid runs on the fine grid, including alternative modes. `None` when `include_branches=False`; an empty list means linking ran but found no valid runs. |
 | `selection_required` | Multiple valid fine-grid idle modes and no target. Inspect `solve().branches` to choose one. |
 | `has_competitor` | At least one other valid sampled cycle at a duty where the selected mode was found. |
 | `has_stable_competitor` | At least one such cycle classified stable. False is inconclusive if stability was skipped or unresolved, or no mode was selected. This does not test reachability or equal input voltage. |

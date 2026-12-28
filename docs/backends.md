@@ -47,8 +47,16 @@ The interface restores the requested sides before fitting DC linearity
 and locating extrema. The duty budget counts actual evaluations, not copies.
 
 **Host work:** Mode selection, branch linking, stability and summary metrics
-run on the CPU. Stability uses compiled time-domain propagation and batches
-the eigenvalue calculations for the resolved cycles in each branch.
+run on the CPU. For large modal batches, the simulator groups return
+maps by state count and runs compiled propagation and LAPACK eigenvalue
+calculations across up to eight workers. State-space realizations retain
+the general matrix-exponential path.
+
+The optimizer screens with `include_branches=False`. It still checks every
+selected cycle and reports whether another valid mode exists. With stability
+enabled, it tests a competing mode near idle first. If that mode attracts,
+the answer to “is any competitor stable?” is already yes; otherwise it checks
+the remaining competitors. Adaptive verification retains the full branch list.
 
 ## Guarded mixed precision
 
@@ -83,6 +91,11 @@ without changing the output order. Two settings control the split:
   edge workspace and harmonic weights has this budget. The widest resonance
   grid and adaptive duty budget affect how many rows fit. This is **not**
   a cap on total VRAM: buffers coexist, and CuPy may reserve freed memory.
+
+CUDA groups circuits with similar numbers of resonance landmarks to reduce
+padding. It sizes each block separately, evaluates the fine grid once, and
+gathers the coarse grid from it, including shared landmarks. Returned rows
+always follow the caller's original order.
 
 For example, the default two-resolution tables without extra landmarks need
 `8 × (500 × 500 + 999 × 1001)` bytes per circuit. At 128 MiB that allows
@@ -244,12 +257,33 @@ waiting for device work. It is not all transfer overhead.
 | Adaptive scheduling, branch linking | CPU, workload dependent | **Moderate** across circuits; each round needs the previous samples. Multiple modes increase matching work. Avoid one host/device synchronization per candidate. |
 | Linearity, gain, frequency metrics and estimated THD/IMD | CPU | **High**, but little time to save here. Shared duty grids already batch spline evaluation and FFTs. Long common periods and dissimilar adaptive grids change this balance. |
 
-The most promising **new** GPU work for adaptive checking is the return map,
-including its small eigenvalue problems. Benchmark the full path against CPU
-before committing to a port: matrix sizes are small, and stability results
-are needed before scheduling the next round. For higher screen throughput,
-focus on the existing FP64 response kernel first. Changing the FP32 sign
-search cannot accelerate table generation.
+On the RTX 4070 Ti, CuPy 14.3's general `eigvals` took seconds for
+2,560 small return maps (orders 2, 5 and 9), versus milliseconds with
+threaded NumPy. That rules out this particular GPU implementation, not
+specialized small-matrix kernels.
+
+### Replaying optimizer populations
+
+From a checkout with `experiments/convergence.py`
+checkpoints, replay generation 1 and 64 of the seed-231 NSGA-II runs:
+
+```sh
+uv run --locked --group search --extra cuda python -m experiments.performance runs --backend cuda
+```
+
+Omit both CUDA flags for CPU. The benchmark checks feasibility and all
+saved objectives, constraints and diagnostics before timing. It also checks
+the last timed result. Use `--order 10 --generation 64 --finalists 32` to
+time switching checks on the lowest estimated distortion candidates.
+The checkpoint time includes optimizer work; replay times just evaluation.
+
+Reusing the same completed scan to isolate host work on the Ryzen, median
+times for 128 generation-64 candidates fell from 38 to 20 ms at order 3,
+131 to 26 ms at order 6, and 224 to 36 ms at order 10. These are **not**
+end-to-end speedups. The GPU scan now dominates those CUDA screens.
+The 32 order-10 finalists took 28.4 seconds to check serially on an Apple
+M5 Pro. All passed the carrier and switching-rate checks; this says nothing
+about recovery after clipping.
 
 ### Finalist-only work
 

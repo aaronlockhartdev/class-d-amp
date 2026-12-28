@@ -1,7 +1,9 @@
 """Local stability on the section defined by a rising comparator decision."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
-from numba import njit
+from numba import get_num_threads, njit
 
 from ..._state_space import Matrix
 from ...results import SolveStatus, StabilityStatus
@@ -240,10 +242,54 @@ def stability_arrays(circuits, duties, frequencies, codes, enabled, waveform_poi
     status[codes == SolveStatus.INVALID_WAVEFORM] = StabilityStatus.INVALID_WAVEFORM
     status[codes == SolveStatus.NO_DC_EQUILIBRIUM] = StabilityStatus.NO_DC_EQUILIBRIUM
     if enabled:
-        for i, (num, den, delay, system) in enumerate(zip(*circuits)):
-            _analyze(_realization(num, den, system), delay, duties[i], frequencies[i], codes[i], status[i],
-                     frequency[i], multipliers[i], radius[i], decay[i], waveform_points)
+        modal = {}
+        for i in np.flatnonzero((codes == SolveStatus.OK).any(axis=1)):
+            modes = _realization(circuits[0][i], circuits[1][i], circuits[3][i])
+            if modes is None or isinstance(modes, Matrix):
+                _analyze(modes, circuits[2][i], duties[i], frequencies[i], codes[i], status[i],
+                         frequency[i], multipliers[i], radius[i], decay[i], waveform_points)
+            else:
+                modal.setdefault(len(modes[0]), []).append((i, modes))
+
+        # Group equal-order maps for LAPACK. Both the modal loop and eigvals release the GIL.
+        def analyze(rows):
+            dim = len(rows[0][1][0]) - 1
+            capacity = len(rows) * duties.shape[1]
+            maps = np.empty((capacity, dim, dim), complex)
+            indices = np.empty(capacity, dtype=int)
+            count = 0
+            for i, modes in rows:
+                valid = np.flatnonzero(codes[i] == SolveStatus.OK)
+                n = _modal_maps(modes, circuits[2][i], duties[i], frequencies[i], valid, maps[count:],
+                                status[i], frequency[i], waveform_points)
+                indices[count:count+n] = i * duties.shape[1] + valid[:n]
+                count += n
+            if count:
+                _spectrum(maps[:count], indices[:count], status.ravel(), frequency.ravel(),
+                          multipliers.reshape(status.size, multipliers.shape[-1]), radius.ravel(), decay.ravel())
+
+        for group in modal.values():
+            workers = min(8, get_num_threads(), len(group))
+            if workers > 1 and len(group) * duties.shape[1] >= 512:
+                with ThreadPoolExecutor(workers) as pool:
+                    list(pool.map(analyze, (group[k::workers] for k in range(workers))))
+            else:
+                analyze(group)
     return status, frequency, multipliers, radius, decay
+
+
+@njit(cache=True, nogil=True)
+def _modal_maps(modes, delay, duties, frequencies, valid, maps, status, frequency, points):
+    count = 0
+    for j in valid:
+        code, refined = _cycle(modes, duties[j], frequencies[j], delay, maps[count], points)
+        if code is not None:
+            status[j] = code
+        else:
+            frequency[j] = refined
+            valid[count] = j
+            count += 1
+    return count
 
 
 def _analyze(modes, delay, duties, frequencies, codes, status, frequency, multipliers, radius, decay, points):
@@ -256,44 +302,48 @@ def _analyze(modes, delay, duties, frequencies, codes, status, frequency, multip
             return
         dimension = max(0, modes.b.size - 1) if isinstance(modes, Matrix) else modes[2].shape[1]
         maps = np.empty((valid.size, dimension, dimension), dtype=complex)
-        indices = np.empty_like(valid)
-        count = 0
-        for j in valid:
-            duty = duties[j]
-            voltage = None
-            if duty != .5 and isinstance(modes, Matrix) and modes.can_drive_mean:
-                voltage = (2*duty - 1) / modes.mean_per_volt
-            code, refined, _ = periodic(modes, duty, frequencies[j], delay, maps[count], points, voltage)
-            if refined is None:
-                status[j] = code
-                continue
-            frequency[j] = refined
-            indices[count] = j
-            count += 1
+        if isinstance(modes, Matrix):
+            count = 0
+            for j in valid:
+                duty = duties[j]
+                voltage = None
+                if duty != .5 and modes.can_drive_mean:
+                    voltage = (2*duty - 1) / modes.mean_per_volt
+                code, refined, _ = periodic(modes, duty, frequencies[j], delay, maps[count], points, voltage)
+                if refined is None:
+                    status[j] = code
+                    continue
+                frequency[j] = refined
+                valid[count] = j
+                count += 1
+        else:
+            count = _modal_maps(modes, delay, duties, frequencies, valid, maps, status, frequency, points)
+        if count:
+            _spectrum(maps[:count], valid[:count], status, frequency, multipliers, radius, decay)
 
-        if not count:
-            return
-        indices = indices[:count]
-        try:
-            values = np.linalg.eigvals(maps[:count])
-        except (FloatingPointError, np.linalg.LinAlgError):
-            # A failed decomposition must not discard other duties in the batch.
-            values = np.full((count, dimension), np.nan + 0j)
-            for i in range(count):
-                try:
-                    values[i] = np.linalg.eigvals(maps[i])
-                except (FloatingPointError, np.linalg.LinAlgError):
-                    pass
-        with np.errstate(over="ignore", invalid="ignore"):
-            radii = np.max(abs(values), axis=1, initial=0.)
-        ok = np.isfinite(radii)
-        failed = indices[~ok]
-        status[failed] = StabilityStatus.UNRESOLVED
-        frequency[failed] = np.nan
-        indices, radii = indices[ok], radii[ok]
-        multipliers[indices, :dimension] = values[ok]
-        radius[indices] = radii
-        status[indices] = _classify_radius(radii)
-        stable = indices[status[indices] == StabilityStatus.STABLE]
-        with np.errstate(divide="ignore"):
-            decay[stable] = -1 / (frequency[stable] * np.log(radius[stable]))
+
+def _spectrum(maps, indices, status, frequency, multipliers, radius, decay):
+    dimension = maps.shape[-1]
+    try:
+        values = np.linalg.eigvals(maps)
+    except (FloatingPointError, np.linalg.LinAlgError):
+        # A failed decomposition must not discard other duties in the batch.
+        values = np.full((len(maps), dimension), np.nan + 0j)
+        for i in range(len(maps)):
+            try:
+                values[i] = np.linalg.eigvals(maps[i])
+            except (FloatingPointError, np.linalg.LinAlgError):
+                pass
+    with np.errstate(over="ignore", invalid="ignore"):
+        radii = np.max(abs(values), axis=1, initial=0.)
+    ok = np.isfinite(radii)
+    failed = indices[~ok]
+    status[failed] = StabilityStatus.UNRESOLVED
+    frequency[failed] = np.nan
+    indices, radii = indices[ok], radii[ok]
+    multipliers[indices, :dimension] = values[ok]
+    radius[indices] = radii
+    status[indices] = _classify_radius(radii)
+    stable = indices[status[indices] == StabilityStatus.STABLE]
+    with np.errstate(divide="ignore"):
+        decay[stable] = -1 / (frequency[stable] * np.log(radius[stable]))

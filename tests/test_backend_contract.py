@@ -164,6 +164,35 @@ class BackendContract(unittest.TestCase):
         self.assertEqual(unresolved.status.item(), SolveStatus.NOT_CONVERGED)
         self.assertFalse(unresolved.branches)
 
+    def test_compact_screen_preserves_selection_and_competitor_flags(self):
+        loop = fixture_loop(*reconstructed(NCORE))
+        for target, bounds, mode, stability in [
+            (500e3, (.1, .9), 'screen', True), (26e3, (.35, .7), 'screen', True),
+            (68e3, (.6, .7), 'screen', True), (None, (.3, .7), 'screen', True),
+            (500e3, (.2, .8), 'screen', False), (500e3, (.2, .8), 'adaptive', True),
+        ]:
+            options = replace(self.settings, stability=stability)
+            kw = {'mode': mode, 'options': options, 'target_frequency_hz': target}
+            full = loop.characterize(bounds, **kw)
+            with patch('socd._branches._runs', side_effect=AssertionError('linked branches')):
+                compact = loop.characterize(bounds, include_branches=False, **kw)
+            self.assertIsNone(compact.branches)
+            for key in ('has_competitor', 'has_stable_competitor', 'selection_required', 'converged'):
+                self.assertEqual(getattr(full, key), getattr(compact, key))
+            for field, values in vars(full.sweep).items():
+                np.testing.assert_array_equal(values, getattr(compact.sweep, field), err_msg=field)
+
+    def test_compact_modal_population_and_empty_rows(self):
+        gains = np.ones(32)
+        gains[::5] = 0
+        loop = Loop.from_zpk(LOOP.zeros, LOOP.poles, LOOP.gain * gains, LOOP.delay)
+        kw = {'options': self.settings, 'mode': 'screen'}
+        full = loop.characterize(**kw)
+        compact = loop.characterize(include_branches=False, **kw)
+        for field, values in vars(full.sweep).items():
+            np.testing.assert_array_equal(values, getattr(compact.sweep, field), err_msg=field)
+        np.testing.assert_array_equal(full.has_stable_competitor, compact.has_stable_competitor)
+
     def test_selection_and_competition(self):
         loop = fixture_loop(*reconstructed(NCORE))
         missing = loop.characterize((.3, .7), options=self.settings, mode="screen")
@@ -319,6 +348,34 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
                 self.assertEqual(actual.loop_index, expected.loop_index)
                 np.testing.assert_array_equal(actual.duties, expected.duties)
                 np.testing.assert_allclose(actual.frequency_hz, expected.frequency_hz, rtol=1e-7)
+
+        def test_resonance_packing_restores_original_row_order(self):
+            from socd._backends import cuda
+
+            # Scramble resonance widths and delays. Both resolutions include the landmarks.
+            frequencies = np.array([130e3, 30e3, 90e3, 60e3])
+            resonances = 2*np.pi*frequencies[:, None]*np.array([-.03+1j, -.03-1j])
+            poles = np.column_stack((np.tile(LOOP.poles, (4, 1)), resonances))
+            zeros = np.column_stack((np.tile(LOOP.zeros, (4, 1)), resonances*1.001))
+            loops = Loop.from_zpk(zeros, poles, LOOP.gain, DELAY + np.arange(4)*1e-9)
+            options = replace(self.settings, frequency_range_hz=(1e4, 1e6), frequency_points=80,
+                              harmonics=50, cuda_batch_size=2)
+            for mode in ('screen', 'adaptive'):
+                kw = {'mode': mode, 'target_frequency_hz': 5e5, 'max_evaluations': 36}
+                with patch.object(cuda, '_response', wraps=cuda._response) as response:
+                    gpu = loops.characterize((.25, .75), **kw, options=options)
+                self.assertEqual(response.call_count, 2)
+                sizes = [len(x) for call in response.call_args_list for x in call.args[-1]]
+                self.assertEqual(sizes, sorted(sizes))
+                self.assertGreater(sizes[-1], sizes[0])
+                cpu = loops.characterize((.25, .75), **kw, options=replace(options, backend='cpu'))
+                np.testing.assert_array_equal(gpu.sweep.duties, cpu.sweep.duties)
+                np.testing.assert_array_equal(gpu.sweep.status, cpu.sweep.status)
+                np.testing.assert_allclose(gpu.sweep.spectral_radius, cpu.sweep.spectral_radius, rtol=1e-7)
+                np.testing.assert_allclose(gpu.idle_frequency_hz, cpu.idle_frequency_hz, rtol=1e-7)
+                for a, b in zip(gpu.branches, cpu.branches, strict=True):
+                    self.assertEqual(a.loop_index, b.loop_index)
+                    np.testing.assert_allclose(a.frequency_hz, b.frequency_hz, rtol=1e-7)
 
         def test_partial_last_block_and_transfer_limit(self):
             from socd._backends import cuda

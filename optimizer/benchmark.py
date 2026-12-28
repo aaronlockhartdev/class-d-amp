@@ -87,6 +87,79 @@ def _neighbors(space, center, population, seed, radius):
     return x
 
 
+def _checkpoint(directory, config, generations, resume):
+    directory.mkdir(parents=True, exist_ok=resume)
+    manifest = directory / "config.json"
+    if manifest.exists():
+        if manifest.read_text() != config or (directory / f"{generations:06d}.npz").exists():
+            raise ValueError(f"{directory}: incompatible checkpoint or smaller budget")
+    else:
+        with manifest.open("x") as file:
+            file.write(config)
+
+
+def _search(directory, search, space, generations, population, archive, evaluate_batch):
+    history, elapsed = [], 0.
+    for generation in range(generations):
+        path = directory / f"{generation:06d}.npz"
+        start = perf_counter()
+        x = search.ask()
+        if path.exists():
+            result, seconds = _load(path, x)
+            search.tell(x, result)
+        else:
+            result = evaluate_batch(x)
+            search.tell(x, result)
+            seconds = perf_counter() - start
+            _save(path, x, result, seconds)
+        archive.update(space, x, result)
+        elapsed += seconds
+        history.append({"generation": generation+1, "evaluations": (generation+1)*population,
+                        "feasible": search.passed, "front": len(search.front.points),
+                        "hypervolume": search.front.hypervolume, "seconds": elapsed})
+    _csv(directory / "history.csv", history)
+    return history[-1]
+
+
+def _pareto(directory, space, search):
+    lo, hi = np.array([search.scales[k] for k in search.names]).T
+    table = np.column_stack((search.front.values*(hi-lo)+lo, search.front.points))
+    header = [*search.names, *(f"x{i}" for i in range(space.dimension))]
+    if isinstance(space, Architecture):
+        header.extend(f"value.{name}" for name, _, _ in space.parameters)
+        if len(table):
+            table = np.column_stack((table, *space.values(search.front.points).values()))
+    np.savetxt(directory / "pareto.csv", table, delimiter=",", header=",".join(header), comments="")
+
+
+def _verify(directory, front, archive, generations, verify, simulate, space, plants,
+            requirements, options, scoring):
+    summary = {}
+    x = front.shortlist(verify)
+    verified = Front(x[:0], front.values[:0])
+    passed, seconds = 0, 0.
+    if len(x):
+        path = directory / f"adaptive-{generations}-{verify}.npz"
+        fine = replace(options, harmonics=max(1500, options.harmonics),
+                       cuda_workspace_mib=max(1024, options.cuda_workspace_mib))
+        result, seconds = _recheck(path, space, x, requirements, plants, fine, "adaptive", scoring)
+        archive.update(space, x, result)
+        f, cv = scores(result, archive.names, archive.scales)
+        passed = int((cv == 0).sum())
+        verified = archive.fronts[space]
+    summary.update(rechecked=len(x), passed=passed, adaptive_hv=verified.hypervolume, adaptive_seconds=seconds)
+    if simulate:
+        summary.update(simulated=0, on_target=0)
+        if passed:
+            chosen = np.flatnonzero(cv == 0)
+            volume = np.prod(np.maximum(1. - f[chosen], 0.), axis=1)
+            chosen = chosen[np.argsort(-volume, kind="stable")[:simulate]]
+            path = directory / f"switching-{generations}-{verify}-{simulate}.csv"
+            count = _switching(path, space, x, chosen, plants, requirements, options, scoring["measurements"])
+            summary.update(simulated=len(chosen), on_target=count)
+    return summary
+
+
 def optimize(directory, problem: Problem, method, **budget):
     """Run an experiment with one shared measurement and objective definition at every fidelity."""
     return run(directory, problem.space, method, requirements=problem.requirements, plants=problem.plants,
@@ -113,7 +186,6 @@ def run(directory, space, method, *, population, generations, seed, requirements
     if not 0 <= simulate <= verify:
         raise ValueError("switching budget must be between zero and the adaptive verification budget")
     directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=resume)
     # Preserve the compact-form manifest for replay of pre-typed experiments.
     model = ({"feedback": space.feedback} if isinstance(space, Architecture) and space.shorthand
              else asdict(space))
@@ -125,41 +197,14 @@ def run(directory, space, method, *, population, generations, seed, requirements
                          **({"reference": "sensor-error-v2"} if isinstance(space, Architecture)
                             and space.error_feedback else {}),
                          **({"refine": refine, "radius": radius} if refine else {})}, indent=2)
-    manifest = directory / "config.json"
-    if manifest.exists():
-        if manifest.read_text() != config or (directory / f"{generations:06d}.npz").exists():
-            raise ValueError(f"{directory}: incompatible checkpoint or smaller budget")
-    else:
-        with manifest.open("x") as file:
-            file.write(config)
-    history, elapsed = [], 0.
-    for generation in range(generations):
-        path = directory / f"{generation:06d}.npz"
-        start = perf_counter()
-        x = search.ask()
-        if path.exists():
-            result, seconds = _load(path, x)
-            search.tell(x, result)
-        else:
-            result = evaluate(space, x, requirements=requirements, options=options, plants=global_plants, **scoring)
-            search.tell(x, result)
-            seconds = perf_counter() - start
-            _save(path, x, result, seconds)
-        stages["global"].update(space, x, result)
-        elapsed += seconds
-        history.append({"generation": generation+1, "evaluations": (generation+1)*population,
-                        "feasible": search.passed, "front": len(search.front.points),
-                        "hypervolume": search.front.hypervolume, "seconds": elapsed})
-    _csv(directory / "history.csv", history)
-    lo, hi = np.array([search.scales[k] for k in search.names]).T
-    table = np.column_stack((search.front.values*(hi-lo)+lo, search.front.points))
-    header = [*search.names, *(f"x{i}" for i in range(space.dimension))]
-    if isinstance(space, Architecture):
-        header.extend(f"value.{name}" for name, _, _ in space.parameters)
-        if len(table):
-            table = np.column_stack((table, *space.values(search.front.points).values()))
-    np.savetxt(directory / "pareto.csv", table, delimiter=",", header=",".join(header), comments="")
-    summary = {"order": space.order, "feedback": space.feedback, "seed": seed, "method": method, **history[-1]}
+    _checkpoint(directory, config, generations, resume)
+
+    def screen(x):
+        return evaluate(space, x, requirements=requirements, options=options, plants=global_plants, **scoring)
+
+    last = _search(directory, search, space, generations, population, stages["global"], screen)
+    _pareto(directory, space, search)
+    summary = {"order": space.order, "feedback": space.feedback, "seed": seed, "method": method, **last}
     front = search.front
     if refine:
         local = stages["local"]
@@ -176,28 +221,8 @@ def run(directory, space, method, *, population, generations, seed, requirements
         summary.update(local_evaluations=len(centers)*population, local_feasible=passes,
                        local_hv=front.hypervolume, local_seconds=seconds)
     if verify:
-        x = front.shortlist(verify)
-        verified = Front(x[:0], front.values[:0])
-        passed, seconds = 0, 0.
-        if len(x):
-            path = directory / f"adaptive-{generations}-{verify}.npz"
-            fine = replace(options, harmonics=max(1500, options.harmonics),
-                           cuda_workspace_mib=max(1024, options.cuda_workspace_mib))
-            result, seconds = _recheck(path, space, x, requirements, plants, fine, "adaptive", scoring)
-            stages["adaptive"].update(space, x, result)
-            f, cv = scores(result, stages["adaptive"].names, stages["adaptive"].scales)
-            passed = int((cv == 0).sum())
-            verified = stages["adaptive"].fronts[space]
-        summary.update(rechecked=len(x), passed=passed, adaptive_hv=verified.hypervolume, adaptive_seconds=seconds)
-        if simulate:
-            summary.update(simulated=0, on_target=0)
-            if passed:
-                chosen = np.flatnonzero(cv == 0)
-                volume = np.prod(np.maximum(1. - f[chosen], 0.), axis=1)
-                chosen = chosen[np.argsort(-volume, kind="stable")[:simulate]]
-                path = directory / f"switching-{generations}-{verify}-{simulate}.csv"
-                count = _switching(path, space, x, chosen, plants, requirements, options, measurements)
-                summary.update(simulated=len(chosen), on_target=count)
+        summary.update(_verify(directory, front, stages["adaptive"], generations, verify, simulate,
+                               space, plants, requirements, options, scoring))
     if archives is not None:
         for stage, archive in stages.items():
             if stage in archives:
