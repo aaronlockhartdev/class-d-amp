@@ -1,4 +1,4 @@
-"""Reproducible Sobol baseline: uv run --locked python -m optimizer --help."""
+"""Reproducible Sobol baseline: uv run --locked python -m socd.opt --help."""
 import argparse
 import csv
 import json

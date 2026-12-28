@@ -15,8 +15,8 @@ from pymoo.operators.crossover.sbx import SBX
 from pymoo.operators.selection.tournament import TournamentSelection
 
 from .screen import Evaluation
+from .study import METHODS
 
-METHODS = ("sobol", "nsga2", "nsga3", "moead", "gde3", "cmaes")
 # Shared physical scales, not per-run extrema. Smaller is better in every column.
 SCALES = {
     "thd_db": (-130., -60.), "imd_db": (-135., -60.),

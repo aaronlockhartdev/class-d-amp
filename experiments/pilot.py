@@ -4,9 +4,9 @@ from itertools import product
 
 import numpy as np
 
-from .screen import DEFAULT_OPTIONS, Requirements, evaluate
-from .space import NOMINAL, Plant, Space
-from .verify import switching
+from socd.opt.screen import DEFAULT_OPTIONS, Requirements, evaluate
+from socd.opt.space import NOMINAL, Plant, Space
+from socd.opt.verify import switching
 
 # First adaptive MOEA/D shortlist member, seed 231, 64 x 10 nominal search.
 PILOT = (.4897382631867338, .5241473937933147, .12497908146489226, .8964934811219181,

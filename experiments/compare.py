@@ -14,7 +14,7 @@ from reference_loops import (
 )
 from test_putzeys import figure2
 
-from . import DEFAULT_OPTIONS, Requirements, Space, evaluate
+from socd.opt import DEFAULT_OPTIONS, Requirements, Space, evaluate
 
 # Reproduce the original all-duty stability comparison.
 BASELINE = Requirements(stability_duty_range=(.05, .95))

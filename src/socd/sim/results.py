@@ -92,6 +92,25 @@ class Solutions:
     branches: list[Sweep]
     status: np.ndarray
 
+    def __repr__(self):
+        failed = self.status[self.status != SolveStatus.OK]
+        lines = [f"Detected branches: {len(self.branches)}   Non-OK samples: {failed.size}/{self.status.size}"]
+        if failed.size:
+            lines.append(", ".join(f"{SolveStatus(k).name}: {int((failed == k).sum())}" for k in np.unique(failed)))
+        for b in self.branches[:20]:
+            row = "" if self.status.ndim == 1 else f"row {b.loop_index}: "
+            lo, hi = b.duty_range
+            if lo == hi:
+                state = StabilityStatus(b.stability_status.item()).name
+                lines.append(f"{row}duty {lo:g}   {b.frequency_hz.item()/1000:.3f} kHz   {state}"
+                             f"   radius {b.spectral_radius.item():.5g}")
+            else:
+                lines.append(f"{row}duty {lo:g}–{hi:g}   {b.frequency_hz.min()/1000:.3f}–"
+                             f"{b.frequency_hz.max()/1000:.3f} kHz   {b.stable.sum()}/{b.duties.size} stable")
+        if len(self.branches) > 20:
+            lines.append("… see .branches for all modes")
+        return "\n".join(lines)
+
 
 @dataclass(frozen=True)
 class Diagnostics:
@@ -133,6 +152,30 @@ class Characteristics:
     has_competitor: Flag
     has_stable_competitor: Flag
     _feedback: tuple = field(repr=False)
+
+    def __repr__(self):
+        if np.ndim(self.converged):
+            return (f"Characteristics: {len(self.converged)} circuits, {np.sum(self.converged)} converged, "
+                    f"{np.sum(self.full_duty_coverage)} fully sampled, "
+                    f"{np.sum(self.selection_required)} require mode selection")
+        if self.selection_required:
+            return "Multiple idle modes: pass target_frequency_hz (CLI: --target-hz) to select one."
+        header = (f"Duty {self.duty_range[0]:g}–{self.duty_range[1]:g}   coverage: {self.full_duty_coverage}"
+                  f"   converged: {self.converged}\n")
+        if not self.full_duty_coverage:
+            if not self.diagnostics.refinement_complete:
+                return header + "Refinement budget exhausted. Increase max_evaluations or narrow the duty range."
+            failed = self.sweep.status[~self.sweep.valid]
+            return header + "Missing duty samples: " + ", ".join(SolveStatus(i).name for i in np.unique(failed))
+        radius = (f"Max spectral radius {self.max_spectral_radius:.5g} at duty "
+                  f"{self.worst_duty['max_spectral_radius']:.4g}" if np.isfinite(self.max_spectral_radius)
+                  else "Spectral radius unavailable")
+        return (header +
+                f"Idle {self.idle_frequency_hz/1000:.3f} kHz   range {self.min_frequency_hz/1000:.3f}–"
+                f"{self.max_frequency_hz/1000:.3f} kHz   competing mode: {self.has_competitor}\n"
+                f"Min audio loop gain {self.min_audio_loop_gain_db:.2f} dB   DC gain ripple "
+                f"{self.dc_gain_ripple_db:.2f} dB\n"
+                f"{radius}   {self.sweep.stable.sum()}/{self.sweep.duties.size} confirmed stable")
 
     def estimate_distortion(self, frequency_hz: float, amplitude: float, *, harmonics: int = 5,
                             bandwidth_hz: float | None = None) -> "Distortion":

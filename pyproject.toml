@@ -1,7 +1,7 @@
 [project]
 name = "socd"
 version = "0.1.0"
-description = "Simulation of self-oscillating Class-D amplifier loops"
+description = "Simulation and optimization of self-oscillating Class-D amplifiers"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
@@ -10,7 +10,11 @@ dependencies = [
     "scipy>=1.15",
 ]
 
+[project.scripts]
+socd = "socd.cli:main"
+
 [project.optional-dependencies]
+opt = ["cma>=4.4,<5", "moocore>=0.3,<0.4", "pymoo>=0.6.2,<0.7"]
 plot = ["matplotlib>=3.9"]
 cuda = [
     "cupy-cuda13x>=14,<15; sys_platform == 'linux' and platform_machine == 'x86_64'",
@@ -21,10 +25,3 @@ cuda = [
 [build-system]
 requires = ["uv_build>=0.7.12,<0.8.0"]
 build-backend = "uv_build"
-
-[dependency-groups]
-search = [
-    "cma>=4.4,<5",
-    "moocore>=0.3,<0.4",
-    "pymoo>=0.6.2,<0.7",
-]

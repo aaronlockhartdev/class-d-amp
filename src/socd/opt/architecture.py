@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy.stats import qmc
 
-from socd import Loop
+from socd.sim import Loop
 
 from ._shorthand import parse
 from .controller import Controller, _Pair, degree, layout, physical

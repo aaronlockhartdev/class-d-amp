@@ -16,7 +16,7 @@ from scipy.signal import tf2ss
 from test_putzeys import figure2
 from test_stability import perturbed_radius
 
-from socd import Amplifier, Loop, SolverOptions, SolveStatus, TransientStatus
+from socd.sim import Amplifier, Loop, SolverOptions, SolveStatus, TransientStatus
 
 
 class StateSpaceTests(unittest.TestCase):

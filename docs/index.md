@@ -3,6 +3,10 @@
 From a checkout, run `uv sync --locked` (Python 3.13), then `uv run python`.
 Numba compiles the numerical kernels on first use. No GPU or circuit parser is needed.
 
+Import models from `socd.sim`, design tools from `socd.opt` and plots from
+`socd.plot`. See [running a study](cli.md) for the command line, progress
+monitoring and retrieving saved designs.
+
 ## Which model do I need?
 
 - Have poles and zeros or a single-input feedback
@@ -21,7 +25,7 @@ Do **not** include the comparator inversion or the propagation delay in the
 rational path. Use rad/s for roots; the delay is a separate argument in seconds.
 
 ```python
-from socd import Loop, SolveStatus
+from socd.sim import Loop, SolveStatus
 
 zeros = [-710005.32946, -347919.68829]
 poles = [-2120289.52420, -261982.67514, -183823.52941+123403.88113j, -183823.52941-123403.88113j]
@@ -83,7 +87,7 @@ estimates near the ends remain sensitive to harmonic count.
 ## Compare corners
 
 ```python
-from socd import SolverOptions
+from socd.sim import SolverOptions
 
 batch = Loop.from_zpk(zeros, poles, gain, delay=[150e-9, 160e-9])
 results = batch.characterize((0.1, 0.9), mode="screen", options=SolverOptions(frequency_points=256))

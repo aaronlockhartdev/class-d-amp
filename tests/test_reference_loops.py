@@ -16,7 +16,7 @@ from reference_loops import (
 )
 from test_putzeys import BAND, periodic_voltage
 
-from socd import SolverOptions, SolveStatus
+from socd.sim import SolverOptions, SolveStatus
 
 
 class ReferenceLoopTests(unittest.TestCase):

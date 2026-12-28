@@ -7,12 +7,12 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
-from optimizer import Architecture, Evaluation, Plant, Requirements, Space
+from socd.opt import Architecture, Evaluation, Plant, Requirements, Space
 
 if find_spec("pymoo"):
-    from optimizer.archive import Archive
-    from optimizer.benchmark import run, schedule
-    from optimizer.search import METHODS, SCALES, Front, Search, scores
+    from socd.opt.archive import Archive
+    from socd.opt.benchmark import run, schedule
+    from socd.opt.search import METHODS, SCALES, Front, Search, scores
 
 
 def synthetic(space, points, **kwargs):
@@ -26,7 +26,7 @@ def synthetic(space, points, **kwargs):
     return Evaluation(objectives, {"limit": a + b - 1.5}, diagnostics)
 
 
-@unittest.skipUnless(find_spec("pymoo"), "requires the search dependency group")
+@unittest.skipUnless(find_spec("pymoo"), "requires the opt extra")
 class AlgorithmTests(unittest.TestCase):
     def test_streams_overlap_but_results_keep_submission_order(self):
         ready = Barrier(4, timeout=5)
@@ -102,7 +102,7 @@ class AlgorithmTests(unittest.TestCase):
         np.testing.assert_array_equal(front.shortlist(1), [[3]])
 
     def test_resume_only_evaluates_new_batches(self):
-        with TemporaryDirectory() as tmp, patch("optimizer.benchmark.evaluate", side_effect=synthetic) as evaluate:
+        with TemporaryDirectory() as tmp, patch("socd.opt.benchmark.evaluate", side_effect=synthetic) as evaluate:
             for method in METHODS:
                 folder = Path(tmp) / method
                 kwargs = {"space": Space(3), "method": method, "population": 16, "seed": 229,
@@ -124,7 +124,7 @@ class AlgorithmTests(unittest.TestCase):
     def test_switching_requires_adaptive_passes_and_all_corners(self):
         kwargs = {"space": Space(3), "method": "sobol", "population": 16, "generations": 1, "seed": 229,
                   "requirements": Requirements(), "plants": (Plant(), Plant(8.)), "verify": 3, "simulate": 1}
-        with TemporaryDirectory() as tmp, patch("optimizer.benchmark.switching") as check:
+        with TemporaryDirectory() as tmp, patch("socd.opt.benchmark.switching") as check:
             folder = Path(tmp) / "run"
             check.side_effect = [{"status": "ok"}, {"status": "off_target"}]
             summary = run(folder, **kwargs)
@@ -163,7 +163,7 @@ class AlgorithmTests(unittest.TestCase):
         plants = (Plant(), Plant(6.))
         kwargs = {"space": space, "method": "moead", "population": 16, "generations": 2, "seed": 229,
                   "requirements": Requirements(), "plants": plants, "refine": 2, "verify": 4}
-        with TemporaryDirectory() as tmp, patch("optimizer.benchmark.evaluate", side_effect=synthetic) as check:
+        with TemporaryDirectory() as tmp, patch("socd.opt.benchmark.evaluate", side_effect=synthetic) as check:
             folder = Path(tmp) / "run"
             archives = {}
             summary = run(folder, archives=archives, **kwargs)
@@ -192,7 +192,7 @@ class AlgorithmTests(unittest.TestCase):
             result.constraints["limit"][:] = np.nan
             return result
 
-        with TemporaryDirectory() as tmp, patch("optimizer.benchmark.evaluate", side_effect=failed) as check:
+        with TemporaryDirectory() as tmp, patch("socd.opt.benchmark.evaluate", side_effect=failed) as check:
             summary = run(Path(tmp)/"empty", Space(3), "sobol", population=16, generations=1, seed=1,
                           requirements=Requirements(), refine=2, verify=3, simulate=1)
             self.assertEqual(check.call_count, 1)
@@ -200,7 +200,7 @@ class AlgorithmTests(unittest.TestCase):
             self.assertEqual(summary["simulated"], 0)
 
     def test_multi_plant_search(self):
-        from optimizer import evaluate
+        from socd.opt import evaluate
 
         search = Search(Space(3), "nsga3", population=16, corners=True)
         points = search.ask()

@@ -5,7 +5,7 @@ switching times. It doesn't require a periodic solution, a search band or a
 fixed timestep. Use it to test startup, disturbances and overload recovery.
 
 ```python
-from socd import Loop, TransientStatus
+from socd.sim import Loop, TransientStatus
 
 loop = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
 trace = loop.transient(100e-6)
@@ -70,7 +70,7 @@ Use one shared initial condition or a list with one per row; the excitation
 schedule and duration are shared.
 
 ```python
-from socd import Loop, TransientStatus
+from socd.sim import Loop, TransientStatus
 
 loop = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
 branch, = loop.solve([0.3, 0.5]).branches
@@ -130,7 +130,7 @@ mode enumeration. Here the first scenario tests startup, the second
 applies an overload after 0.5 ms and releases it at 1 ms:
 
 ```python
-from socd import Amplifier, TransientStatus
+from socd.sim import Amplifier, TransientStatus
 
 amp = Amplifier([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6)
 screen = amp.loop.characterize(mode="screen", duty_range=(.1, .9))
@@ -149,7 +149,7 @@ installed circuit or a hardware model with overload protection.
 ```sh
 PYTHONPATH=tests uv run --locked python - <<'PY'
 from reference_loops import NCORE, direct_input
-from socd import TransientStatus
+from socd.sim import TransientStatus
 
 amp = direct_input(NCORE)  # Explicit comparator injection and bridge measurement
 trace = amp.transient(2e-3, input_voltage=[(0., 0.), (0.5e-3, 2.), (1e-3, 0.)])

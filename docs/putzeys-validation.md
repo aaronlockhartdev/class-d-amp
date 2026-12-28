@@ -59,7 +59,7 @@ The fit script (`tests/fit_loops.py`) prints parameters without overwriting fixt
 ```sh
 PYTHONPATH=tests uv run --locked python - <<'PY'
 from reference_loops import AES_SECOND, fixture_loop, reconstructed
-from socd import SolverOptions
+from socd.sim import SolverOptions
 
 loop = fixture_loop(*reconstructed(AES_SECOND))
 r, = loop.solve([0.1, 0.2, 0.3, 0.5], options=SolverOptions(harmonics=400)).branches

@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from optimizer import Architecture, Plant, evaluate
+from socd.opt import Architecture, Plant, evaluate
 
 
 def frequency(x):
@@ -136,7 +136,7 @@ class ArchitectureTests(unittest.TestCase):
                                    expected*np.exp(-s*150e-9), rtol=1e-9)
 
     def test_unresolved_pencil_only_rejects_affected_rows(self):
-        from socd import Loop
+        from socd.sim import Loop
 
         space = Architecture("v-r-r+i-r-r")
         points = space.sobol(2, 111)

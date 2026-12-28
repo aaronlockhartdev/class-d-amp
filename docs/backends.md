@@ -139,7 +139,7 @@ GPU tests are opt-in and fail rather than skip when requested without CUDA.
 ## Boundary for a new implementation
 
 The private `Backend` protocol and module registry live in
-`src/socd/_backends/__init__.py`. Register a module there, not in `Loop`.
+`src/socd/sim/_backends/__init__.py`. Register a module there, not in `Loop`.
 Load device dependencies only inside that backend. Do not silently switch
 backends when the requested device is unavailable.
 
@@ -191,7 +191,7 @@ from timeit import repeat
 
 import numpy as np
 from reference_loops import AES_SECOND, fixture_loop, reconstructed
-from socd import Loop, SolverOptions
+from socd.sim import Loop, SolverOptions
 
 x = np.linspace(-1, 1, 128)
 loop = fixture_loop(*reconstructed(AES_SECOND))
@@ -268,7 +268,7 @@ From a checkout with `experiments/convergence.py`
 checkpoints, replay generation 1 and 64 of the seed-231 NSGA-II runs:
 
 ```sh
-uv run --locked --group search --extra cuda python -m experiments.performance runs --backend cuda
+uv run --locked --extra opt --extra cuda python -m experiments.performance runs --backend cuda
 ```
 
 Omit both CUDA flags for CPU. The benchmark checks feasibility and all

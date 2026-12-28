@@ -12,7 +12,7 @@ The test circuits are not part of the installed package.
 ```sh
 PYTHONPATH=tests uv run --locked python - <<'PY'
 from reference_loops import NCORE, fixture_loop, reconstructed
-from socd import SolverOptions, StabilityStatus
+from socd.sim import SolverOptions, StabilityStatus
 
 loop = fixture_loop(*reconstructed(NCORE))
 for result in loop.solve(options=SolverOptions(harmonics=400)).branches:

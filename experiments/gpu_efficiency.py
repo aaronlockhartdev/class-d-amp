@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-from optimizer import DEFAULT_OPTIONS
-from optimizer.benchmark import _load, optimize
+from socd.opt import DEFAULT_OPTIONS
+from socd.opt.benchmark import _load, optimize
 
 from .convergence import study
 from .performance import _check
@@ -91,7 +91,7 @@ def live(problem, options, joules):
 def bench(problem, batches, options, workers, pipeline, repeats, joules):
     import cupy as cp
 
-    from socd._backends import cuda
+    from socd.sim._backends import cuda
 
     scan = cuda.scan
     lock = Lock()

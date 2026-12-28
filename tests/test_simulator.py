@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 from reference_loops import fixture_loop
 
-from socd import Loop, SolverOptions, SolveStatus, StabilityStatus
+from socd.sim import Loop, SolverOptions, SolveStatus, StabilityStatus
 
 # LC filter and fbn_example from ac7bc18:JupyterLab/linear_func.ipynb.
 NUMERATOR = [0.18, 7.7088e-7, 7.2867168e-13]

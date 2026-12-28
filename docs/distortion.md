@@ -12,7 +12,7 @@ it possible to compare both methods on the same signal. For a filtered
 output, the filter acts differently on the fundamental and each product.
 
 ```python
-from socd import Amplifier
+from socd.sim import Amplifier
 
 amp = Amplifier([[-2e6, 0], [1e6, -1e6]], [[2e6, 0], [0, 0]],
                 [[0, 1], [0, 0]], [[0, -1], [1, 0]], delay=300e-9)

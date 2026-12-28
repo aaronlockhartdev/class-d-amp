@@ -7,9 +7,9 @@ from time import perf_counter
 
 import numpy as np
 
-from optimizer import DEFAULT_OPTIONS
-from optimizer.benchmark import _load
-from optimizer.verify import switching
+from socd.opt import DEFAULT_OPTIONS
+from socd.opt.benchmark import _load
+from socd.opt.verify import switching
 
 from .convergence import study
 

@@ -39,7 +39,7 @@ def direct_input(parameters, delay_factor=1.):
     """Explicit comparator injection; measure the bridge, not a presumed LC output."""
     from scipy.signal import tf2ss
 
-    from socd import Amplifier
+    from socd.sim import Amplifier
 
     num, den, delay = reconstructed(parameters)
     w = 2*np.pi*50e3
@@ -49,7 +49,7 @@ def direct_input(parameters, delay_factor=1.):
 
 def fixture_loop(numerator, denominator, delay=0.):
     """Import historical ascending-coefficient fixtures; pad unequal orders."""
-    from socd import Loop
+    from socd.sim import Loop
 
     def convert(values):
         values = np.array(values)
@@ -68,7 +68,7 @@ def fixture_loop(numerator, denominator, delay=0.):
 
 def cascade(order):
     """Independent first-order state cascade and its product, spanning 1 kHz–4 MHz."""
-    from socd import Loop
+    from socd.sim import Loop
 
     rates = 2*np.pi*np.geomspace(1e3, 4e6, order - 2)
     zeros = 1.05*rates

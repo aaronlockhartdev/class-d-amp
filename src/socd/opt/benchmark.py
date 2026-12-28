@@ -1,4 +1,4 @@
-"""Equal-budget comparison: uv run --group search python -m optimizer.benchmark --help."""
+"""Equal-budget comparison: uv run --extra opt python -m socd.opt.benchmark --help."""
 import argparse
 import csv
 import json
@@ -105,7 +105,7 @@ def _checkpoint(directory, config, generations, resume):
             file.write(config)
 
 
-def _search(directory, search, space, generations, population, archive, evaluate_batch):
+def _search(directory, search, space, generations, population, archive, evaluate_batch, progress):
     history, elapsed = [], 0.
     for generation in range(generations):
         path = directory / f"{generation:06d}.npz"
@@ -124,6 +124,8 @@ def _search(directory, search, space, generations, population, archive, evaluate
         history.append({"generation": generation+1, "evaluations": (generation+1)*population,
                         "feasible": search.passed, "front": len(search.front.points),
                         "hypervolume": search.front.hypervolume, "seconds": elapsed})
+        if progress is not None:
+            progress("screen", history[-1])
     _csv(directory / "history.csv", history)
     return history[-1]
 
@@ -136,11 +138,13 @@ def _pareto(directory, space, search):
         header.extend(f"value.{name}" for name, _, _ in space.parameters)
         if len(table):
             table = np.column_stack((table, *space.values(search.front.points).values()))
-    np.savetxt(directory / "pareto.csv", table, delimiter=",", header=",".join(header), comments="")
+    temp = directory / "pareto.tmp"
+    np.savetxt(temp, table, delimiter=",", header=",".join(header), comments="")
+    temp.replace(directory / "pareto.csv")
 
 
 def _verify(directory, front, archive, generations, verify, simulate, space, plants,
-            requirements, options, scoring):
+            requirements, options, scoring, progress):
     summary = {}
     x = front.shortlist(verify)
     verified = Front(x[:0], front.values[:0])
@@ -161,6 +165,8 @@ def _verify(directory, front, archive, generations, verify, simulate, space, pla
             chosen = np.flatnonzero(cv == 0)
             volume = np.prod(np.maximum(1. - f[chosen], 0.), axis=1)
             chosen = chosen[np.argsort(-volume, kind="stable")[:simulate]]
+            if progress:
+                progress("switching", summary)
             path = directory / f"switching-{generations}-{verify}-{simulate}.csv"
             count = _switching(path, space, x, chosen, plants, requirements, options, scoring["measurements"])
             summary.update(simulated=len(chosen), on_target=count)
@@ -175,7 +181,7 @@ def optimize(directory, problem: Problem, method, **budget):
 
 def run(directory, space, method, *, population, generations, seed, requirements, options=DEFAULT_OPTIONS,
         plants=(NOMINAL,), resume=False, verify=0, simulate=0, refine=0, radius=.04, archives=None,
-        measurements=DEFAULT_TESTS, objectives=None):
+        measurements=DEFAULT_TESTS, objectives=None, progress=None):
     """Replay completed batches without simulation. Extend only the generation count."""
     if refine < 0 or not 0 < radius <= 1:
         raise ValueError("need nonnegative refinement count and radius in (0, 1]")
@@ -209,7 +215,7 @@ def run(directory, space, method, *, population, generations, seed, requirements
     def screen(x):
         return evaluate(space, x, requirements=requirements, options=options, plants=global_plants, **scoring)
 
-    last = _search(directory, search, space, generations, population, stages["global"], screen)
+    last = _search(directory, search, space, generations, population, stages["global"], screen, progress)
     _pareto(directory, space, search)
     summary = {"order": space.order, "feedback": space.feedback, "seed": seed, "method": method, **last}
     front = search.front
@@ -228,8 +234,10 @@ def run(directory, space, method, *, population, generations, seed, requirements
         summary.update(local_evaluations=len(centers)*population, local_feasible=passes,
                        local_hv=front.hypervolume, local_seconds=seconds)
     if verify:
+        if progress:
+            progress("adaptive", last)
         summary.update(_verify(directory, front, stages["adaptive"], generations, verify, simulate,
-                               space, plants, requirements, options, scoring))
+                               space, plants, requirements, options, scoring, progress))
     if archives is not None:
         _merge(archives, stages)
     return summary

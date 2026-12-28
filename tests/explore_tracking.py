@@ -9,7 +9,7 @@ import numpy as np
 from explore_recovery import CORNERS, advance, amplifier, plant_matrices
 from reference_loops import AES_FIRST, AES_SECOND, NCORE
 
-from socd import TransientStatus
+from socd.sim import TransientStatus
 
 MODELS = {"AES1": AES_FIRST, "AES2": AES_SECOND, "Ncore": NCORE}
 GAP, HOLD, GUARD = 8e-6, 20e-6, 200e-9

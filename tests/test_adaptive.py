@@ -6,9 +6,9 @@ import numpy as np
 from reference_loops import fixture_loop
 from test_simulator import DELAY, DENOMINATOR, LOOP, NUMERATOR
 
-from socd import SolverOptions, SolveStatus
-from socd._backends.cpu.frequency import _estimated_margin
-from socd._backends.cpu.scan import _landmarks
+from socd.sim import SolverOptions, SolveStatus
+from socd.sim._backends.cpu.frequency import _estimated_margin
+from socd.sim._backends.cpu.scan import _landmarks
 
 BAND = (1e3, 1e6)
 

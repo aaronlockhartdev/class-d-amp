@@ -23,7 +23,7 @@ changing the sensing network. It illustrates the model, not a hardware design.
 
 ```python
 import numpy as np
-from socd import Amplifier, Loop
+from socd.sim import Amplifier, Loop
 
 L, C = 30e-6, 680e-9
 loads = [2., 4., 8.]
@@ -79,7 +79,7 @@ unit before converting. SciPy expects descending powers. For example, using
 ```python
 import numpy as np
 from scipy.signal import tf2zpk
-from socd import Loop
+from socd.sim import Loop
 
 num, den = np.array([1.]), np.array([1., 10e-6])
 w = 1e5

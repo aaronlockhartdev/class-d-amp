@@ -49,3 +49,5 @@ Temporary Items
 # End of https://www.toptal.com/developers/gitignore/api/macos
 
 dist
+runs/
+__marimo__/

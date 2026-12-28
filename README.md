@@ -1,17 +1,38 @@
 # socd
 
-Simulation of self-oscillating Class-D amplifiers based on
+Simulation and optimization of self-oscillating Class-D amplifiers based on
 [Bruno Putzeys’ harmonic analysis](https://www.hypex.nl/media/3f/62/4a/1682342035/Globally%20modulated%20self-oscillating%20amplifier.pdf).
-Use Python 3.13 and `uv sync --locked` for CPU (NumPy, Numba and SciPy).
-For experimental [CUDA acceleration](docs/backends.md) on Linux x86-64,
-install with `uv sync --locked --extra cuda` and pass `options=SolverOptions(backend="cuda")` to `solve` or `characterize`.
+
+One distribution, one `socd` command. Use Python 3.13. From a checkout:
+
+```sh
+uv sync --locked --extra opt --extra plot
+source .venv/bin/activate
+socd sim examples/simulation/modes.py
+socd sim examples/simulation/loop.py --range .1 .9 --plot sweep.svg
+socd opt describe examples/optimization/lead.py
+socd opt run examples/optimization/lead.py
+socd opt report runs/lead
+```
+
+- `socd.sim` — simulation (NumPy, Numba, SciPy). No extras required.
+- `socd.opt` — design spaces and studies. Install the `opt` extra for searches.
+- `socd.plot` — Matplotlib views of existing results with the `plot` extra.
+- [CUDA](docs/backends.md) — optional `cuda` extra on Linux x86-64.
+  Use `--backend cuda` or pass `SolverOptions(backend="cuda")` to an analysis.
+
+[CLI and saved runs](docs/cli.md) · [Examples](examples/README.md) · [Research](experiments/README.md)
+
+**Migration:** import simulation types from `socd.sim` instead of `socd`, and
+search types from `socd.opt` instead of `optimizer`. The former `search` dependency
+group is now the `opt` extra. Only run Python model and study files you trust.
 
 ## Feedback only: `Loop`
 
 Use `Loop` for mode discovery, stability and optimization without specifying audio wiring.
 
 ```python
-from socd import Loop, SolverOptions
+from socd.sim import Loop, SolverOptions
 
 zeros = [-710005.32946, -347919.68829]
 poles = [-2120289.52420, -261982.67514, -183823.52941+123403.88113j, -183823.52941-123403.88113j]
@@ -51,7 +72,7 @@ Supply **one** state-space model with inputs [bridge, audio] and outputs
 No audio wiring is inferred from a transfer function.
 
 ```python
-from socd import Amplifier
+from socd.sim import Amplifier
 
 # x' = 1e5 (bridge - x), error = x - input, measured output = x
 amp = Amplifier([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6)
@@ -74,45 +95,25 @@ pair = amp.imd((19000, 20000), (.1, .1), bandwidth_hz=22000)
   startup or recovery against a known stable target on CPU. Pass
   `result.sweep` to reuse the selected idle mode without a fixed-input search.
 
-## Feedback search experiments
+## Feedback search
 
-For new designs use [typed controllers and named parameters](optimizer/README.md#python-experiments).
-Preview a shorthand model without running a search:
+Define a [typed problem](docs/optimization.md#python-experiments) in Python.
+The [lead example](examples/optimization/lead.py) compares Sobol and NSGA-II.
+Follow it in another terminal with `socd opt watch runs/lead`. Use
+`socd opt resume runs/lead` after interruption. Inspect saved results without
+re-executing the original file:
 
-```bash
-uv run --locked --group search python -m optimizer.benchmark --describe \
-  --architecture 'voltage: poles=origin,real zeros=real,real + current: poles=pair zeros=real'
+```python
+from socd.opt import Run
+
+run = Run.open("runs/lead")
+for candidate in run.finalists():
+    print(candidate.id, candidate.parameters, candidate.metrics, candidate.switching)
 ```
 
-The [convergence study](experiments/README.md) varies algorithm, seed and
-evaluation budget without changing the circuit family or scoring rules.
-
-From the repository root, `uv run --locked python -m optimizer --orders 3 5 --power 5`
-screens paired Sobol populations with voltage-only and mixed feedback. The
-[search package](optimizer/README.md) is separate from the `socd` wheel.
-Compare six search methods with a shared initial population and evaluation budget:
-
-```bash
-uv run --locked --group search python -m optimizer.benchmark runs --orders 5 --verify 6
-```
-
-Each run saves resumable batches and a Pareto CSV. Repeat `--corner` with
-JSON plant overrides to optimize across loads and tolerances. Add `--switching 1`
-to simulate the top adaptive pass at every plant, including startup and clipping
-checks. See the [order-10 study](optimizer/README.md#order-10-robustness-study).
-
-Use `--architecture v-ir-rr` for a [driven error integrator](optimizer/README.md#error-integrators).
-Use `amp.characterize()` for its duty sweep: `amp.loop` deliberately disconnects
-the reference, so its integrator would drift off idle.
-Use [state feedback links](optimizer/README.md#controller-state-links) to tune
-local damping or couple integrators across paths. `amp.minimality()` reports
-hidden modes and free DC offsets without removing any states.
-
-Compare [independent sensor paths and freely placed roots](optimizer/README.md#free-pole-zero-and-sensor-structures)
-with `--architecture v-r-r+i-r-r`. Add `--refine 3` to search nominally first,
-then test neighborhoods of up to three parents across all corners. The
-[combined archives](optimizer/README.md#global-search-local-refinement-and-order)
-minimize loop order alongside performance and retain distinct behavioral niches.
+Screen and adaptive estimates are distinct from switching simulations. The
+[interactive explorer](examples/optimization/explorer.py) displays both.
+[Research experiments](experiments/README.md) remain standalone, not built-in commands.
 
 ## Plotting
 
@@ -129,6 +130,6 @@ Install `uv sync --locked --extra plot` for [Matplotlib views](docs/plotting.md)
 [Getting started](docs/index.md) · [API reference](docs/api.md) ·
 [Switching stability](docs/stability.md) · [Putzeys validation](docs/putzeys-validation.md)
 
-Run tests with `uv run --locked python -W error -m unittest discover -s tests`.
+Run all CPU tests with `uv run --locked --extra opt --extra plot python -W error -m unittest discover -s tests`.
 Preview the MkDocs site with `uvx mkdocs@1.6.1 serve` or build it with
 `uvx mkdocs@1.6.1 build --strict`.

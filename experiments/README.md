@@ -1,6 +1,6 @@
 # Feedback search experiments
 
-The simulator evaluates a model. The [optimizer](../optimizer/README.md#python-experiments)
+The simulator evaluates a model. The [optimizer](../docs/optimization.md#python-experiments)
 searches the supplied space. An experiment chooses the space, plant, test
 conditions, objectives, constraints, algorithms and budget. See `study()` in
 [convergence.py](convergence.py) for a complete problem definition.
@@ -9,11 +9,11 @@ conditions, objectives, constraints, algorithms and budget. See `study()` in
 
 ```sh
 # First checkpoint on CPU. Use a new output directory.
-uv run --locked --group search python -m experiments.convergence pilot --budget 512
+uv run --locked --extra opt python -m experiments.convergence pilot --budget 512
 # Full study on a CUDA machine. Add --resume after interruption.
-uv run --locked --group search --extra cuda python -m experiments.convergence runs --backend cuda
+uv run --locked --extra opt --extra cuda python -m experiments.convergence runs --backend cuda
 # Rebuild the reports from a run directory without simulating.
-uv run --locked --group search python -m experiments.convergence runs --report-only
+uv run --locked --extra opt python -m experiments.convergence runs --report-only
 ```
 
 Compare Sobol, NSGA-II, MOEA/D and CMA-ES at total orders 3, 6 and 10,
@@ -30,7 +30,7 @@ Budgets still run in sequence. The time columns measure elapsed time per
 search, including contention; don't sum them or compare rates across
 different concurrency settings as if they measured dedicated GPU time.
 
-- Use the restricted post-filter voltage family from the [order-10 pilot](../optimizer/README.md#order-10-robustness-study),
+- Use the restricted post-filter voltage family from the [order-10 pilot](../docs/optimization.md#order-10-robustness-study),
   30 µH, 680 nF, 4 Ω and 150 ns delay. This measures search efficiency
   within one family, not the limits of arbitrary transfer functions.
 - Require 400–600 kHz idle, a valid converged branch over 5–95% duty and
@@ -63,8 +63,8 @@ thread with its own nonblocking CUDA stream, not a separate GPU context.
 
 ```sh
 export OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=8
-uv run --locked --group search --extra cuda python -m experiments.gpu_efficiency runs
-uv run --locked --group search --extra cuda python -m experiments.gpu_efficiency --live --order 10
+uv run --locked --extra opt --extra cuda python -m experiments.gpu_efficiency runs
+uv run --locked --extra opt --extra cuda python -m experiments.gpu_efficiency --live --order 10
 ```
 
 The first command replays NSGA-II generations 63 and 64 for seeds 229–232,

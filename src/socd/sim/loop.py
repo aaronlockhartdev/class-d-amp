@@ -83,6 +83,12 @@ class Loop(_DutyAnalysis):
     _single: bool
     _systems: tuple[Matrix | None, ...]
 
+    def __repr__(self):
+        if not self._single:
+            return f"Loop batch: {len(self.delay)} circuits"
+        poles = self.poles[np.isfinite(self.poles)]
+        return (f"Loop: poles={poles.size}, zeros={np.isfinite(self.zeros).sum()}, "
+                f"delay {float(self.delay)*1e9:g} ns, open-loop stable: {bool(np.all(poles.real < 0))}")
     def __init__(self, A: ArrayLike, B: ArrayLike, C: ArrayLike, D: ArrayLike = 0., delay: ArrayLike = 0.):
         """SISO state space x' = Ax + Bu, feedback = Cx + Du. Preserve all states."""
         systems, batch = realizations(A, B, C, D, ports=1)

@@ -34,7 +34,7 @@ pad shorter root rows with trailing `np.inf`. Do not pad root vectors
 with zeros: that adds actual roots at the origin.
 
 ```python
-from socd import Loop
+from socd.sim import Loop
 
 # Two pole sets, shared zero, individual gains and shared delay.
 loops = Loop.from_zpk([-1e5], [[-2e5, -3e5], [-3e5, -4e5]], [1e5, 2e5], 160e-9)
@@ -54,7 +54,7 @@ frequency or a vector in Hz. A batch adds a leading circuit axis. This is not
 the closed-loop audio response or the feedback path multiplied by modulator gain.
 
 ```python
-from socd import Loop, SolveStatus
+from socd.sim import Loop, SolveStatus
 
 # An integrator and instantaneous positive feedback (Figure 4).
 loop = Loop([[0.]], [1e6], [1.], D=-1.)
@@ -94,7 +94,7 @@ which capacitors the paths share or how a saved state excites those paths.
 There is no `Amplifier.from_tf` or `Amplifier.from_zpk`.
 
 ```python
-from socd import Amplifier
+from socd.sim import Amplifier
 
 # Direct reference injection, one RC state shared by feedback and measurement.
 amp = Amplifier([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6)
@@ -126,7 +126,7 @@ analysis, such as `duty_range` and `max_evaluations`, stay on that method.
 
 ```python
 from dataclasses import replace
-from socd import Loop, SolverOptions
+from socd.sim import Loop, SolverOptions
 
 loop = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
 quick = SolverOptions(harmonics=200, frequency_points=256)
@@ -250,7 +250,7 @@ the equilibrium is not isolated and is reported as unresolved.
 Example with a normalized error integrator:
 
 ```python
-from socd import Amplifier, Outcome
+from socd.sim import Amplifier, Outcome
 
 amp = Amplifier([[0]], [[1e6, -1e6]], [[1], [0]], [[-1, 0], [1, 0]])
 solutions = amp.solve(input_voltage=0.5)
@@ -270,7 +270,7 @@ along these directions as the same switching mode.
 
 ```python
 import numpy as np
-from socd import Amplifier, StabilityStatus
+from socd.sim import Amplifier, StabilityStatus
 
 amp = Amplifier(np.zeros((2, 2)), [[1e6, -1e6], [1e6, -1e6]],
                 [[.5, .5], [0, 0]], [[-1, 0], [1, 0]])

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from optimizer import (
+from socd.opt import (
     Architecture,
     ComplexPolePair,
     ComplexZeroPair,
@@ -24,8 +24,8 @@ from optimizer import (
     Space,
     evaluate,
 )
-from optimizer.verify import switching
-from socd import Loop
+from socd.opt.verify import switching
+from socd.sim import Loop
 
 
 class ControllerTests(unittest.TestCase):
@@ -131,11 +131,11 @@ class ProblemTests(unittest.TestCase):
         self.assertEqual(measured["status"], "ok")
         self.assertNotEqual(measured["thd_db"], switching(problem.space, x[0], Plant(), problem.requirements)["thd_db"])
 
-    @unittest.skipUnless(find_spec("pymoo"), "requires the search dependency group")
+    @unittest.skipUnless(find_spec("pymoo"), "requires the opt extra")
     def test_two_objectives_replay_and_physical_export(self):
         from experiments.convergence import METHODS, finalists, report, study, summarize
-        from optimizer.benchmark import optimize
-        from optimizer.search import scores
+        from socd.opt.benchmark import optimize
+        from socd.opt.search import scores
 
         space = Architecture.from_paths(Controller(poles=[RealPole(Range(220e3, 660e3, "pole"))],
                                                    zeros=[RealZero(Range(60e3, 210e3))]))

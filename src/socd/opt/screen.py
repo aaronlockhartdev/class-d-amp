@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from socd import SolverOptions, StabilityStatus
+from socd.sim import SolverOptions, StabilityStatus
 
 from .space import NOMINAL
 

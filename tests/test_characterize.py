@@ -4,8 +4,8 @@ import numpy as np
 from reference_loops import NCORE, fixture_loop, reconstructed
 from test_simulator import DELAY, DENOMINATOR, LOOP, NUMERATOR
 
-from socd import SolverOptions, SolveStatus, StabilityStatus
-from socd._backends.cpu.frequency import _estimated_margin
+from socd.sim import SolverOptions, SolveStatus, StabilityStatus
+from socd.sim._backends.cpu.frequency import _estimated_margin
 
 
 class CharacterizationTests(unittest.TestCase):

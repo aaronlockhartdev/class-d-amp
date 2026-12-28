@@ -30,6 +30,8 @@ class Amplifier(_DutyAnalysis):
     loop: Loop
     _systems: tuple[Matrix, ...]
 
+    def __repr__(self):
+        return f"Amplifier({self.loop!r})"
     def __init__(self, A: ArrayLike, B: ArrayLike, C: ArrayLike, D: ArrayLike, delay: ArrayLike = 0.):
         systems, batch = realizations(A, B, C, D, ports=2)
         loop = Loop._feedback(systems, batch, delay)

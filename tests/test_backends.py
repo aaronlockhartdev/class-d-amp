@@ -5,11 +5,11 @@ from unittest.mock import Mock, patch
 import numpy as np
 from test_simulator import LOOP
 
-from socd import SolverOptions
-from socd._backends import BACKENDS, cpu
-from socd._backends.cpu.frequency import frequency_metrics
-from socd._backends.cpu.harmonics import _edge_grid
-from socd._backends.cpu.scan import _prepare
+from socd.sim import SolverOptions
+from socd.sim._backends import BACKENDS, cpu
+from socd.sim._backends.cpu.frequency import frequency_metrics
+from socd.sim._backends.cpu.harmonics import _edge_grid
+from socd.sim._backends.cpu.scan import _prepare
 
 
 class BackendTests(unittest.TestCase):

@@ -1,8 +1,8 @@
 # Nominal feedback search
 
-Run from the checkout, not from an installed `socd` wheel. The [algorithm
-benchmark](#algorithm-benchmark) needs the `search` dependency group. The
-screening evaluator and Sobol baseline don't.
+Start with the [study CLI](cli.md) for persistent runs. Install `socd[opt]` for
+search algorithms. The low-level screening evaluator requires no extras.
+The advanced benchmark commands below use their own checkpoint layout.
 
 ## Python experiments
 
@@ -12,7 +12,7 @@ object (or its explicit name) to share a coordinate. Separate unnamed ranges
 with identical bounds are independent. Frequencies are in Hz, not rad/s.
 
 ```python
-from optimizer import (
+from socd.opt import (
     Architecture, Controller, Measurements, Objective, Plant, Problem,
     Range, RealPole, RealZero, Requirements,
 )
@@ -37,10 +37,10 @@ result = problem.evaluate(space.sobol(5, seed=229))
 print(result.feasible.sum())
 ```
 
-Run the same problem with the search group installed:
+Use the same problem with the `opt` extra installed:
 
 ```python
-from optimizer.benchmark import optimize
+from socd.opt.benchmark import optimize
 
 summary = optimize("lead-search", problem, "nsga2", population=32,
                    generations=4, seed=229, verify=4, simulate=1)
@@ -78,20 +78,20 @@ prints the reference routing, order, coefficients and coordinate ranges
 without starting a search or creating a directory.
 
 ```bash
-uv run --locked --group search python -m optimizer.benchmark --describe \
+uv run --locked --extra opt python -m socd.opt.benchmark --describe \
   --architecture 'voltage: poles=origin,real zeros=real,real + current: poles=pair zeros=real'
-uv run --locked --group search python -m optimizer.benchmark --describe --architecture v-ir-rr+i-c-r
+uv run --locked --extra opt python -m socd.opt.benchmark --describe --architecture v-ir-rr+i-c-r
 ```
 
 Use `low` for a leaky pole, `rhp-real` or `rhp-pair` for reflected zeros,
 and omit an empty list or write `none`. The CLI keeps the historic bounds,
-sorting and sensor defaults. See the [convergence study](../experiments/README.md)
+sorting and sensor defaults. See the convergence study (`experiments/README.md`)
 for a complete Python experiment.
 ## Sobol baseline
 
 ```bash
-uv run --locked python -m optimizer --power 7 --seed 229 --output baseline.csv
-uv run --locked --extra cuda python -m optimizer --backend cuda --orders 3 5 8 --feedback mixed --power 7
+uv run --locked python -m socd.opt --power 7 --seed 229 --output baseline.csv
+uv run --locked --extra cuda python -m socd.opt --backend cuda --orders 3 5 8 --feedback mixed --power 7
 ```
 
 `--power m` draws 2^m scrambled Sobol points **per order and feedback family**.
@@ -109,14 +109,14 @@ Indices are zero-based within each family and order.
 ## Algorithm benchmark
 
 ```bash
-uv run --locked --group search python -m optimizer.benchmark runs --orders 5 --verify 6
+uv run --locked --extra opt python -m socd.opt.benchmark runs --orders 5 --verify 6
 # Extend these runs to 20 total generations without resimulating the first 10:
-uv run --locked --group search python -m optimizer.benchmark runs --orders 5 --verify 6 --resume --generations 20
+uv run --locked --extra opt python -m socd.opt.benchmark runs --orders 5 --verify 6 --resume --generations 20
 ```
 
-Use `--extra cuda` before `python` and `--backend cuda` after `optimizer.benchmark`
+Use `--extra cuda` before `python` and `--backend cuda` after `socd.opt.benchmark`
 for the GPU evaluator. `--requirements` accepts the same JSON as the baseline.
-The `search` group installs pymoo, cma and moocore in the development environment,
+The `opt` extra installs pymoo, cma and moocore in the development environment,
 not as dependencies of the simulator.
 
 CUDA defaults to four concurrent searches. Each uses its own nonblocking
@@ -153,8 +153,8 @@ are all ones, then multipliers of 4, 7, 10 applied to one column each in
 turn, cycling back to the first column as needed.
 
 ```python
-from optimizer import Space, evaluate
-from optimizer.search import Search
+from socd.opt import Space, evaluate
+from socd.opt.search import Search
 
 space = Space(5)
 search = Search(space, "nsga2", population=32, seed=229)
@@ -199,7 +199,7 @@ count once.
 ### Global search, local refinement and order
 
 ```bash
-uv run --locked --group search python -m optimizer.benchmark study \
+uv run --locked --extra opt python -m socd.opt.benchmark study \
   --orders 3 5 --architecture v-r-r --architecture v-rc-rc \
   --architecture v-r-r+i-r-r --architecture v-r-r+u-r-r \
   --architecture v-r-r+i-r-r+u-r-r --architecture viu-r-r \
@@ -259,7 +259,7 @@ architecture from this small run.
 ### Corner search and switching checks
 
 ```bash
-uv run --locked --group search python -m optimizer.benchmark robust \
+uv run --locked --extra opt python -m socd.opt.benchmark robust \
   --methods moead cmaes --orders 10 --seeds 231 --generations 20 \
   --corner '{"load_ohm":2,"inductance_h":27e-6,"capacitance_f":646e-9,"delay_s":142.5e-9}' \
   --corner '{"load_ohm":2,"inductance_h":33e-6,"capacitance_f":714e-9,"delay_s":157.5e-9}' \
@@ -282,7 +282,7 @@ in the adaptive NPZ `points` array and a plant in `config.json` (nominal first).
 A completed CSV is reused on replay.
 
 - `Space.amplifier(point, plant)` realizes the same feedback with direct
-  comparator injection and bridge measurement. `optimizer.verify.switching`
+  comparator injection and bridge measurement. `socd.opt.verify.switching`
   scales the drive for each tone using the averaged response, then repeats
   the screen's six tests by CPU switching simulation (1 ms ramp, 1 ms settle,
   16 common periods, 22 kHz bandwidth). The CSV records the worst THD and
@@ -299,12 +299,12 @@ A completed CSV is reused on replay.
 ### Pilot results
 
 ```bash
-uv run --locked --group search --extra cuda python -m optimizer.benchmark pilot \
+uv run --locked --extra opt --extra cuda python -m socd.opt.benchmark pilot \
   --orders 5 10 --feedback voltage mixed --seeds 229 230 231 \
   --population 64 --generations 10 --backend cuda --verify 6
 ```
 
-[Run summaries](pilot.csv) for 46,080 screens and 420 adaptive rechecks on an
+Run summaries (`experiments/pilot.csv`) for 46,080 screens and 420 adaptive rechecks on an
 RTX 4070 Ti. Each cell below is the median screen hypervolume across three seeds;
 higher is better. V = voltage feedback, M = mixed. Wins count the 12 individual
 order/family/seed comparisons, **not** the four medians.
@@ -328,9 +328,9 @@ shortlist member) is worth reproducing separately:
 
 ```python
 from dataclasses import replace
-from optimizer import DEFAULT_OPTIONS, Space, evaluate
+from socd.opt import DEFAULT_OPTIONS, Space, evaluate
 
-from optimizer.pilot import PILOT
+from experiments.pilot import PILOT
 
 check = evaluate(Space(10), [PILOT], mode="adaptive", options=replace(DEFAULT_OPTIONS, harmonics=2000))
 print(check.feasible, check.objectives)
@@ -372,7 +372,7 @@ After either overload polarity, a full 3 ms trace ended at **16.52 kHz**.
 This diagnosis uses the full trace, not just a recovery timeout.
 
 ```bash
-uv run --locked python -m optimizer.pilot > vertices.csv
+uv run --locked python -m experiments.pilot > vertices.csv
 ```
 
 This repeats the adaptive and switching checks at nominal and at every
@@ -394,7 +394,7 @@ kept at least 55 dB minimum gain. Of the six best by worst estimated THD,
 three survived adaptive verification at 1,500 harmonics on the full grid.
 This grid was used for selection, so it is not an independent validation set.
 
-[Detailed results](vertices.csv). Worst values across the 24 vertices, excluding
+Detailed results (`experiments/vertices.csv`). Worst values across the 24 vertices, excluding
 nominal. THD and IMD are from switching simulation, not the search estimates.
 Gain is the minimum over the normal operating range. Each column can have a
 different limiting vertex.
@@ -484,7 +484,7 @@ verification checks the generalized realization again at 128 frequencies.
 These checks cannot rule out every ill-conditioned design.
 
 ```python
-from optimizer import Architecture, evaluate
+from socd.opt import Architecture, evaluate
 
 space = Architecture("v-r-r+i-r-r")
 points = space.sobol(7, seed=229)
@@ -497,7 +497,7 @@ print(space.order, space.dimension, evaluate(space, points).feasible.sum())
 it means an ideal integrator. Use `l` for a leaky pole. For example:
 
 ```bash
-uv run --locked --group search python -m optimizer.benchmark driven \
+uv run --locked --extra opt python -m socd.opt.benchmark driven \
   --architecture v-ir-rr --architecture v-lr-rr --architecture v-iir-rrr \
   --architecture v-r-r+v-i-0 --methods moead --population 64 --generations 5 \
   --seeds 229 --refine 2 --verify 4 --switching 1 \
@@ -514,7 +514,7 @@ a conventional comparator-driven loop. This is a test input network, not
 an optimized audio response.
 
 ```python
-from optimizer import Architecture, evaluate
+from socd.opt import Architecture, evaluate
 
 space = Architecture("v-ir-rr")
 point = [.73926814, .40395066, .56412666]  # real pole, two zeros
@@ -525,7 +525,7 @@ assert abs(orbit.duty - .65) < 1e-9
 ```
 
 `space.decode(...)` still returns feedback alone. Screening and adaptive
-verification use [amplifier characterization](../docs/api.md#characterize)
+verification use [amplifier characterization](api.md#characterize)
 for error paths, not a fictitious leak. At a constant reference a voltage
 error integrator requires mean bridge level `2h − 1 = r`. A cascade of
 integrators can impose just one independent constraint. Two separate ideal
@@ -536,7 +536,7 @@ If voltage and current integrators demand different means at a load corner,
 the solver reports incompatible DC balance instead. For example, at 8 Ω,
 `v-i-r+i-i-0` would require both `mean(u) = r` and `mean(u) = 2r`.
 
-Switching CSVs report [minimality](../docs/api.md#minimality) for the
+Switching CSVs report [minimality](api.md#minimality) for the
 amplifier: order, uncontrollable and unobservable dimensions, DC nullity
 and free offsets. No state is discarded. Use `amp.loop.minimality()` to
 check just the bridge-to-comparator path.
@@ -557,7 +557,7 @@ the destination derivative. A self-link tunes local feedback. `@all`
 adds every directed link including self-links, in source-major order.
 
 ```python
-from optimizer import Architecture
+from socd.opt import Architecture
 
 network = Architecture("v-i-0+v-i-0@all")
 assert network.order == 4  # LC and two controller states
@@ -608,7 +608,7 @@ ordinary-pole structures across all orders, add `--ordinary-only` or pass
 `plants=` and the numerical resolution or backend with `options=`.
 
 ```python
-from optimizer import Requirements, Space, evaluate
+from socd.opt import Requirements, Space, evaluate
 
 space = Space(5)
 limits = Requirements(max_spectral_radius=.98, switching_frequency_range_hz=(120e3, 700e3))
@@ -619,7 +619,7 @@ print(result.feasible.sum())
 The CLI accepts the same overrides as JSON:
 
 ```bash
-uv run --locked python -m optimizer --orders 5 --requirements '{"max_spectral_radius":0.98,"stability_duty_range":[0.1,0.9]}'
+uv run --locked python -m socd.opt --orders 5 --requirements '{"max_spectral_radius":0.98,"stability_duty_range":[0.1,0.9]}'
 ```
 
 | Requirement | Default | Applies to |
@@ -674,13 +674,13 @@ missed, and changing required endpoints can change the sampling grid.
 
 Best THD and best IMD are independent minima among passing rows and may be
 from different candidates. A dash means no passing candidate. These are
-[estimates](../docs/distortion.md), not measured hardware performance.
+[estimates](distortion.md), not measured hardware performance.
 
 ## Rechecks and corners
 
 ```python
 from dataclasses import replace
-from optimizer import DEFAULT_OPTIONS, Plant, Space, evaluate
+from socd.opt import DEFAULT_OPTIONS, Plant, Space, evaluate
 
 space = Space(5, "mixed")
 points = space.sobol(power=7, seed=229)
@@ -731,18 +731,18 @@ switching simulations before treating small differences as meaningful.
 From the repository root, rerun this baseline and regenerate the three PNGs:
 
 ```bash
-PYTHONPATH=tests uv run --locked --extra plot python -m optimizer.compare
+PYTHONPATH=tests uv run --locked --extra plot python -m experiments.compare
 ```
 
-- [Feedback magnitude and phase](plots/feedback.png) shows all passing designs.
+- Feedback magnitude and phase (`experiments/plots/feedback.png`) shows all passing designs.
   Magnitudes are relative to each design's 20 Hz value. Phase includes delay.
-- [Loop gain](plots/loop-gain.png) highlights the best **minimum** loop gain
+- Loop gain (`experiments/plots/loop-gain.png`) highlights the best **minimum** loop gain
   per family, not the lowest distortion. The lower plot takes the minimum over
   20 Hz–20 kHz at each duty. Both winners and five references are rechecked
   adaptively with 1,500 base harmonics and 2,048 audio frequencies.
-- [Screen results by order](plots/by-order.png) includes the higher-resolution retries.
+- Screen results by order (`experiments/plots/by-order.png`) includes the higher-resolution retries.
 
 The estimated loop magnitude is `abs(loop.response(f)) * dc_gain`, without
-aliasing correction. The [references](../docs/putzeys-validation.md) retain their
+aliasing correction. The [references](putzeys-validation.md) retain their
 own plants and delays. They are model comparisons, not hardware measurements
 or entries subject to the same design constraints.

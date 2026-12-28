@@ -8,7 +8,8 @@ or `savefig()`. You control layout and output.
 ```python
 import numpy as np
 import matplotlib.pyplot as plt
-from socd import Loop, plot
+from socd import plot
+from socd.sim import Loop
 
 loop = Loop.from_zpk([], [-1e5], 1e5, delay=[1e-6, 1.1e-6])
 modes = loop.solve(np.linspace(.2, .8, 31))
@@ -42,3 +43,12 @@ individual branch, omit it. Supply an existing `ax=` to overlay curves.
   and either feedback/threshold or measured output/input. For a batch, sample
   one trace, e.g. `wave = traces[0].sample(20e6)`. Consult the trace's
   switching times for pulses too short to see at that sample rate.
+
+## Overview and comparison
+
+`plot.characteristics(result)` returns a 3×2 grid of axes for switching
+frequency, gain, stability, comparator input, clearance and slope. Invalid
+and unconverged samples are marked on the frequency panel for a characterization.
+`plot.compare({"A": first, "B": second})` overlays frequency, gain and stability
+for named single-circuit characterizations. Neither calls the simulator.
+See the [CLI guide](cli.md) for saving the same dashboard with `socd sim`.

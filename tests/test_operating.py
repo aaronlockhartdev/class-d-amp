@@ -5,7 +5,7 @@ import numpy as np
 from reference_loops import NCORE, direct_input
 from test_transient import free_multipliers
 
-from socd import Amplifier, Outcome, SolverOptions, TransientStatus
+from socd.sim import Amplifier, Outcome, SolverOptions, TransientStatus
 
 
 class OperatingTests(unittest.TestCase):

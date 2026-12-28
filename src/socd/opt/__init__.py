@@ -1,4 +1,4 @@
-"""Feedback search experiments, outside the socd simulation package."""
+"""Feedback design, search and saved results."""
 from .architecture import Architecture
 from .controller import (
     ComplexPolePair,
@@ -8,6 +8,7 @@ from .controller import (
     RealPole,
     RealZero,
 )
+from .run import Candidate, Run
 from .screen import (
     DEFAULT_OPTIONS,
     Evaluation,
@@ -18,9 +19,10 @@ from .screen import (
     evaluate,
 )
 from .space import Plant, Space
+from .study import Study
 
 __all__ = [
-    "DEFAULT_OPTIONS", "Architecture", "ComplexPolePair", "ComplexZeroPair", "Controller",
+    "DEFAULT_OPTIONS", "Architecture", "Candidate", "ComplexPolePair", "ComplexZeroPair", "Controller",
     "Evaluation", "Measurements", "Objective", "Plant", "Problem", "Range", "RealPole",
-    "RealZero", "Requirements", "Space", "evaluate",
+    "RealZero", "Requirements", "Run", "Space", "Study", "evaluate",
 ]

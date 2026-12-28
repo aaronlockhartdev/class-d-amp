@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from optimizer import (
+from socd.opt import (
     DEFAULT_OPTIONS,
     Measurements,
     Objective,
@@ -15,7 +15,7 @@ from optimizer import (
     Requirements,
     Space,
 )
-from optimizer.benchmark import _csv, optimize, schedule, worker_count
+from socd.opt.benchmark import _csv, optimize, schedule, worker_count
 
 METHODS = ("sobol", "nsga2", "moead", "cmaes")
 BUDGETS = (512, 2048, 8192, 32768)

@@ -485,35 +485,29 @@ cuda = [
     { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "nvidia-cuda-runtime", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
-plot = [
-    { name = "matplotlib" },
-]
-
-[package.dev-dependencies]
-search = [
+opt = [
     { name = "cma" },
     { name = "moocore" },
     { name = "pymoo" },
 ]
+plot = [
+    { name = "matplotlib" },
+]
 
 [package.metadata]
 requires-dist = [
+    { name = "cma", marker = "extra == 'opt'", specifier = ">=4.4,<5" },
     { name = "cupy-cuda13x", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = ">=14,<15" },
     { name = "matplotlib", marker = "extra == 'plot'", specifier = ">=3.9" },
+    { name = "moocore", marker = "extra == 'opt'", specifier = ">=0.3,<0.4" },
     { name = "numba", specifier = ">=0.61.2" },
     { name = "numpy", specifier = ">=2.2.6" },
     { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = ">=13,<14" },
     { name = "nvidia-cuda-runtime", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cuda'", specifier = ">=13,<14" },
+    { name = "pymoo", marker = "extra == 'opt'", specifier = ">=0.6.2,<0.7" },
     { name = "scipy", specifier = ">=1.15" },
 ]
-provides-extras = ["plot", "cuda"]
-
-[package.metadata.requires-dev]
-search = [
-    { name = "cma", specifier = ">=4.4,<5" },
-    { name = "moocore", specifier = ">=0.3,<0.4" },
-    { name = "pymoo", specifier = ">=0.6.2,<0.7" },
-]
+provides-extras = ["opt", "plot", "cuda"]
 
 [[package]]
 name = "tzdata"

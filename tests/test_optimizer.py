@@ -4,10 +4,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from optimizer import DEFAULT_OPTIONS, Plant, Requirements, Space, evaluate
-from optimizer.pilot import PILOT
-from optimizer.verify import switching
-from socd import Loop
+from experiments.pilot import PILOT
+from socd.opt import DEFAULT_OPTIONS, Plant, Requirements, Space, evaluate
+from socd.opt.verify import switching
+from socd.sim import Loop
 
 
 class SearchSpaceTests(unittest.TestCase):

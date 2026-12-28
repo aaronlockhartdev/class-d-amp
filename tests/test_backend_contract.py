@@ -17,7 +17,7 @@ from test_adaptive import resonant_loop
 from test_putzeys import figure2, periodic_voltage
 from test_simulator import DELAY, DENOMINATOR, LOOP, NUMERATOR
 
-from socd import Amplifier, Loop, SolverOptions, SolveStatus, StabilityStatus
+from socd.sim import Amplifier, Loop, SolverOptions, SolveStatus, StabilityStatus
 
 
 class BackendContract(unittest.TestCase):
@@ -174,7 +174,7 @@ class BackendContract(unittest.TestCase):
             options = replace(self.settings, stability=stability)
             kw = {'mode': mode, 'options': options, 'target_frequency_hz': target}
             full = loop.characterize(bounds, **kw)
-            with patch('socd._branches._runs', side_effect=AssertionError('linked branches')):
+            with patch('socd.sim._branches._runs', side_effect=AssertionError('linked branches')):
                 compact = loop.characterize(bounds, include_branches=False, **kw)
             self.assertIsNone(compact.branches)
             for key in ('has_competitor', 'has_stable_competitor', 'selection_required', 'converged'):
@@ -283,7 +283,7 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
         settings = replace(BackendContract.settings, backend="cuda", precision="double")
 
         def test_device_table_against_numpy(self):
-            from socd._backends.cuda import _blocks, _module, _response
+            from socd.sim._backends.cuda import _blocks, _module, _response
 
             # Different row degrees, a delayed direct term, and a nonuniform extra grid.
             loop = fixture_loop([[1e6, -1., 0.], [1., 0., 0.]], [[0., 1., 0.], [1., 1e-6, 1e-12]],
@@ -350,7 +350,7 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
                 np.testing.assert_allclose(actual.frequency_hz, expected.frequency_hz, rtol=1e-7)
 
         def test_resonance_packing_restores_original_row_order(self):
-            from socd._backends import cuda
+            from socd.sim._backends import cuda
 
             # Scramble resonance widths and delays. Both resolutions include the landmarks.
             frequencies = np.array([130e3, 30e3, 90e3, 60e3])
@@ -378,7 +378,7 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
                     np.testing.assert_allclose(a.frequency_hz, b.frequency_hz, rtol=1e-7)
 
         def test_partial_last_block_and_transfer_limit(self):
-            from socd._backends import cuda
+            from socd.sim._backends import cuda
 
             batch = fixture_loop(NUMERATOR, DENOMINATOR, np.linspace(140e-9, 180e-9, 5))
             settings = replace(self.settings, harmonics=31, frequency_points=65)
@@ -429,7 +429,7 @@ if os.getenv("SOCD_TEST_CUDA") == "1":
             loop = fixture_loop(num, [0, 1])
             settings = replace(self.settings, harmonics=1, frequency_points=2,
                                frequency_range_hz=(f*(1-1e-9), f*(1+1e-9)))
-            from socd._backends import cuda
+            from socd.sim._backends import cuda
 
             module = cuda._module(self.settings.waveform_points)
             with patch.object(cuda, "_module") as build:

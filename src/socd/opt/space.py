@@ -6,7 +6,7 @@ from typing import Literal
 import numpy as np
 from scipy.stats import qmc
 
-from socd import Amplifier, Loop
+from socd.sim import Amplifier, Loop
 
 
 @dataclass(frozen=True)
@@ -68,6 +68,20 @@ class Space:
         else:
             current, bridge = .015*(2*x[:, -2]-1), .00025*(2*x[:, -1]-1)
         return sections, current, bridge
+
+    def values(self, points):
+        """Physical section frequencies in Hz, Q values and sensor weights."""
+        sections, current, bridge = self._sections(points)
+        params = {}
+        for i, (pole, zero, qp, qz) in enumerate(sections):
+            params[f"pole{i}_hz"] = pole/(2*np.pi)
+            params[f"zero{i}_hz"] = zero/(2*np.pi)
+            if qp is not None:
+                params[f"pole{i}_q"] = qp
+                params[f"zero{i}_q"] = qz
+        if self.feedback == "mixed":
+            params.update(current=current, bridge=bridge)
+        return params
 
     def decode(self, points, plant=NOMINAL):
         """Build a batched Loop for rows in the closed unit cube."""

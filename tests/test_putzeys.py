@@ -6,7 +6,7 @@ import numpy as np
 from numpy.polynomial import Polynomial
 from reference_loops import fixture_loop
 
-from socd import SolverOptions
+from socd.sim import SolverOptions
 
 BAND = (1e3, 1e6)
 

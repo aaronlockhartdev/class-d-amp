@@ -3,7 +3,7 @@ from operator import index
 
 import numpy as np
 
-from .results import (
+from .sim.results import (
     Characteristics,
     Distortion,
     Intermodulation,
@@ -115,3 +115,45 @@ def waveform(wave: Waveform, *, ax=None):
     ax.set(xlabel="Time (s)", ylabel="Signal level")
     ax.legend()
     return ax
+
+
+def characteristics(result, *, row=None):
+    """Six synchronized panels for existing solutions or a characterization."""
+    from matplotlib import pyplot as plt
+
+    _row(result.sweep.status if isinstance(result, Characteristics) else result.status, row)
+    _, axes = plt.subplots(3, 2, sharex=True, figsize=(10, 8), layout="constrained")
+    for ax, (field, label) in zip(axes.flat, (
+        ("frequency_hz", "Switching frequency (Hz)"), ("dc_gain", "DC gain"),
+        ("spectral_radius", "Spectral radius"), ("dc_input", "Comparator DC input"),
+        ("threshold_clearance", "Threshold clearance"), ("edge_slope_per_period", "Slope per period"),
+    ), strict=True):
+        _sweep(result, field, label, row, ax)
+        if field == "spectral_radius":
+            ax.axhline(1, color="0.4", linestyle="--", linewidth=1)
+    if isinstance(result, Characteristics):
+        key = _row(result.sweep.duties, row)
+        missing = result.sweep.duties[key][~result.sweep.valid[key]]
+        uncertain = result.sweep.duties[key][result.sweep.valid[key] & ~result.diagnostics.converged[key]]
+        for duties, color, label in ((missing, "red", "Invalid"), (uncertain, "orange", "Unconverged")):
+            if duties.size:
+                ax = axes[0, 0]
+                ax.plot(duties, np.zeros_like(duties), "|", color=color, transform=ax.get_xaxis_transform(),
+                        label=label, clip_on=False)
+                ax.legend()
+    return axes
+
+
+def compare(results):
+    """Overlay named, single-circuit characterizations with consistent colors."""
+    from matplotlib import pyplot as plt
+
+    _, axes = plt.subplots(3, sharex=True, figsize=(8, 7), layout="constrained")
+    for name, result in results.items():
+        for ax, field, label in zip(axes, ("frequency_hz", "dc_gain", "spectral_radius"),
+                                   ("Switching frequency (Hz)", "DC gain", "Spectral radius"), strict=True):
+            _sweep(result.sweep, field, label, None, ax)
+            ax.lines[-1].set_label(name)
+    axes[-1].axhline(1, color="0.4", linestyle="--", linewidth=1)
+    axes[0].legend()
+    return axes

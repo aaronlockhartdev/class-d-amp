@@ -7,7 +7,7 @@ from scipy.linalg import expm
 from test_adaptive import resonant_loop
 from test_simulator import DELAY, DENOMINATOR, NUMERATOR
 
-from socd import SolverOptions, SolveStatus, StabilityStatus
+from socd.sim import SolverOptions, SolveStatus, StabilityStatus
 
 BAND = (1e3, 1e6)
 
@@ -117,7 +117,7 @@ class StabilityTests(unittest.TestCase):
             state[:] = np.where(radius < 1, StabilityStatus.STABLE, StabilityStatus.UNSTABLE)
             eigen[:, 0] = radius
 
-        with patch("socd._backends.cpu.scan._analyze", side_effect=analyze):
+        with patch("socd.sim._backends.cpu.scan._analyze", side_effect=analyze):
             result = loop.characterize(bounds)
         self.assertTrue(result.converged)
         self.assertAlmostEqual(result.max_spectral_radius, 1.02)

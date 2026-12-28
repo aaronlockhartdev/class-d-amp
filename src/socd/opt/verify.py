@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from socd import TransientStatus
+from socd.sim import TransientStatus
 
 from .screen import DEFAULT_OPTIONS, DEFAULT_TESTS
 
