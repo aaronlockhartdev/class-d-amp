@@ -261,8 +261,30 @@ def matrix_segment(aug, c, x, drive, voltage, threshold, decision, limit, tol, o
     return np.nan, x
 
 
+@njit(cache=True)
+def matches_target(events, rises, last, delay, target):
+    """Four complete cycles ending at a rising comparator decision."""
+    hz, duty, reference, scale, rtol = target
+    period = events[-1] - events[-3]
+    width = events[-2] - events[-3]
+    for j in range(-9, -1, 2):
+        dt = events[j+2] - events[j]
+        high = events[j+1] - events[j]
+        if (min(high, dt-high) <= delay or abs(dt*hz - 1) > rtol or abs(high/dt - duty) > rtol
+                or abs(dt-period) > rtol*period or abs(high-width) > rtol*width):
+            return False
+    for i in range(len(rises)):
+        for k in range(reference.size):
+            x = rises[i, k] * scale[k]
+            recent = rises[last, k] * scale[k]
+            if not (abs(x - reference[k]) <= 1e-10 + rtol*abs(reference[k])
+                    and abs(x - recent) <= 1e-10 + rtol*abs(recent)):
+                return False
+    return True
+
+
 @njit(cache=True, nogil=True)
-def run(segment, p, c, direct, delay, x, drive, pending, steps, duration, tol, max_events):
+def run(segment, p, c, direct, delay, x, drive, pending, steps, duration, tol, max_events, target=None):
     # Constant transport delay preserves FIFO order, even for sub-delay pulses.
     switches = [t for t in pending]
     head = 0
@@ -270,7 +292,8 @@ def run(segment, p, c, direct, delay, x, drive, pending, steps, duration, tol, m
     decisions = []
     # Keep five recent section states, not a full state history.
     rises = np.empty((5, x.size), dtype=x.dtype)
-    count = 0
+    count, events = 0, 0
+    confirmed = np.nan
     t, step, on_edge = 0., 0, False
     status = TransientStatus.OK
     while t < duration:
@@ -291,7 +314,7 @@ def run(segment, p, c, direct, delay, x, drive, pending, steps, duration, tol, m
             value = np.sum(c * following).real + direct * level
             crossing = decision * (value - steps[step + int(at == change), 1]) > 0
         if crossing:
-            if len(decisions) >= max_events:
+            if events >= max_events:
                 status = TransientStatus.EVENT_LIMIT
                 break
             if ((len(decisions) and at <= decisions[-1]) or (delay > 0 and at + delay <= at)
@@ -304,6 +327,7 @@ def run(segment, p, c, direct, delay, x, drive, pending, steps, duration, tol, m
         on_edge = crossing and t != change and dt > 0 and not jump
         if crossing:
             decisions.append(t)
+            events += 1
             decision = -decision
             if decision == 1:
                 rises[count % len(rises)] = x
@@ -317,8 +341,19 @@ def run(segment, p, c, direct, delay, x, drive, pending, steps, duration, tol, m
                 if delay == 0 and decision * (np.sum(c * x).real + direct * drive - steps[step, 1]) > 0:
                     status = TransientStatus.UNRESOLVED
                     break
+        if target is not None and crossing:
+            # Keep only the matching window and outstanding transport delay.
+            if (decision == 1 and len(decisions) >= 9 and decisions[-9] >= steps[-1, 0]
+                    and matches_target(decisions, rises, (count - 1) % 5, delay, target)):
+                confirmed = t - steps[-1, 0]
+                break
+            if len(decisions) >= 32:
+                del decisions[:-9]
+            if head >= 32:
+                del switches[:head]
+                head = 0
     recent = np.arange(max(0, count - len(rises)), count) % len(rises)
-    return status, t, x, drive, step, np.asarray(decisions), np.asarray(switches), head, rises[recent]
+    return status, t, x, drive, step, np.asarray(decisions), np.asarray(switches), head, rises[recent], confirmed
 
 
 @njit(cache=True)

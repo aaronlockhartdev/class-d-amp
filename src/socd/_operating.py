@@ -8,8 +8,9 @@ from scipy.optimize import brentq, minimize_scalar
 
 from ._backends.cpu.dynamics import _edges, _realization
 from ._backends.cpu.stability import _classify_radius, periodic
+from ._backends.cpu.transient import matches_target
 from ._state_space import Matrix
-from ._transient import _positive
+from ._transient import _on_section, _positive
 from .results import (
     Classification,
     OperatingPoint,
@@ -116,9 +117,7 @@ def _search(loop, row, modes, delay, voltage, settings, scan):
             return np.nan, None
         if abs(error) > 1e-10 * amplitude:
             return error, None
-        # Remove the last few ulps of threshold error on the section. Otherwise
-        # restarting can schedule a spurious second decision at exactly t=0.
-        x = x - c.conj() * (error / np.vdot(c, c).real)
+        x = _on_section(c, x, error)
         if physical:
             x *= modes.scale
         state = TransientState(x, -1 if delay else 1, threshold, pending.copy(), voltage)
@@ -252,8 +251,7 @@ def classify(result, trace, target_frequency_hz, rtol):
     if result.points:
         wanted = min(result.points, key=lambda p: abs(p.frequency_hz - target))
         for p in result.points:
-            if (np.all(abs(periods * p.frequency_hz - 1) <= tol)
-                    and np.all(abs(widths / periods - p.duty) <= tol)
-                    and np.allclose(xs, p.state.x, rtol=tol, atol=1e-10)):
+            ref = (p.frequency_hz, p.duty, p.state.x, np.ones(p.state.x.size), tol)
+            if matches_target(events[:9], xs, -1, delay, ref):
                 return Classification(Outcome.TARGET if p is wanted else Outcome.COMPETING, p)
     return Classification(Outcome.UNRESOLVED if result.unresolved else Outcome.PERIODIC_OTHER)

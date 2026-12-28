@@ -223,6 +223,37 @@ peak between probes can still go undetected. Competing modes are evaluated
 at the sampled duties but do not drive refinement; select one with
 `target_frequency_hz` to refine it instead.
 
+### recovery
+
+`loop.recovery(target, scenarios, *, duration, initial="rest", initial_output=1, rtol=1e-4, time_tol_s=1e-15, max_events=100_000) -> Recovery`
+
+Test a known attractor without searching for competitors. Runs on CPU, even
+for a CUDA characterization. Use a stable `OperatingPoint` from the same
+loop (one per row in a list for batches), or a `Sweep` with a valid stable
+50% duty sample. For a sweep, the simulator reconstructs the selected
+zero-input cycle once per row from its refined frequency. A batch sweep
+must have the same circuit axis. Filter out invalid or unstable targets first.
+
+Each scenario is a constant input voltage or a sequence of (seconds, voltage)
+steps starting at zero. All must finish at the target input. They run
+independently for up to `duration` seconds from rest, the rising decision
+of the target (`initial="target"`), or a saved `TransientState` in the
+same coordinates. The duration includes the disturbance.
+
+Results have shape (scenarios,) or (circuits, scenarios):
+
+- `recovered`: four consecutive cycles matched after the final input step.
+- `confirmation_s`: time from that step to confirmation, including the
+  four cycles. NaN if not confirmed.
+- `status`: `TransientStatus.OK` for confirmation or a completed observation
+  window. Treat `EVENT_LIMIT` or `UNRESOLVED` as inconclusive.
+
+The check compares periods, pulse widths, duty and rising-decision states
+using the same tolerances as [classification](transients.md#mode-classification-prototype).
+It stops on the first match and does not retain a trace. To check for later
+departure or diagnose a failure, run `transient` for the full window and
+optionally classify against `solve(input_voltage=...)`.
+
 ### transient
 
 `loop.transient(duration, *, threshold=None, input_voltage=None, initial="rest", initial_output=1, time_tol_s=1e-15, max_events=100_000, backend=None) -> Transient | list[Transient]`

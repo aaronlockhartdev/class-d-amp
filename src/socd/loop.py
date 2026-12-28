@@ -14,6 +14,7 @@ from .results import (
     Characteristics,
     OperatingPoint,
     OperatingPoints,
+    Recovery,
     Solutions,
     SolveStatus,
     Sweep,
@@ -134,6 +135,18 @@ class Loop(_Settings):
 
         return simulate(self, duration, threshold, input_voltage, initial, initial_output, time_tol_s,
                         max_events, self.backend if backend is None else backend)
+
+    def recovery(self, target: Sweep | OperatingPoint | list[OperatingPoint], scenarios: list[ArrayLike], *,
+                 duration: float, initial: Literal["rest", "target"] | TransientState = "rest", initial_output: int = 1,
+                 rtol: float = 1e-4, time_tol_s: float = 1e-15, max_events: int = 100_000) -> Recovery:
+        """Test input-voltage schedules against a known stable orbit on CPU.
+
+        Use a sweep's idle sample or a fixed-input point per circuit. Each run
+        stops on four matching cycles after its last step, or at duration.
+        """
+        from ._transient import recovery
+
+        return recovery(self, target, scenarios, duration, initial, initial_output, rtol, time_tol_s, max_events)
 
     def solve(self, duties: ArrayLike | None = None, *, input_voltage: float | None = None,
               include_invalid: bool = False,

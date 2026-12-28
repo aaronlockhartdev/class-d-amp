@@ -7,6 +7,7 @@ from .results import (
     OperatingPoint,
     OperatingPoints,
     Outcome,
+    Recovery,
     Solutions,
     SolveStatus,
     StabilityStatus,
@@ -19,6 +20,6 @@ from .results import (
 
 __all__ = [
     "Characteristics", "Classification", "Diagnostics", "Loop", "OperatingPoint", "OperatingPoints",
-    "Outcome", "Solutions", "SolveStatus", "StabilityStatus", "Sweep", "Transient", "TransientState",
+    "Outcome", "Recovery", "Solutions", "SolveStatus", "StabilityStatus", "Sweep", "Transient", "TransientState",
     "TransientStatus", "Waveform",
 ]

@@ -43,6 +43,9 @@ path **without** inversion or delay. Delay is in seconds.
 - [`transient(duration=1e-3)`](docs/transients.md) runs from rest, a solved branch
   or a saved state. Inspect switching times directly or sample the feedback waveform.
   This method requires the CPU backend.
+- [`recovery(target, scenarios, duration=...)`](docs/api.md#recovery) tests
+  startup or recovery against a known stable target on CPU. Pass
+  `result.sweep` to reuse the selected idle mode without a fixed-input search.
 - Opt into [guarded mixed precision](docs/backends.md#guarded-mixed-precision)
   with `loop.characterize(backend="cuda", precision="mixed")`. Double precision is the default.
 - [Tune GPU batching](docs/backends.md#tuning-gpu-memory-and-throughput) with

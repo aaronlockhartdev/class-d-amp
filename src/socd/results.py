@@ -134,7 +134,7 @@ class Characteristics:
 
 
 class TransientStatus(IntEnum):
-    """OK means the requested time was reached, not that the circuit oscillates."""
+    """OK means the time limit or early recovery criterion was reached without error."""
 
     OK = 0
     UNRESOLVED = 1
@@ -150,6 +150,17 @@ class TransientState:
     threshold: float
     pending_s: np.ndarray
     input_voltage: float = 0.
+
+
+@dataclass(frozen=True)
+class Recovery:
+    """Per scenario, with a leading circuit axis for batches. NaN means no confirmation."""
+    status: np.ndarray
+    confirmation_s: np.ndarray
+
+    @property
+    def recovered(self) -> np.ndarray:
+        return np.isfinite(self.confirmation_s)
 
 
 @dataclass(frozen=True)

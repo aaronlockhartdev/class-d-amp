@@ -120,6 +120,23 @@ not necessarily a stable one. Inspect `match.point` and `match.outcome`:
 This is a finite observation, not a proof of asymptotic convergence.
 A trace near an unstable orbit can still leave it later.
 
+## Screening for recovery
+
+If you already selected an idle mode, [recovery](api.md#recovery) skips
+mode enumeration. Here the first scenario tests startup, the second
+applies an overload after 0.5 ms and releases it at 1 ms:
+
+```python
+from socd import Loop, TransientStatus
+
+loop = Loop([1], [1, 10e-6], delay=1e-6)
+screen = loop.characterize(mode="screen", duty_range=(.1, .9))
+cases = [0., [(0., 0.), (.5e-3, 2.), (1e-3, 0.)]]
+check = loop.recovery(screen.sweep, cases, duration=2e-3)
+assert (check.status == TransientStatus.OK).all()
+assert check.recovered.all()
+```
+
 ## Overload and recovery
 
 Run this example from the repository checkout. The test fixture is a
@@ -145,6 +162,30 @@ Here the output stays high during overload after the pending transition.
 On returning to zero threshold the model settles into the slower stable mode.
 This demonstrates one path to that mode, not the size of its basin of attraction
 or the behavior of the NC1200 hardware.
+
+### Testing a protected design
+
+[US8049557B2](https://patents.google.com/patent/US8049557B2/en) describes
+detecting overmodulation and disabling or reducing the integrating forward
+filter's contribution. The [Ncore white paper, §5.3](https://www.hypex.nl/media/41/a4/c1/1697639958/Ncore%20Technology.pdf)
+describes removing two poles while three keep the amplifier running.
+The fitted transfer function does not identify a unique internal circuit
+or a clip detector.
+
+`tests/test_recovery.py` tests one possible split: a three-pole inner path
+followed by a two-pole correction. Five microseconds into a 500 µs overload
+we bypass the correction and disconnect its input, allowing its states to
+decay. Both systems use the same physical coordinates and propagation delay.
+We carry all states, the bridge level and pending transitions across each
+change. We then restore the full loop and check the original idle target.
+
+For each of 16 delays across ±1% and both overload signs (normalized ±2),
+the unprotected loop and immediate restoration both reached the slow mode.
+A 5 or 20 µs hold after release returned all 32 cases to the fast mode.
+We checked each early decision against the full 1 ms post-release window.
+These are **scheduled** switches, not a detector or a reproduction of the
+hardware. An optimizer should test the actual detection and release rules,
+including false triggers, before accepting a protected design.
 
 ## Event search and limits
 
