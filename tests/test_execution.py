@@ -1,3 +1,4 @@
+import os
 import unittest
 from importlib.util import find_spec
 from pathlib import Path
@@ -7,6 +8,10 @@ from socd.opt import Plant, Resources
 
 if find_spec('pymoo'):
     from experiments.pilot_execution import verify
+
+
+def _pid(_):
+    return os.getpid()
 
 
 class ExecutionTests(unittest.TestCase):
@@ -29,6 +34,15 @@ class ExecutionTests(unittest.TestCase):
         self.assertIn('search+switching', stats['wait_s'])
         for name in ('a', 'b'):
             self.assertIn((name, ['5', '3']), events)
+
+    def test_spawned_analysis_shares_the_pool_across_stages(self):
+        def job():
+            search, = yield 'search', _pid, [None]
+            scan, = yield 'scan', _pid, [None]
+            self.assertNotEqual(search, os.getpid())
+            self.assertEqual(search, scan)
+
+        Resources(1).execute([job()], analysis_processes=True)
 
     def test_worker_error_stops_the_dependent_batch(self):
         def job():

@@ -202,6 +202,11 @@ Generator code (including writes to shared reports) runs on the calling thread.
 - `search` and `scan` share `gpu_streams` nonblocking CUDA streams on one visible
   device. Set `CUDA_VISIBLE_DEVICES` before launch. Zero selects one serial host
   analysis worker. Pass the matching backend to the numerical functions.
+  For CPU-heavy state-space sweeps, `resources.execute(jobs, analysis_processes=True)`
+  gives each analysis worker its own Python interpreter. This requires picklable
+  search and scan calls, the same entry-point guard as switching, and enough
+  GPU memory for a separate CUDA context and allocation pool per worker.
+  The default thread pool shares a context and accepts local functions.
 - `switching` uses spawned processes; use importable, picklable functions and
   protect the entry point with `if __name__ == '__main__'`.
 - `cpu_workers` bounds all in-flight calls, including analysis. Limit Numba and

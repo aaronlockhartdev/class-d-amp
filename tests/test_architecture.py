@@ -168,6 +168,21 @@ class ArchitectureTests(unittest.TestCase):
         self.assertFalse(result.constraints["missing_mode"].item())
         self.assertGreater(result.constraints["idle_low"].item(), 0)
 
+    def test_matrix_sweep_matches_independent_duties(self):
+        from socd.sim._backends.cpu.stability import stability_arrays
+
+        amp = Architecture('v-ir-rr').amplifier([.73926814, .40395066, .56412666])
+        sweep = amp.characterize(mode='screen').sweep
+        # Idle uses the bridge alone; other duties include the reference input.
+        def timing(index):
+            return stability_arrays(amp._circuits, sweep.duties[None, index], sweep.frequency_hz[None, index],
+                                    sweep.status[None, index], True, 96)
+
+        batch = timing(slice(None))
+        for i in range(sweep.duties.size):
+            for combined, single in zip(batch, timing(slice(i, i+1)), strict=True):
+                np.testing.assert_array_equal(combined[:, i:i+1], single)
+
     def test_driven_integrator_search_and_replay(self):
         space = Architecture("v-ir-rr")
         x = [.73926814, .40395066, .56412666]

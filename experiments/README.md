@@ -570,14 +570,14 @@ uv run --locked --extra opt python -m experiments.pilot_fidelity runs/global --r
 ```sh
 # Set CUDA_VISIBLE_DEVICES to one free GPU UUID. Omit --gpu-streams for CPU only.
 uv run --locked --extra opt --extra cuda python -m experiments.pilot_execution runs/pipeline \
-  --gpu-streams 4 --cpu-workers 28
+  --gpu-streams 4 --cpu-workers 28 --analysis-processes
 ```
 
 This runs the same 72 searches, grouped by order and family. As each group
 finishes, the scheduler interleaves its scans with other searches. Each scan
 reuses its 81-duty characterization to estimate distortion, rather than
 running the separate coarse replay above. Up to 28 calls run at once **in
-total**, including the four host threads feeding the GPU. The CLI limits
+total**, including the four host workers feeding the GPU. The CLI limits
 Numba and BLAS to one thread per worker. Free slots go to CPU switching jobs
 without waiting for the preceding plant's slowest measurement.
 
@@ -601,6 +601,64 @@ scans, sample and confirmation CSVs. Don't run two writers on one directory.
 `execution/timing.json` records wall time, task counts and overlapping stages
 for the invocation. Compare design IDs and coordinates with `data/global-pilot.csv`
 before comparing outcomes. Only compare fully measured scores as worst cases.
+
+On the EPYC 7F52 and RTX 3090, the four-thread pipeline with 28 total workers
+finished in 2,473 s versus 1,911 s for search plus 2,208 s for the original
+exhaustive validation. This compares two **different verification policies**.
+The pipeline repeated all 170 coordinates, rejected the same 59 designs,
+sampled 109 and fully verified both target hits. Sampled scores understated
+the worst measured excess by at most 0.089 dB. The 81-duty scan selected
+455 switching checks (not 465 as in the coarse replay); confirmation added
+249. Only 1.8 s of scheduler waiting had switching as the sole active stage.
+
+### State-space search throughput
+
+The `ideal`, `leaky` and `current` families use real state-space stability
+checks. Each duty needs a periodic solution and an event-time Jacobian. The
+delay transitions and comparator plane are fixed within a sweep, with separate
+setup for idle and driven integrator duties. Python threads still contend for
+the interpreter during these solves. `--analysis-processes` on `pilot_execution`
+uses one spawned process per analysis stream instead. Each needs its own CUDA
+context and memory pool; keep the default threads on memory-limited devices.
+
+```sh
+# Use a completed global pilot directory on an otherwise idle GPU.
+export NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+uv run --locked --extra opt --extra cuda python -m experiments.pilot_throughput runs/pipeline
+```
+
+This replays the same four populations (two seeds × two methods) on all nine
+training conditions. It compares four processes with four, two and one active
+threads, combining populations into batches of 64, 128 and 256 respectively.
+It checks feasibility, objectives, constraints and diagnostics against the
+checkpoints outside the timer. Timings exclude one warmup per configuration,
+optimizer updates, checkpoint writes and verification.
+
+On the EPYC 7F52 / RTX 3090, order 8, generation 8, `--repeats 1`, seconds
+per 256 candidates after warmup (lower is better):
+
+| Family | Threads 4 × 64 | Threads 2 × 128 | Thread 1 × 256 | Processes 4 × 64 |
+| --- | ---: | ---: | ---: | ---: |
+| Broad | 4.68 | 4.78 | 5.68 | 2.39 |
+| Ideal | 25.45 | 23.69 | 20.78 | 6.85 |
+| Leaky | 16.68 | 15.42 | 13.53 | 5.70 |
+| Current | 22.70 | 21.83 | 18.13 | 7.25 |
+
+Combining all four populations saved 18–20% on the three state-space families
+versus four threads, but cost time on the broad control. Four processes won on
+all four without coupling search generations. The pilot therefore keeps
+independent searches; cross-search batching is only a benchmark.
+
+For a pipeline comparison we resumed all 12 order-8 searches in the three
+state-space families from generation 7. Both runs computed generation 8,
+wrote checkpoints, scanned 147 conditions per family and ran 201 switching
+checks with a 28-worker budget. The original four threads took 232.8 s.
+With shared per-sweep setup and four analysis processes it took 72.3 s
+(3.22×). Generation arrays except timing matched exactly; all verification
+CSVs, including the 24-design summary, were byte-identical. At two-second
+sampling intervals mean GPU utilization went from 7.5% to 34.1%, and peak
+observed memory use from 4,030 to 4,460 MiB. This is one matched subset,
+not a speedup measurement for all 72 searches.
 
 ## Convergence on a fixed plant
 

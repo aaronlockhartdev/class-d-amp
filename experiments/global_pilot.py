@@ -3,6 +3,7 @@ import argparse
 import csv
 import json
 from dataclasses import replace
+from functools import partial
 from itertools import product
 from pathlib import Path
 from time import perf_counter
@@ -47,16 +48,17 @@ def prepare(root, backend, resume):
         _csv(path, plants)
     options = replace(SCREEN, backend=backend, cuda_workspace_mib=512)
 
-    def run(job):
-        seed, family, order, method = job
-        model = space(order, family)
-        problem = replace(study(order), space=model, plants=train, requirements=BAND)
-        directory = root / f'{order}-{family}-{seed}-{method}'
-        result = optimize(directory, problem, method, population=POPULATION, generations=GENERATIONS,
-                          seed=seed, options=options, resume=resume)
-        return dict(result, family=family)
+    return partial(_search, root=root, train=train, options=options, resume=resume)
 
-    return run
+
+def _search(job, *, root, train, options, resume):
+    seed, family, order, method = job
+    model = space(order, family)
+    problem = replace(study(order), space=model, plants=train, requirements=BAND)
+    directory = root / f'{order}-{family}-{seed}-{method}'
+    result = optimize(directory, problem, method, population=POPULATION, generations=GENERATIONS,
+                      seed=seed, options=options, resume=resume)
+    return dict(result, family=family)
 
 
 def main():

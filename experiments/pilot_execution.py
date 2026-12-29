@@ -93,7 +93,7 @@ def verify(directory, designs, plants, boundary, backend, count, exhaustive):
     return [summarize(d, g, boundary, plants) for d, g in zip(designs, groups, strict=True)]
 
 
-def run(root, resources, *, resume=False, count=2, exhaustive=False):
+def run(root, resources, *, resume=False, count=2, exhaustive=False, analysis_processes=False):
     if count < 1:
         raise ValueError('need at least one load per metric')
     backend = 'cuda' if resources.gpu_streams else 'cpu'
@@ -127,8 +127,8 @@ def run(root, resources, *, resume=False, count=2, exhaustive=False):
             print(f'{perf_counter()-start:.1f}s {order}-{family}:', len(summary), 'designs checked', flush=True)
 
     groups = dict.fromkeys((order, family) for _, family, order, _ in JOBS)
-    timing = resources.execute(group(*key) for key in groups)
-    stats = dict(timing, resources=asdict(resources), designs=len(summary),
+    timing = resources.execute((group(*key) for key in groups), analysis_processes=analysis_processes)
+    stats = dict(timing, resources=asdict(resources), analysis_processes=analysis_processes, designs=len(summary),
                  verified=sum(r['result'] == 'verified' for r in summary.values()),
                  targets=sum(r['result'] == 'verified' and float(r['excess_db']) <= 0 for r in summary.values()))
     _save(out/'timing.json', stats)
@@ -140,9 +140,11 @@ if __name__ == '__main__':
     parser.add_argument('directory', type=Path)
     parser.add_argument('--cpu-workers', type=int, default=min(28, os.process_cpu_count() or 1))
     parser.add_argument('--gpu-streams', type=int, default=0, help='nonblocking CUDA streams (0: CPU only)')
+    parser.add_argument('--analysis-processes', action='store_true',
+                        help='separate CUDA contexts for CPU-heavy state-space stability checks')
     parser.add_argument('--loads', type=int, default=2, help='worst predicted loads per distortion metric')
     parser.add_argument('--exhaustive', action='store_true', help='confirm all sample passes, not only target hits')
     parser.add_argument('--resume', action='store_true')
     args = parser.parse_args()
     run(args.directory, Resources(args.cpu_workers, args.gpu_streams), resume=args.resume, count=args.loads,
-        exhaustive=args.exhaustive)
+        exhaustive=args.exhaustive, analysis_processes=args.analysis_processes)

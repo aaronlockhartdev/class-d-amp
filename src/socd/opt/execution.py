@@ -32,11 +32,20 @@ class Resources:
                 or self.cpu_workers < 1 or not 0 <= self.gpu_streams <= self.cpu_workers):
             raise ValueError('need positive cpu_workers and 0 <= gpu_streams <= cpu_workers')
 
-    def execute(self, jobs):
+    def _analysis_pool(self, processes):
+        streams = self.gpu_streams or 1
+        args = (bool(self.gpu_streams),)
+        if processes:
+            return ProcessPoolExecutor(streams, mp_context=get_context('spawn'), initializer=_worker, initargs=args)
+        return ThreadPoolExecutor(streams, initializer=_worker, initargs=args)
+
+    def execute(self, jobs, *, analysis_processes=False):
         """Advance each generator on the caller thread, without waiting on unrelated jobs.
 
         Yield (stage, function, inputs) and receive results in input order. Search and
         scan share streams; switching runs in isolated single-threaded processes.
+        Use analysis_processes for GIL-heavy, picklable search and scan calls;
+        each spawned worker then needs its own CUDA context and memory pool.
         Set numerical library thread limits before importing NumPy/Numba.
         """
         ready = {stage: deque() for stage in ('search', 'scan', 'switching')}
@@ -63,7 +72,7 @@ class Resources:
         for job in jobs:
             advance(job)
         running = {}
-        with (ThreadPoolExecutor(streams, initializer=_worker, initargs=(bool(self.gpu_streams),)) as analysis,
+        with (self._analysis_pool(analysis_processes) as analysis,
               ProcessPoolExecutor(self.cpu_workers, mp_context=get_context('spawn'), initializer=_worker) as switching):
             while pending:
                 while len(running) < self.cpu_workers:
