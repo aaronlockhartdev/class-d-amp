@@ -12,6 +12,7 @@ import numpy as np
 if find_spec('pymoo'):
     from experiments import (
         clip_release,
+        decomposition,
         exchange,
         exchange_validation,
         frontier,
@@ -38,6 +39,33 @@ class RepresentationTests(unittest.TestCase):
         chosen = pilot_fidelity.shortlist(group, 1)
         self.assertEqual([r['plant'] for r in chosen], ['0', '1', '2', '4'])
         np.testing.assert_allclose(pilot_fidelity.score(chosen, predicted=True), [-5, 2, 5, np.nan])
+
+    def test_feedback_splits_preserve_nominal_response_and_conjugate_pairs(self):
+        plant = exchange_validation.panel()[1]
+        count = 0
+        for family, x in decomposition.winners().items():
+            model = space(8 if family == 'current' else 6, family)
+            paths = decomposition.factors(model, x)
+            splits = list(decomposition.splits(paths))
+            self.assertIn(decomposition.FINAL[family], splits)
+            for split in splits:
+                # circuits also checks feedback and reference against the original model.
+                full, inner, disconnected = decomposition.circuits(plant, model, x, split)
+                self.assertGreater(len(disconnected), 0)
+                self.assertEqual(len(full._systems[0].a), len(inner._systems[0].a) + len(disconnected))
+            count += len(splits)
+        self.assertEqual(count, 91)
+
+    def test_reduced_current_loop_needs_correction_discharge(self):
+        x = decomposition.winners()['current']
+        split = decomposition.FINAL['current']
+        trials = [(20, policy, 2., 50) for policy in ('sync', 'sync_bleed')]
+        natural, discharged = decomposition.evaluate(('current', x, split, 0, exchange_validation.panel()[0], trials))
+        self.assertEqual(natural['modes'], 1)
+        self.assertEqual(natural['removed'], 4)
+        self.assertFalse(natural['carrier'])
+        self.assertTrue(discharged['carrier'])
+        self.assertGreaterEqual(discharged['actual_us'], 20.2)
 
     def test_exchange_challenges_stay_in_the_speaker_envelope(self):
         driver = exchange.load(8., [27e-6, 714e-9, 150e-9, .2e-3, 50., 2., .8, 4., 10.])

@@ -861,6 +861,88 @@ and switching between loops. It tests neither autonomous detection nor the
 output transient with program material. Do not substitute the carrier check
 for the existing recovery requirement.
 
+### Finding a recovery loop inside the nominal controller
+
+```sh
+uv run --locked --extra opt python -m experiments.decomposition runs/decomposition --workers 8
+```
+
+`data/decomposition.csv` archives `summary.csv`. The input is the three
+exchange picks meeting the distortion targets, not the earlier local DE
+picks. Do not retune them. Rebuild each voltage path two ways:
+
+- **Cascade:** choose equal degrees of retained poles and zeros independently.
+  Put the remaining factors downstream. Give the inner section unit DC gain
+  (normalize an integrator at 1 kHz). Bypass the downstream correction.
+- **Parallel:** keep the direct term and a subset of the partial fractions.
+  Disconnect the other residues. This is one additive split, not a search
+  over all possible feedthrough allocations.
+
+`split` encodes method, retained pole and zero masks (`-1` for residues),
+and current path (keep, disconnect or replace by its DC gain). Bits index
+whole conjugate pairs first, then real roots, in increasing frequency within
+those groups. All 91 configurations (61 cascade, 30 parallel) check the full
+loop response against the original over 128 frequencies from 20 Hz to 4 MHz,
+including a separate check for the integrated reference. This is nominal
+transfer equivalence, not measured hardware THD or immunity to switch loading.
+
+Screen the reduced loop on the first eight loads. Require one detected stable
+idle orbit at 300–800 kHz, no rail equilibrium and no unresolved scan over
+1 kHz–1.5 MHz. Twelve splits survived, all retaining just the fast real
+voltage pole. A separate comparison allowed competing modes but required
+removal of exactly two poles: eight splits still had a stable fast orbit.
+
+For both groups, disconnect the correction input and output 5 µs into a
+500 µs ±2 overload. Preserve the plant, retained states, bridge polarity
+and queued transitions. Compare natural decay against zeroing **only the
+disconnected states**. Restore at 5, 20 or 100 µs after release, either
+directly or 200 ns after the next bridge edge. No edge within 20 µs counts
+as failure. With synchronized reset at 20 µs, all twelve single-mode splits
+passed the carrier check in 16/16 cases each. The two-pole cuts passed only
+6/128 combined at that setting; none passed all 16 at any tested setting.
+
+Validate one cascade per design, using that same 20 µs synchronized reset.
+Frequencies below are reduced-loop idle frequencies, **not** nominal idle
+or instantaneous handover frequencies. Counts cover both signs on 204 loads.
+
+| Design | Retained voltage zero / pole (kHz) | Reduced idle (kHz) | Carrier at 2 ms | Full confirmation by 2 ms | Late target |
+| --- | --- | --- | ---: | ---: | ---: |
+| 6 broad | 37.61 / 508.26 | 601–714 | 408 | 118 | 408 |
+| 8 current, current branch intact | 67.23 / 360.12 | 471–590 | 408 | 124 | 408 |
+| 6 ideal | 37.54 / 481.04 | 585–698 | 408 | 126 | 408 |
+
+The late windows and carrier check are as above. Full confirmation includes
+internal states in the new realization and is coordinate-sensitive. No driver
+case confirmed within 2 ms. Only the order-8 reduced loop stayed inside the
+normal idle band on every load. Of 1,224 traces, 111 contained a bridge pulse
+shorter than propagation delay at the input step **before** the bypass. None
+did from bypass entry through the deadline, including pulses spanning entry.
+The ideal event model does not enforce a hardware minimum pulse.
+
+On 32 new loads (1436), vary width (20, 50, 2,000 µs) and level (±1.1, ±2).
+With natural decay the broad/current/ideal splits recaptured the carrier in
+128/384, 128/384 and 0/384 cases. Adding 5 µs exponential discharge to all
+disconnected states matched ideal reset: 384/384 for each design.
+
+**Nonzero return is the harder test.** On 32 further loads (1437), return
+from ±2 to +0.4 or +0.7 instead of zero. The ideal design integrates error;
+5 µs discharge alone reached the target in 128/128 late checks. The two
+comparator-injection designs reached it in 0/128 each. For these, instead
+relax the disconnected states toward zero during clipping and then toward
+their nominal DC values for the returning voltage. A 5 µs time constant still
+failed every case; 2 µs reached 127/128 broad and 125/128 current. The four
+misses ended in competing modes. Each best policy fully confirmed 32/128
+by the deadline.
+
+With 32 more loads (1438) and 2 µs precharge, extending the hold from 20 to
+50 µs changed carrier capture from 123 to 128/128 broad and 121 to 120/128
+current. Scaling the desired preset by either 0.99 or 1.01 gave **zero**
+captures at either hold. This perturbs the preset, not the feedback components.
+Only the full-panel and 1437 runs classify late orbits. All interventions are
+scheduled; these tests do not demonstrate detection, moving-signal tracking
+or real reset circuitry. Prefer studying error-driven correction over relying
+on precise open-loop precharge.
+
 ## Convergence on a fixed plant
 
 ```sh
