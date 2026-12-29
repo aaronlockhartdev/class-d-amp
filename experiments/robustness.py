@@ -45,6 +45,10 @@ def identity(row):
     return tuple(row[k] for k in KEY)
 
 
+def condition(row):
+    return Plant(**{k: float(row[k]) for k in vars(Plant())})
+
+
 def stages():
     lc = [Plant(r, l, c) for r, l, c in product(LOADS, (27e-6, 33e-6), (646e-9, 714e-9))]
     nominal = [Plant(r) for r in LOADS]
@@ -62,10 +66,9 @@ def measure(task):
     return {k: record[k] for k in ('status', 'thd_db', 'imd_db', 'startup', 'clip_positive', 'clip_negative')}
 
 
-def check(rows, plants, backend, pool):
+def assess(rows, plants, backend):
+    """Yield each adaptive result and its optional switching task."""
     options = replace(OPTIONS, backend=backend)
-    tasks = []
-    checks = []
     for (order, family), members in groupby(sorted(rows, key=identity), lambda r: identity(r)[:2]):
         group = list(members)
         model = space(int(order), family)
@@ -81,16 +84,22 @@ def check(rows, plants, backend, pool):
                        'stable_depth': diag['stable_modulation'][i], 'gain_db': diag['audio_gain_db'][i],
                        'estimate_db': diag['distortion_db'][i], 'status': 'rejected',
                        'thd_db': np.nan, 'imd_db': np.nan, 'startup': '', 'clip_positive': '', 'clip_negative': ''}
-                checks.append(rec)
-                if result.feasible[i]:
-                    tasks.append((rec, pool.submit(measure, (row, points[i], plant))))
-        print(order, family, len(checks), 'corners,', len(tasks), 'switching checks', flush=True)
+                yield rec, (row, points[i], plant) if result.feasible[i] else None
+
+
+def check(rows, plants, backend, pool):
+    checks, tasks = [], []
+    for rec, task in assess(rows, plants, backend):
+        checks.append(rec)
+        if task is not None:
+            tasks.append((rec, pool.submit(measure, task)))
+    print(len(checks), 'corners,', len(tasks), 'switching checks', flush=True)
     for rec, task in tasks:
         rec.update(task.result())
     return checks
 
 
-def summarize(rows, checks, plants):
+def summarize(rows, checks, plants, *, include_prior=True):
     """Accumulate worst cases, including nominal. No partial or duplicate grids."""
     by_design = {identity(r): [r] for r in rows}
     for r in checks:
@@ -98,12 +107,14 @@ def summarize(rows, checks, plants):
     passed = []
     for group in by_design.values():
         prior, *corners = group
-        observed = {Plant(**{k: float(r[k]) for k in vars(Plant())}) for r in corners}
+        observed = {condition(r) for r in corners}
         if observed != set(plants) or len(corners) != len(plants):
             raise ValueError(f'incomplete or duplicate corners: {identity(prior)}')
         if any(r['status'] != 'ok' for r in corners):
             continue
-        worst = dict(prior)
+        worst = dict(prior, status='ok')
+        if not include_prior:
+            group = corners
         for field in ('thd_db', 'imd_db', 'radius', 'gain_db', 'stable_depth'):
             reduce = min if field in ('gain_db', 'stable_depth') else max
             worst[field] = reduce(float(r[field]) for r in group)

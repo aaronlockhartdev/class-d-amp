@@ -246,6 +246,65 @@ uv run --locked --extra opt python -m experiments.robustness runs/report --archi
 uv run --locked --extra opt --extra cuda python -m experiments.robustness runs/robust --backend cuda --workers 8
 ```
 
+## Retuning orders 5–8 for joint corners
+
+Can a smaller controller beat the frozen order-11 benchmark if we optimize
+for load and tolerances from the start? We ran 12 local searches around
+three selected nominal finalists per order (`PARENTS` in `robust_search.py`).
+The search could move each normalized coordinate by ±0.06, except the lead
+pole (±0.20 to adjust idle frequency), bounded by the original search box.
+Each NSGA-II run used the parent's seed and 32 candidates × 12 generations.
+This is a comparison of selected neighborhoods, not a global order limit or
+an equal-budget comparison against a retuned order 11.
+
+Every candidate faced five plants: nominal and 2/8 Ω with either
+(27 µH, 646 nF, 142.5 ns) or (33 µH, 714 nF, 157.5 ns). We optimized
+worst-case distortion excess and minimum audio loop gain. Of 4,608
+candidates, 2,874 passed the screen. We spread up to three picks per run
+across the estimated front. All 31 passed adaptive and switching checks
+on the five training plants. We then froze the parameters and tested the
+**40 other conditions** from the previous grid. Those conditions were not
+in the objective, though the earlier study had already tested some parents
+there. The two rejected designs exceeded the 0.98 radius limit at 2 Ω,
+646 nF and 157.5 ns (maximum 0.9813); neither reached 1.
+
+| Total order | Passed all 45 / picked | Met both distortion targets | Best worst excess (dB) | Gain floor of that pick (dB) |
+| --- | ---: | ---: | ---: | ---: |
+| 5 | 7/9 | 0 | +5.02 | 53.23 |
+| 6 | 9/9 | 3 | −3.24 | 58.64 |
+| 7 | 6/6 | 0 | +0.43 | 53.61 |
+| 8 | 7/7 | 7 | −10.38 | 68.20 |
+| Frozen 11 | 1/1 | 1 | −6.83 | 61.21 |
+
+![Worst simulated distortion versus gain after retuning](plots/robust-front.png)
+
+All seven order-8 picks improved both search objectives over the benchmark.
+Only **`8/ideal/945/2`** improved all three individual metrics: 65.16 dB
+gain, −120.13 dB THD and −128.12 dB IMD, with maximum radius 0.964.
+**`8/ideal/945/0`** scored better on the combined objective and radius
+(0.941), but its −125.38 dB IMD trails the benchmark. Both came from
+`8/ideal/945/1` in the earlier study. Candidate indices here identify
+**new** designs; the `parent` column points back to the original index.
+Rechecking limiting corners for the best score per order, the pooled front
+and the three-metric winner at 3,000 harmonics, 161 seed duties, 192 waveform
+samples, 4,096 audio frequencies and 16 periods changed distortion by
+<0.001 dB and gain by <0.002 dB.
+
+All 1,391 valid switching checks recovered from rest. **Neither clip
+polarity recovered in any of them.** At nominal LC and delay, the positive
+clip test on `8/ideal/945/0` ended at 14.6/15.1/15.5 kHz for 2/4/8 Ω
+instead of 561/493/453 kHz. Its averaged input-to-bridge response still
+varies by 6.03 dB across the audio band at 2 Ω. These are simulations of
+feedback designs, not flat-response, overload-protected hardware.
+
+```sh
+# Rebuild worst.csv and the plot from robust-shortlist.csv and robust-checks.csv.gz.
+uv run --locked --extra opt --extra plot python -m experiments.robust_search runs/retuned-report --archived --plot
+# Repeat the searches and checks locally, using a fresh directory.
+NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 \
+  uv run --locked --extra opt python -m experiments.robust_search runs/retuned --workers 12
+```
+
 ## Convergence on a fixed plant
 
 ```sh

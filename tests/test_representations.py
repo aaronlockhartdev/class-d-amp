@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 if find_spec('pymoo'):
-    from experiments import frontier, robustness
+    from experiments import frontier, robust_search, robustness
     from experiments.representations import FAMILIES, ORDERS, SEEDS, space, verified
 
 
@@ -49,6 +49,36 @@ class RepresentationTests(unittest.TestCase):
         only, = [r for r in summary if r['verified_hv']]
         self.assertEqual((only['accepted'], only['best_excess_db'], only['gain_db']), (3, -5., 62.))
         self.assertEqual(only['recovered'], 0)
+
+    def test_joint_search_reserves_forty_conditions_for_verification(self):
+        training = set(robust_search.TRAIN)
+        held_out = set(robust_search.HELD_OUT)
+        self.assertEqual((len(training), len(held_out)), (5, 40))
+        self.assertTrue(training.isdisjoint(held_out))
+        self.assertEqual(training | held_out, {robustness.Plant()} | {p for _, ps in robustness.stages() for p in ps})
+        with (frontier.DATA / 'robust-shortlist.csv').open() as file:
+            rows = list(csv.DictReader(file))
+        with gzip.open(frontier.DATA / 'robust-checks.csv.gz', 'rt') as file:
+            checks = list(csv.DictReader(file))
+        self.assertEqual(len(set(map(robustness.identity, rows))), len(rows))
+        trained, final = robust_search.replay(rows, checks)
+        self.assertEqual(len(trained), 31)
+        self.assertEqual(len(final), 29)
+        ref = robust_search.benchmark()
+        ahead = [r for r in final if r['gain_db'] > ref['gain_db'] and r['thd_db'] < ref['thd_db']
+                 and r['imd_db'] < ref['imd_db']]
+        self.assertEqual(list(map(robustness.identity, ahead)), [('8', 'ideal', '945', '2')])
+        self.assertEqual(sum(r['measured_db'] <= 0 for r in final), 10)
+        self.assertTrue(all(r['order'] == '8' for r in frontier.front(final)))
+        with self.assertRaisesRegex(ValueError, 'corners'):
+            robust_search.replay(rows, checks[:-1])
+        for row in final:
+            group = [r for r in checks if robustness.identity(r) == robustness.identity(row)]
+            self.assertEqual(len(group), 45)
+            self.assertTrue(all(r['status'] == 'ok' for r in group))
+            self.assertEqual(row['gain_db'], min(float(r['gain_db']) for r in group))
+            self.assertEqual(row['thd_db'], max(float(r['thd_db']) for r in group))
+            self.assertEqual(row['imd_db'], max(float(r['imd_db']) for r in group))
 
     def test_robustness_requires_every_corner(self):
         rows = robustness.candidates()
