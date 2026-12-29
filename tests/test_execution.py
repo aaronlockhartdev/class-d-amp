@@ -1,0 +1,95 @@
+import unittest
+from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from socd.opt import Plant, Resources
+
+if find_spec('pymoo'):
+    from experiments.pilot_execution import verify
+
+
+class ExecutionTests(unittest.TestCase):
+    def test_bounded_stages_and_ordered_results(self):
+        for args in ((0,), (2, -1), (1, 2), (True,)):
+            with self.assertRaises(ValueError):
+                Resources(*args)
+        events = []
+
+        def job(name):
+            first = yield 'search', abs, [-5, -3]
+            events.append((name, 'search'))
+            empty = yield 'scan', str, []
+            self.assertEqual(empty, [])
+            measured = yield 'switching', str, first
+            events.append((name, measured))
+
+        stats = Resources(2).execute([job('a'), job('b')])
+        self.assertEqual(stats['tasks'], {'search': 4, 'switching': 4})
+        self.assertIn('search+switching', stats['wait_s'])
+        for name in ('a', 'b'):
+            self.assertIn((name, ['5', '3']), events)
+
+    def test_worker_error_stops_the_dependent_batch(self):
+        def job():
+            yield 'search', int, ['invalid']
+            self.fail('continued after failed search')
+
+        with self.assertRaises(ValueError):
+            Resources(1).execute([job()])
+
+
+@unittest.skipUnless(find_spec('pymoo'), 'requires the opt extra')
+class PilotExecutionTests(unittest.TestCase):
+    def test_select_confirm_and_resume(self):
+        designs = [{'design': n} for n in ('winner', 'sample', 'unstable', 'off_target')]
+        plants = [Plant(r) for r in (4, 5, 6, 7, 8, None, 2)]  # Four ordinary loads, one missing estimate, open, stress.
+        with TemporaryDirectory() as directory:
+            def run():
+                return verify(Path(directory), designs, plants, 6, 'cpu', 1, False)
+
+            job = run()
+            stage, _, inputs = next(job)
+            self.assertEqual(stage, 'scan')
+            scans = []
+            for _, i, _, _ in inputs:
+                checks = []
+                for d in designs:
+                    failure = 'unstable' if i == 5 and d['design'] == 'unstable' else ''
+                    checks.append(dict(d, plant=i, failed=failure, status='safety' if i == 5 else 'unmeasured',
+                                       pred_thd=[-120, -100, -120, -125, 'nan', 0, 5][i],
+                                       pred_imd=-100 if i == 2 else -125, gain_db=60))
+                scans.append(checks)
+            stage, _, sample = job.send(scans)
+            self.assertEqual(stage, 'switching')
+            self.assertEqual(sample, [(d, plants[i]) for d in designs if d['design'] != 'unstable' for i in (0, 1, 2, 4)])
+
+            def measure(d, plant):
+                return {'status': 'off_target' if d['design'] == 'off_target' or plant.load_ohm == 2 else 'ok',
+                        'thd_db': -100 if d['design'] == 'sample' else -112, 'imd_db': -120,
+                        'startup': 'recovered', 'clip_positive': 'timeout', 'clip_negative': 'timeout'}
+
+            _, _, confirm = job.send([measure(*task) for task in sample])
+            self.assertEqual(confirm, [(designs[0], plants[3]), (designs[0], plants[6])])
+            with self.assertRaises(StopIteration) as done:
+                job.send([measure(*task) for task in confirm])
+            rows = done.exception.value
+            self.assertEqual([r['result'] for r in rows], ['verified', 'sampled', 'rejected', 'rejected'])
+            self.assertEqual(rows[0]['stress_failures'], 1)
+            self.assertFalse(rows[0]['clip_positive'])
+            self.assertEqual(rows[1]['startup'], '')
+            with self.assertRaises(StopIteration) as replay:
+                next(run())
+            self.assertEqual(rows[:2], replay.exception.value[:2])
+            # Resume after an interrupted confirmation: retain scans and selected measurements.
+            (Path(directory)/'confirm.csv').unlink()
+            all_checks = verify(Path(directory), designs, plants, 6, 'cpu', 1, True)
+            _, _, confirm_all = next(all_checks)
+            self.assertEqual(confirm_all, confirm + [(designs[1], plants[3]), (designs[1], plants[6])])
+            with self.assertRaises(StopIteration) as complete:
+                all_checks.send([measure(*task) for task in confirm_all])
+            self.assertEqual(complete.exception.value[1]['result'], 'verified')
+            self.assertGreater(complete.exception.value[1]['excess_db'], 0)
+            designs[0]['design'] = 'changed'
+            with self.assertRaisesRegex(ValueError, 'finalists changed'):
+                next(run())

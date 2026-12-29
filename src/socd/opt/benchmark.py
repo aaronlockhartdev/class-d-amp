@@ -60,6 +60,26 @@ def _csv(path, rows):
 _switching_lock = Lock()
 
 
+def _inline(job):
+    """Drive the same batches synchronously for the original workers API."""
+    values = None
+    while True:
+        try:
+            stage, fn, tasks = job.send(values)
+        except StopIteration as done:
+            return done.value
+        if stage == "switching":
+            with _switching_lock:
+                values = list(map(fn, tasks))
+        else:
+            values = list(map(fn, tasks))
+
+
+def _measure(task):
+    space, point, plant, requirements, options, measurements = task
+    return switching(space, point, plant, requirements, options, measurements=measurements)
+
+
 def _switching(path, space, x, chosen, plants, requirements, options, measurements):
     jobs = [(i, j) for i in chosen for j, plant in enumerate(plants) if plant.load_ohm is not None]
     if path.exists():
@@ -68,10 +88,9 @@ def _switching(path, space, x, chosen, plants, requirements, options, measuremen
         if [(int(r["candidate"]), int(r["plant"])) for r in rows] != jobs:
             raise ValueError(f"{path}: switching replay diverged")
     else:
-        with _switching_lock:
-            rows = [{"candidate": i, "plant": j, **switching(space, x[i], plants[j], requirements, options,
-                                                            measurements=measurements)}
-                    for i, j in jobs]
+        tasks = [(space, x[i], plants[j], requirements, options, measurements) for i, j in jobs]
+        results = yield "switching", _measure, tasks
+        rows = [{"candidate": i, "plant": j, **r} for (i, j), r in zip(jobs, results, strict=True)]
         _csv(path, rows)
     good = np.array([r["status"] == "ok" for r in rows]).reshape(len(chosen), -1)
     return int(good.all(axis=1).sum())
@@ -147,7 +166,7 @@ def _pareto(directory, space, search):
 
 def _verify(directory, front, archive, generations, verify, simulate, space, plants,
             requirements, options, scoring, progress):
-    summary = {}
+    summary, checks = {}, None
     x = front.shortlist(verify)
     verified = Front(x[:0], front.values[:0])
     passed, seconds = 0, 0.
@@ -170,9 +189,9 @@ def _verify(directory, front, archive, generations, verify, simulate, space, pla
             if progress:
                 progress("switching", summary)
             path = directory / f"switching-{generations}-{verify}-{simulate}.csv"
-            count = _switching(path, space, x, chosen, plants, requirements, options, scoring["measurements"])
-            summary.update(simulated=len(chosen), on_target=count)
-    return summary
+            checks = _switching(path, space, x, chosen, plants, requirements, options, scoring["measurements"])
+            summary["simulated"] = len(chosen)
+    return summary, checks
 
 
 def optimize(directory, problem: Problem, method, **budget):
@@ -183,7 +202,7 @@ def optimize(directory, problem: Problem, method, **budget):
 
 def run(directory, space, method, *, population, generations, seed, requirements, options=DEFAULT_OPTIONS,
         plants=(NOMINAL,), resume=False, verify=0, simulate=0, refine=0, radius=.04, archives=None,
-        measurements=DEFAULT_TESTS, objectives=None, progress=None):
+        measurements=DEFAULT_TESTS, objectives=None, progress=None, _defer_switching=False):
     """Replay completed batches without simulation. Extend only the generation count."""
     if refine < 0 or not 0 < radius <= 1:
         raise ValueError("need nonnegative refinement count and radius in (0, 1]")
@@ -235,11 +254,17 @@ def run(directory, space, method, *, population, generations, seed, requirements
         front = local.fronts.get(space, Front(np.empty((0, space.dimension)), np.empty((0, len(local.names)))))
         summary.update(local_evaluations=len(centers)*population, local_feasible=passes,
                        local_hv=front.hypervolume, local_seconds=seconds)
+    checks = None
     if verify:
         if progress:
             progress("adaptive", last)
-        summary.update(_verify(directory, front, stages["adaptive"], generations, verify, simulate,
-                               space, plants, requirements, options, scoring, progress))
+        verification, checks = _verify(directory, front, stages["adaptive"], generations, verify, simulate,
+                                       space, plants, requirements, options, scoring, progress)
+        summary.update(verification)
+    if _defer_switching:
+        return summary, checks
+    if checks is not None:
+        summary["on_target"] = _inline(checks)
     if archives is not None:
         _merge(archives, stages)
     return summary

@@ -75,11 +75,11 @@ class Run:
                 "evaluations": sum(row.get("evaluations", 0) for row in jobs.values()),
                 "total": self.study.evaluations, "jobs": jobs}
 
-    def resume(self, *, workers=None, progress=None):
+    def resume(self, *, workers=None, resources=None, progress=None):
         """Replay already saved generations and run only unfinished work."""
         import fcntl
 
-        workers = self.study._workers(workers)
+        workers = self.study._workers(workers, resources)
         with (self.path / "study.json").open() as file:
             if json.load(file).get("scoring") != SCORING:
                 raise ValueError("older scoring policy: start a new run instead of resuming")

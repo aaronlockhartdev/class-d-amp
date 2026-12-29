@@ -14,7 +14,14 @@ from socd.opt import Measurements, Plant
 from socd.opt.benchmark import _csv, schedule
 
 from .impedance import BAND
-from .pilot_validation import OPTIONS, SWITCHING_WORKERS, finalists, key, read
+from .pilot_validation import (
+    OPTIONS,
+    SWITCHING_WORKERS,
+    finalists,
+    key,
+    predictions,
+    read,
+)
 from .representations import space
 from .speakers import SCREEN
 
@@ -32,10 +39,7 @@ def estimates(job):
     result = loop.characterize(BAND.stability_duty_range, target_frequency_hz=BAND.target_frequency_hz,
                                mode='screen', options=replace(SCREEN, backend=backend, stability=False),
                                include_branches=False)
-    bw = TESTS.bandwidth_hz
-    thd = np.maximum.reduce([result.estimate_distortion(f, a, bandwidth_hz=bw).thd_db for f, a in TESTS.thd])
-    imd = np.maximum.reduce([result.estimate_imd(TESTS.imd_tones, (a, a), bandwidth_hz=bw).imd_db
-                             for a in TESTS.imd_levels])
+    thd, imd = predictions(result)
     return [(r['design'], t, m) for r, t, m in zip(rows, thd, imd, strict=True)]
 
 
@@ -99,7 +103,7 @@ def run(root, backend, workers):
 
 def shortlist(group, count):
     """Nominal plus the worst predicted loads for each metric. Never skip unknowns."""
-    picked = {'0'}
+    picked = {0, '0'}
     for metric in ('pred_thd', 'pred_imd'):
         known = []
         for row in group:

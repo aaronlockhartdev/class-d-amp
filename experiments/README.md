@@ -565,6 +565,43 @@ uv run --locked --extra opt --extra cuda python -m experiments.pilot_fidelity ru
 uv run --locked --extra opt python -m experiments.pilot_fidelity runs/global --report-only
 ```
 
+### Run the pilot as a pipeline
+
+```sh
+# Set CUDA_VISIBLE_DEVICES to one free GPU UUID. Omit --gpu-streams for CPU only.
+uv run --locked --extra opt --extra cuda python -m experiments.pilot_execution runs/pipeline \
+  --gpu-streams 4 --cpu-workers 28
+```
+
+This runs the same 72 searches, grouped by order and family. As each group
+finishes, the scheduler interleaves its scans with other searches. Each scan
+reuses its 81-duty characterization to estimate distortion, rather than
+running the separate coarse replay above. Up to 28 calls run at once **in
+total**, including the four host threads feeding the GPU. The CLI limits
+Numba and BLAS to one thread per worker. Free slots go to CPU switching jobs
+without waiting for the preceding plant's slowest measurement.
+
+`execution/summary.csv` distinguishes three outcomes:
+
+- `rejected`: an in-spec analytical or switching check failed.
+- `sampled`: the reported THD/IMD maxima cover only the sampled loads. The
+  sample includes nominal, the worst `--loads` conditions per metric (default
+  two), and every missing estimate. A measured miss rules out a target hit.
+- `verified`: all 108 in-spec loaded measurements passed tracking and the
+  open-circuit check passed. Check `excess_db <= 0` separately for distortion.
+  Startup, both clip tests and 2 Ω stress results are diagnostics, not gates.
+
+By default, only sample hits advance to all remaining loads, including stress.
+Use `--exhaustive` from the start to confirm every sample pass. Neither option
+simulates designs already rejected in-spec. The original `pilot_validation`
+command remains available for per-condition data even on rejected designs.
+
+Re-run with `--resume` and the same verification policy to reuse generations,
+scans, sample and confirmation CSVs. Don't run two writers on one directory.
+`execution/timing.json` records wall time, task counts and overlapping stages
+for the invocation. Compare design IDs and coordinates with `data/global-pilot.csv`
+before comparing outcomes. Only compare fully measured scores as worst cases.
+
 ## Convergence on a fixed plant
 
 ```sh

@@ -22,6 +22,7 @@ from socd.opt import (
     Problem,
     Range,
     RealPole,
+    Resources,
     Run,
     Space,
     Study,
@@ -137,6 +138,30 @@ class StudyTests(unittest.TestCase):
             self.assertEqual(run.status()["evaluations"], 0)
             with self.assertRaisesRegex(ValueError, "scoring"):
                 run.resume()
+
+    def test_resource_pipeline_matches_serial_study(self):
+        study = runpy.run_path(str(EXAMPLES / "optimization/lead.py"))["study"]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaises(ValueError):
+                study.run(root / "invalid", workers=1, resources=Resources(2))
+            self.assertFalse((root / "invalid").exists())
+            serial = study.run(root / "serial")
+            parallel = study.run(root / "parallel", resources=Resources(2))
+            self.assertEqual(parallel.status()["state"], "complete")
+            self.assertEqual(len(parallel.finalists()), 4)
+            for a, b in zip(serial.summary(), parallel.summary(), strict=True):
+                for k in ("seconds", "adaptive_seconds"):
+                    a.pop(k)
+                    b.pop(k)
+                self.assertEqual(a, b)
+            for a, b in zip(serial.finalists(), parallel.finalists(), strict=True):
+                self.assertEqual(a.coordinates, b.coordinates)
+                self.assertEqual(a.switching, b.switching)
+            with patch("socd.opt.benchmark.optimize", side_effect=AssertionError("reran search")):
+                parallel.resume(resources=Resources(1))
+            with self.assertRaisesRegex(ValueError, "backend"):
+                parallel.resume(resources=Resources(2, 1))
 
     def test_cli_and_retrieval(self):
         with TemporaryDirectory() as tmp:

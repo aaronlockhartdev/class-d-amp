@@ -8,6 +8,7 @@ from .controller import (
     RealPole,
     RealZero,
 )
+from .execution import Resources
 from .loads import Plant, Speaker, speaker_loads
 from .run import Candidate, Run
 from .screen import (
@@ -25,5 +26,5 @@ from .study import Study
 __all__ = [
     "DEFAULT_OPTIONS", "Architecture", "Candidate", "ComplexPolePair", "ComplexZeroPair", "Controller",
     "Evaluation", "Measurements", "Objective", "Plant", "Problem", "Range", "RealPole",
-    "RealZero", "Requirements", "Run", "Space", "Speaker", "Study", "evaluate", "speaker_loads",
+    "RealZero", "Requirements", "Resources", "Run", "Space", "Speaker", "Study", "evaluate", "speaker_loads",
 ]

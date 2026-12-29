@@ -168,11 +168,49 @@ verify=0, simulate=0, options=DEFAULT_OPTIONS)`
   switching checks of adaptive passes, between 0 and `verify`. Neither
   counts against the screen budget.
 
-`study.run(directory, *, backend=None, workers=None, progress=None)` creates a
+`study.run(directory, *, backend=None, workers=None, resources=None, progress=None)` creates a
 **new** directory and returns a `Run` after completion. The backend override
-takes precedence over `options.backend`. CPU requires one worker; CUDA
+takes precedence over `options.backend`. With `workers`, CPU requires one; CUDA
 defaults to four. A callable `progress(run)` gets updates as each job
 advances. Use a local filesystem supporting POSIX advisory locks.
+
+## Sharing workers across experiments
+
+Use `resources` instead of `workers` to overlap searches and switching checks
+under one CPU budget. Set `NUMBA_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`,
+`OMP_NUM_THREADS=1` and the corresponding limit for your BLAS before launch.
+
+```python
+from socd.opt import Resources
+
+if __name__ == "__main__":
+    resources = Resources(cpu_workers=28, gpu_streams=4)
+    run = study.run("runs/frontier", resources=resources)
+    # After an interruption: Run.open("runs/frontier").resume(resources=resources)
+```
+
+A new run infers CUDA from positive `gpu_streams`, CPU otherwise. Resumes must
+match the saved backend; worker and stream counts can change. Each search
+advances through its budgets independently. This doesn't change the study's
+selection policy or skip any requested switching measurements.
+
+For custom policies, `resources.execute(jobs)` runs independent generator
+jobs. Each yields `(stage, function, inputs)` and receives results in input
+order. Only that job waits for its batch.
+Generator code (including writes to shared reports) runs on the calling thread.
+
+- `search` and `scan` share `gpu_streams` nonblocking CUDA streams on one visible
+  device. Set `CUDA_VISIBLE_DEVICES` before launch. Zero selects one serial host
+  analysis worker. Pass the matching backend to the numerical functions.
+- `switching` uses spawned processes; use importable, picklable functions and
+  protect the entry point with `if __name__ == '__main__'`.
+- `cpu_workers` bounds all in-flight calls, including analysis. Limit Numba and
+  BLAS threads to one **before importing numerical libraries**. Workers
+  mask Numba to one thread but don't change global BLAS settings.
+
+`execute` returns elapsed seconds, task counts and time waiting for each mix
+of stages. Wait times indicate overlap, not hardware utilization. See
+`experiments/pilot_execution.py` for a complete checkpointed example.
 
 ## Run
 
@@ -182,7 +220,7 @@ Keep the entire directory. `run.path` and `run.study` identify the saved plan.
 | Method | Returns |
 | --- | --- |
 | `status()` | Dictionary with `state` (running, stopped or complete), `evaluations`, `total` and per-job `jobs`. |
-| `resume(*, workers=None, progress=None)` | Same Run after finishing pending work. Requires the search dependencies and an exclusive writer lock. |
+| `resume(*, workers=None, resources=None, progress=None)` | Same Run after finishing pending work. Requires the search dependencies and an exclusive writer lock. |
 | `summary()`, `history()` | Lists of dictionaries with **string** values, per budget and per generation respectively. History is published at budget boundaries. |
 | `pareto()` | Latest nondominated screen candidates for each job, not one combined front. |
 | `finalists()` | Switching-tested candidates from all checkpoints, including failed tests. Empty if no tests ran. |

@@ -1,5 +1,6 @@
 """Global 4–8 Ω pilot. Search on nine conditions; reserve new loads for verification."""
 import argparse
+import csv
 import json
 from dataclasses import replace
 from itertools import product
@@ -16,6 +17,7 @@ from .representations import space
 from .speakers import SCREEN, holdout
 
 POPULATION, GENERATIONS = 64, 8
+JOBS = tuple(product((951, 952), FAMILIES, (6, 8, 10), ('nsga2', 'moead')))
 
 
 def envelope():
@@ -30,6 +32,33 @@ def envelope():
     return train, unseen, stress
 
 
+def prepare(root, backend, resume):
+    root.mkdir(parents=True, exist_ok=resume)
+    train, unseen, stress = envelope()
+    plants = [{'role': role, 'plant': json.dumps(p.config())}
+              for role, group in zip(('train', 'unseen', 'stress'), (train, unseen, stress), strict=True)
+              for p in group]
+    path = root/'plants.csv'
+    if path.exists():
+        with path.open() as file:
+            if list(csv.DictReader(file)) != plants:
+                raise ValueError('plant list changed')
+    else:
+        _csv(path, plants)
+    options = replace(SCREEN, backend=backend, cuda_workspace_mib=512)
+
+    def run(job):
+        seed, family, order, method = job
+        model = space(order, family)
+        problem = replace(study(order), space=model, plants=train, requirements=BAND)
+        directory = root / f'{order}-{family}-{seed}-{method}'
+        result = optimize(directory, problem, method, population=POPULATION, generations=GENERATIONS,
+                          seed=seed, options=options, resume=resume)
+        return dict(result, family=family)
+
+    return run
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
@@ -39,23 +68,8 @@ def main():
     args = parser.parse_args()
     workers = worker_count(parser, args)
     root = args.directory
-    root.mkdir(parents=True, exist_ok=args.resume)
-    train, unseen, stress = envelope()
-    _csv(root/'plants.csv', [{'role': role, 'plant': json.dumps(p.config())}
-                             for role, plants in zip(('train', 'unseen', 'stress'),
-                                                     (train, unseen, stress), strict=True) for p in plants])
-    options = replace(SCREEN, backend=args.backend, cuda_workspace_mib=512)
-
-    def run(job):
-        seed, family, order, method = job
-        model = space(order, family)
-        problem = replace(study(order), space=model, plants=train, requirements=BAND)
-        directory = root / f'{order}-{family}-{seed}-{method}'
-        result = optimize(directory, problem, method, population=POPULATION, generations=GENERATIONS,
-                          seed=seed, options=options, resume=args.resume)
-        return dict(result, family=family)
-
-    jobs = list(product((951, 952), FAMILIES, (6, 8, 10), ('nsga2', 'moead')))
+    run = prepare(root, args.backend, args.resume)
+    jobs = JOBS
     start = perf_counter()
     results = []
     for row in schedule(run, jobs, workers):

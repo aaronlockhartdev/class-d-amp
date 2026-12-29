@@ -14,6 +14,7 @@ import numpy as np
 
 from socd.opt import Plant
 from socd.opt.benchmark import _csv
+from socd.opt.screen import DEFAULT_TESTS
 from socd.opt.verify import switching
 
 from .convergence import study
@@ -33,8 +34,9 @@ def read(path):
         return list(csv.DictReader(file))
 
 
-def finalists(root):
-    searches = read(root/'searches.csv')
+def finalists(root, searches=None):
+    if searches is None:
+        searches = read(root/'searches.csv')
     for row in searches:
         name = '{order}-{family}-{seed}-{method}'.format(**row)
         n, family = int(row['order']), row['family']
@@ -48,7 +50,15 @@ def finalists(root):
                    'estimate_db': item['distortion_db'], 'screen_gain_db': item['audio_gain_db']}
 
 
-def scan(job):
+def predictions(result):
+    bw = DEFAULT_TESTS.bandwidth_hz
+    thd = np.maximum.reduce([result.estimate_distortion(f, a, bandwidth_hz=bw).thd_db for f, a in DEFAULT_TESTS.thd])
+    imd = np.maximum.reduce([result.estimate_imd(DEFAULT_TESTS.imd_tones, (a, a), bandwidth_hz=bw).imd_db
+                             for a in DEFAULT_TESTS.imd_levels])
+    return thd, imd
+
+
+def scan(job, *, predict=False):
     group, index, plant, backend = job
     model = space(group[0]['order'], group[0]['family'])
     x = np.array([json.loads(r['coordinates']) for r in group])
@@ -75,6 +85,14 @@ def scan(job):
                        'gain_db': result.min_audio_loop_gain_db[j], 'failed': ';'.join(failed),
                        'status': 'rejected' if failed else 'safety', 'thd_db': np.nan, 'imd_db': np.nan,
                        'startup': '', 'clip_positive': '', 'clip_negative': ''})
+    if predict:
+        loaded = plant.load_ohm is not None
+        if loaded:
+            thd, imd = predictions(result)
+        for j, check in enumerate(checks):
+            check.update(pred_thd=thd[j] if loaded else np.nan, pred_imd=imd[j] if loaded else np.nan)
+            if loaded and not check['failed']:
+                check['status'] = 'unmeasured'
     return checks
 
 

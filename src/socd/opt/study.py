@@ -16,6 +16,7 @@ from .controller import (
     RealZero,
     degree,
 )
+from .execution import Resources
 from .loads import Plant
 from .screen import DEFAULT_OPTIONS, Measurements, Objective, Problem, Requirements
 from .space import Space
@@ -109,21 +110,29 @@ class Study:
     def evaluations(self):
         return self.budgets[-1] * len(self.jobs)
 
-    def _workers(self, workers):
+    def _workers(self, workers, resources):
         cuda = self.options.backend == "cuda"
+        if resources is not None:
+            if workers is not None or not isinstance(resources, Resources):
+                raise ValueError("supply either workers or a Resources instance")
+            if bool(resources.gpu_streams) != cuda:
+                raise ValueError("gpu_streams must match the study backend")
+            return resources
         if workers is None:
             return 4 if cuda else 1
         if type(workers) is not int or workers < 1 or (not cuda and workers != 1):
             raise ValueError("use positive workers; concurrent searches require CUDA")
         return workers
 
-    def run(self, directory, *, backend=None, workers=None, progress=None):
+    def run(self, directory, *, backend=None, workers=None, resources=None, progress=None):
         """Create a new directory. Use Run.open(directory).resume() after interruption."""
         from . import benchmark  # noqa: F401 - check optional dependencies before creating the directory
         from .run import Run
 
+        if backend is None and isinstance(resources, Resources):
+            backend = "cuda" if resources.gpu_streams else "cpu"
         study = replace(self, options=replace(self.options, backend=backend)) if backend else self
-        study._workers(workers)
+        study._workers(workers, resources)
         plan = asdict(study)
         # Check that the saved plan can reproduce this space before starting work.
         if _problem(plan["problem"]) != self.problem:
@@ -131,7 +140,7 @@ class Study:
         path = Path(directory)
         path.mkdir(parents=True)
         _save(path / "study.json", {"version": 1, "scoring": SCORING, **plan})
-        return Run.open(path).resume(workers=workers, progress=progress)
+        return Run.open(path).resume(workers=workers, resources=resources, progress=progress)
 
     @classmethod
     def _load(cls, path):
@@ -143,7 +152,7 @@ class Study:
         return cls(**{**plan, "problem": _problem(plan["problem"]), "options": SolverOptions(**plan["options"])})
 
     def _execute(self, run, workers, progress):
-        from .benchmark import _csv, optimize, schedule
+        from .benchmark import _csv, _inline, optimize, schedule
 
         reports = run.summary()
         done = {(r["job"], int(r["evaluations"])) for r in reports}
@@ -166,14 +175,33 @@ class Study:
                     with lock:
                         progress(run)
 
-            row = optimize(directory, self.problem, method, population=self.population,
-                           generations=budget // self.population, seed=seed, options=self.options,
-                           verify=self.verify, simulate=self.simulate, resume=directory.exists(), progress=update)
+            def analyze(_):
+                return optimize(directory, self.problem, method, population=self.population,
+                                generations=budget // self.population, seed=seed, options=self.options,
+                                verify=self.verify, simulate=self.simulate, resume=directory.exists(),
+                                progress=update, _defer_switching=True)
+
+            (row, checks), = yield "search", analyze, [job]
+            if checks is not None:
+                row["on_target"] = yield from checks
             update("done" if budget == self.budgets[-1] else "waiting", row)
             return {"job": job, **row}
 
-        for budget in self.budgets:
-            jobs = [job for job in self.jobs if (job, budget) not in done]
-            for row in schedule(lambda job, n=budget: execute(job, n), jobs, workers):
-                reports.append(row)
-                _csv(run.path / "summary.csv", reports)
+        def publish(row):
+            reports.append(row)
+            reports.sort(key=lambda r: (int(r["evaluations"]), order[r["job"]]))
+            _csv(run.path / "summary.csv", reports)
+
+        def pipeline(job):
+            for budget in self.budgets:
+                if (job, budget) not in done:
+                    publish((yield from execute(job, budget)))
+
+        order = {job: i for i, job in enumerate(self.jobs)}
+        if isinstance(workers, Resources):
+            workers.execute(pipeline(job) for job in self.jobs)
+        else:
+            for budget in self.budgets:
+                jobs = [job for job in self.jobs if (job, budget) not in done]
+                for row in schedule(lambda job, n=budget: _inline(execute(job, n)), jobs, workers):
+                    publish(row)
