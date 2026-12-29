@@ -202,9 +202,12 @@ def run(directory, space, method, *, population, generations, seed, requirements
     # Preserve the compact-form manifest for replay of pre-typed experiments.
     model = ({"feedback": space.feedback} if isinstance(space, Architecture) and space.shorthand
              else asdict(space))
+    tests = asdict(measurements)
+    if measurements.estimator == "static":
+        del tests["estimator"]  # Preserve manifests from before the optional slew correction.
     config = json.dumps({"space": model, "method": method, "seed": seed, "population": population,
                          "requirements": asdict(requirements), "options": asdict(options), "scales": scales or SCALES,
-                         **({"measurements": asdict(measurements), "custom_objectives": scales is not None}
+                         **({"measurements": tests, "custom_objectives": scales is not None}
                             if scales or measurements != DEFAULT_TESTS else {}),
                          "plants": [asdict(p) for p in plants],
                          **({"reference": "sensor-error-v2"} if isinstance(space, Architecture)

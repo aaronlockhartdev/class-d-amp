@@ -385,8 +385,8 @@ select the nearest of multiple modes. Both interfaces require
 
 | Analysis | Bridge prediction on `Characteristics` | Output simulation on `Amplifier` |
 | --- | --- | --- |
-| Single-tone THD | `estimate_distortion(frequency_hz, amplitude, *, harmonics=5, bandwidth_hz=None)` | `distortion(frequency_hz, input_amplitude, *, harmonics=5, bandwidth_hz=None, cycles=8, ...)` |
-| Two-tone IMD | `estimate_imd(frequency_hz, amplitude, *, order=3, bandwidth_hz=None)` | `imd(frequency_hz, input_amplitude, *, order=3, bandwidth_hz=None, cycles=2, ...)` |
+| Single-tone THD | `estimate_distortion(frequency_hz, amplitude, *, harmonics=5, bandwidth_hz=None, model="static")` | `distortion(frequency_hz, input_amplitude, *, harmonics=5, bandwidth_hz=None, cycles=8, ...)` |
+| Two-tone IMD | `estimate_imd(frequency_hz, amplitude, *, order=3, bandwidth_hz=None, model="static")` | `imd(frequency_hz, input_amplitude, *, order=3, bandwidth_hz=None, cycles=2, ...)` |
 
 The remaining simulation keywords are `target_frequency_hz=None`, `ramp_s=.001`,
 `settle_s=.001` and `options=SolverOptions()`. Use CPU for simulation. Pass a

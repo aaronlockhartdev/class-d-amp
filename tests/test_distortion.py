@@ -89,12 +89,15 @@ class DistortionTests(unittest.TestCase):
     def test_static_null_does_not_survive_switching(self):
         amp = direct_input(AES_FIRST)
         pair = (19000, 20000)
-        estimate = amp.loop.characterize((.2, .8)).estimate_imd(pair, (.15, .15), bandwidth_hz=22000)
+        summary = amp.loop.characterize((.2, .8))
+        estimate = summary.estimate_imd(pair, (.15, .15), bandwidth_hz=22000)
+        corrected = summary.estimate_imd(pair, (.15, .15), bandwidth_hz=22000, model="slew")
         drive = .15 / abs(amp.response(pair))
         db = [amp.imd(pair, drive, cycles=n, bandwidth_hz=22000).imd_db for n in (4, 8)]
         self.assertLess(estimate.imd_db, -160)
         self.assertAlmostEqual(db[0], db[1], delta=.02)
         self.assertAlmostEqual(db[1], -122.23, delta=.1)
+        self.assertAlmostEqual(corrected.imd_db, db[1], delta=.02)
 
     def test_low_and_high_tone_sidebands(self):
         # 60 and 7000 Hz have a common period of 50 ms, not 1/60 s.
@@ -117,20 +120,25 @@ class DistortionTests(unittest.TestCase):
             if mode == "adaptive":
                 self.assertTrue(np.isnan(check.sweep.duties).any())
             for name, args in (("estimate_distortion", (6000., .5)), ("estimate_imd", ((19e3, 20e3), (.2, .2)))):
-                actual = getattr(check, name)(*args)
-                for row, factor in enumerate(factors):
-                    one = fixture_loop(n, d, delay*factor).characterize((.1, .9), mode=mode, target_frequency_hz=500e3)
-                    expected = getattr(one, name)(*args)
-                    np.testing.assert_allclose(actual.amplitudes[row], expected.amplitudes, rtol=1e-8, atol=1e-15)
+                for model in ("static", "slew"):
+                    actual = getattr(check, name)(*args, model=model)
+                    for row, factor in enumerate(factors):
+                        one = fixture_loop(n, d, delay*factor).characterize((.1, .9), mode=mode, target_frequency_hz=500e3)
+                        expected = getattr(one, name)(*args, model=model)
+                        np.testing.assert_allclose(actual.amplitudes[row], expected.amplitudes, rtol=1e-8, atol=1e-15)
     def test_invalid_rows_are_not_silent_successes(self):
         batch = fixture_loop([[1], [0]], [1, 1.5e-6, .5e-12], 300e-9)
-        result = batch.characterize((.2, .8)).estimate_imd((19000, 20000), (.2, .2))
-        self.assertEqual(result.amplitudes.shape, (2, 8))
-        self.assertTrue(np.isfinite(result.imd_db[0]))
-        self.assertTrue(np.isnan(result.imd_db[1]))
+        sweep = batch.characterize((.2, .8))
+        for model in ("static", "slew"):
+            result = sweep.estimate_imd((19000, 20000), (.2, .2), model=model)
+            self.assertEqual(result.amplitudes.shape, (2, 8))
+            self.assertTrue(np.isfinite(result.imd_db[0]))
+            self.assertTrue(np.isnan(result.imd_db[1]))
 
     def test_invalid_stimuli_and_colliding_lines(self):
         f, v = (19000, 20000), (.2, .2)
+        with self.assertRaisesRegex(ValueError, "model"):
+            self.summary.estimate_imd(f, v, model="unknown")
         for pair in [(1, 2), (2, 3), (1, np.sqrt(2)), (0, 1000), (2, 2), f[::-1], (1,), (1, np.nan)]:
             with self.subTest(pair=pair), self.assertRaises(ValueError):
                 self.amp.imd(pair, v)

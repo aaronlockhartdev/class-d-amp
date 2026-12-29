@@ -110,6 +110,19 @@ class ControllerTests(unittest.TestCase):
 
 
 class ProblemTests(unittest.TestCase):
+    def test_slew_score_against_switching(self):
+        with self.assertRaisesRegex(ValueError, "estimator"):
+            Measurements(estimator="unknown")
+        for spec, x in (("v-r-r+u-r-r", [.74265, .60709, .67420, .57068, .60584]),
+                        ("v-ir-rr", [.73636, .52757, .48454])):
+            with self.subTest(spec=spec):
+                tests = Measurements(estimator="slew")
+                problem = Problem(Architecture(spec), [Objective("distortion_db", -40, 50)], measurements=tests)
+                score = problem.evaluate([x]).objectives["distortion_db"].item()
+                obs = switching(problem.space, x, Plant(), problem.requirements)
+                self.assertEqual(obs["status"], "ok")
+                self.assertAlmostEqual(score, tests.distortion(obs["thd_db"], obs["imd_db"]), delta=.02)
+
     def test_objectives_reuse_measurements_and_preserve_diagnostics(self):
         tests = Measurements(thd=((1e3, .25),), imd_levels=(.12,), imd_tones=(18e3, 19e3),
                              bandwidth_hz=20e3, thd_target_db=-100., imd_target_db=-108.)
@@ -160,6 +173,9 @@ class ProblemTests(unittest.TestCase):
                 with (directory/"pareto.csv").open() as stream:
                     for member in csv.DictReader(stream):
                         self.assertAlmostEqual(float(member["value.pole"]), 220e3*3**float(member["x0"]))
+                with self.assertRaisesRegex(ValueError, "checkpoint"):
+                    other = replace(problem, measurements=Measurements(estimator="slew"))
+                    optimize(directory, other, method, **kwargs, resume=True)
                 changed = replace(problem, measurements=Measurements(thd_target_db=-120.))
                 with self.assertRaisesRegex(ValueError, "checkpoint"):
                     optimize(directory, changed, method, **kwargs, resume=True)

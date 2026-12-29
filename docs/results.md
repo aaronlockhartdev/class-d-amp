@@ -80,7 +80,8 @@ For default measurements, `distortion_db` is the larger of
 a positive value means at least one target was missed. For example,
 −112 dB THD and −111 dB IMD give **+4 dB**, set by IMD.
 
-Screen and adaptive scores both use a static approximation. In
+Screen and adaptive scores both use the configured estimator: static by
+default, or the [slew correction](distortion.md#slew-correction). In
 `run.finalists()`, read each candidate's `switching` rows separately
 from `metrics`. Check `status` before comparing the worst simulated THD and
 IMD over all plants. An off-target spectrum cannot establish a low

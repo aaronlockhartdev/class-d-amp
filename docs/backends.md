@@ -255,7 +255,7 @@ waiting for device work. It is not all transfer overhead.
 | Bracket refinement, DC derivatives, waveform checks | 18 / 115 ms GPU | **High, already CUDA**: one block per bracket with parallel harmonic and phase work. Successive root iterations remain sequential. |
 | Return maps and eigenvalues | About 22 / 123 ms extra wall time with stability enabled | **High across cycles**: independent circuit × duty × mode. Currently CPU. At adaptive resolution, periodic solves and small eigensystems each took about 55 ms. Group by order and realization before considering batched GPU kernels. |
 | Adaptive scheduling, branch linking | CPU, workload dependent | **Moderate** across circuits; each round needs the previous samples. Multiple modes increase matching work. Avoid one host/device synchronization per candidate. |
-| Linearity, gain, frequency metrics and estimated THD/IMD | CPU | **High**, but little time to save here. Shared duty grids already batch spline evaluation and FFTs. Long common periods and dissimilar adaptive grids change this balance. |
+| Linearity, gain, frequency metrics and estimated THD/IMD | CPU | **High**. Shared grids batch spline evaluation and FFTs. The optional slew estimate adds a carrier expansion per duty, cached across stimuli. Long common periods and dissimilar adaptive grids add cost. |
 
 On the RTX 4070 Ti, CuPy 14.3's general `eigvals` took seconds for
 2,560 small return maps (orders 2, 5 and 9), versus milliseconds with

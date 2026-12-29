@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 from scipy.fft import next_fast_len
-from scipy.interpolate import CubicHermiteSpline
+from scipy.interpolate import CubicHermiteSpline, CubicSpline
 
 from ._backends.cpu.transient import run
 from ._rational import response
@@ -72,7 +72,9 @@ def pair(frequency, amplitude, order, bandwidth):
     return _Lines(base, np.array([a, b, *bins]), drive, np.array([lines[k] for k in bins]))
 
 
-def estimate(result, lines):
+def estimate(result, lines, model):
+    if model not in ("static", "slew"):
+        raise ValueError("model must be 'static' or 'slew'")
     low, high = result.duty_range
     if lines.drive.sum() > min(1 - 2*low, 2*high - 1) + 1e-15:
         raise ValueError("characterized duty range must cover the sum of requested amplitudes")
@@ -80,12 +82,23 @@ def estimate(result, lines):
     count = next_fast_len(max(1024, 16 * int(lines.bins.max())), real=True)
     phase = 2*np.pi*np.arange(count)/count
     modulation = sum(v*np.sin(k*phase) for v, k in zip(lines.drive, lines.bins[:n], strict=True))
+    if model == "slew":
+        rates = [np.zeros_like(phase) for _ in range(3)]
+        for v, k in zip(lines.drive, lines.bins[:n], strict=True):
+            omega = 2*np.pi*lines.base*k
+            rates[0] += v*omega*np.cos(k*phase)
+            rates[1] -= v*omega**2*np.sin(k*phase)
+            rates[2] -= v*omega**3*np.cos(k*phase)
+        speed, acc, jerk = rates
+        terms = np.stack((speed, acc, speed**2, jerk, speed*acc, speed**3), axis=-1)
     s = 2j * np.pi * lines.hz[n:]
     sweep = result.sweep
     duties, inputs, gains = map(np.atleast_2d, (sweep.duties, sweep.dc_input, sweep.dc_gain))
     peaks = np.full((len(duties), lines.bins.size), np.nan)
     usable = np.atleast_1d(result.converged) & (lines.hz.max() < np.atleast_1d(result.min_frequency_hz)/2)
     usable &= ((gains > 0) | np.isnan(duties)).all(axis=1)
+    if model == "slew":
+        usable &= (np.isfinite(result._slew).all(axis=-1) | np.isnan(duties)).all(axis=1)
     # Screened rows share a grid; adaptive rows need not. Batch identical splines
     # and FFTs, bounding the temporary samples even for long two-tone periods.
     if not usable.any():
@@ -103,10 +116,17 @@ def estimate(result, lines):
             curve = CubicHermiteSpline(x, inputs[rows, :width], 1/gains[rows, :width], axis=1)
             k = curve(0., 1)[:, None]
             residual = curve(modulation) - k * modulation
+            denominator = feedback[rows] + k
+            if model == "slew":
+                slew = CubicSpline(x, result._slew[rows, :width], axis=1)
+                linear = slew(0.)[:, [0, 1, 3]]
+                residual += np.einsum("ijk,jk->ij", slew(modulation), terms)
+                residual -= np.einsum("ij,jk->ik", linear, rates)
+                denominator += np.einsum("ij,jk->ik", linear, [s, s**2, s**3])
             products = (2/count) * np.fft.rfft(residual)[:, lines.bins[n:]]
             peaks[rows, :n] = lines.drive
             with np.errstate(divide="ignore", invalid="ignore"):
-                peaks[rows, n:] = abs(products / (feedback[rows] + k))
+                peaks[rows, n:] = abs(products / denominator)
     return lines.result(peaks[0] if sweep.duties.ndim == 1 else peaks)
 
 

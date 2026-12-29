@@ -81,7 +81,9 @@ and at least one plant. The first plant is nominal.
 - `Requirements(...)` sets [hard constraints and analysis ranges](optimization.md#requirements).
 - `Measurements(...)` sets `thd` pairs of (Hz, peak modulation), `imd_tones`
   in Hz, `imd_levels` per tone, `bandwidth_hz`, `thd_target_db` and
-  `imd_target_db`. [Default stimuli](optimization.md#what-passes).
+  `imd_target_db`. Set `estimator="slew"` for the [dynamic correction](distortion.md#slew-correction)
+  in both screen and adaptive evaluations. The default is `"static"`. Switching
+  verification uses neither estimator. [Default stimuli](optimization.md#what-passes).
   Both configuration classes take keyword arguments.
 - `Objective(metric, best, reference)` scales `best` to 0 and `reference`
   to 1. Lower scaled scores win. To maximize `audio_gain_db`, for example,

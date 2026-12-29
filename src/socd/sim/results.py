@@ -1,6 +1,7 @@
 """Shared result types. Single circuits omit the leading batch axis."""
 from dataclasses import dataclass, field
 from enum import IntEnum
+from functools import cached_property
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -177,19 +178,25 @@ class Characteristics:
                 f"{self.dc_gain_ripple_db:.2f} dB\n"
                 f"{radius}   {self.sweep.stable.sum()}/{self.sweep.duties.size} confirmed stable")
 
+    @cached_property
+    def _slew(self):
+        from ._slew import coefficients
+
+        return coefficients(self)
+
     def estimate_distortion(self, frequency_hz: float, amplitude: float, *, harmonics: int = 5,
-                            bandwidth_hz: float | None = None) -> "Distortion":
-        """First-order bridge THD at a prescribed peak modulation, without another scan."""
+                            bandwidth_hz: float | None = None, model: str = "static") -> "Distortion":
+        """Bridge THD from the DC curve or its slew correction, without another scan."""
         from ._distortion import estimate, single
 
-        return estimate(self, single(frequency_hz, amplitude, harmonics, bandwidth_hz))
+        return estimate(self, single(frequency_hz, amplitude, harmonics, bandwidth_hz), model)
 
     def estimate_imd(self, frequency_hz: ArrayLike, amplitude: ArrayLike, *, order: int = 3,
-                     bandwidth_hz: float | None = None) -> "Intermodulation":
+                     bandwidth_hz: float | None = None, model: str = "static") -> "Intermodulation":
         """Estimate two-tone bridge IMD for a pair of prescribed peak modulations."""
         from ._distortion import estimate, pair
 
-        return estimate(self, pair(frequency_hz, amplitude, order, bandwidth_hz))
+        return estimate(self, pair(frequency_hz, amplitude, order, bandwidth_hz), model)
 
 
 @dataclass(frozen=True)

@@ -98,6 +98,56 @@ levels = np.linspace(.05, .5, 10)
 thd_db = np.stack([summary.estimate_distortion(1000, a).thd_db for a in levels], axis=-1)
 ```
 
+### Slew correction
+
+Set `model="slew"` when comparing designs, especially when the static
+estimate predicts unusually deep distortion nulls. The default remains
+`"static"` so earlier searches are reproducible. For an optimization
+problem, select the same model with `Measurements(estimator="slew")`.
+
+```python
+corrected = summary.estimate_imd((19000, 20000), (.2, .2),
+                                 bandwidth_hz=22000, model="slew")
+print(corrected.imd_db, measured.imd_db)
+```
+
+The switching frequency and ripple envelope change over the audio period.
+For each sampled duty the estimate expands the comparator offset about the
+steady switching solution through **third order in modulation rate**, not
+third order in signal level. With time derivatives denoted by primes, the
+extra terms are
+
+```text
+K1(m) m' + K2(m) m'' + K3(m) m'²
+         + K4(m) m''' + K5(m) m' m'' + K6(m) m'³.
+```
+
+The coefficients come from the loop, not a fit to measured spectra. To
+derive them, center the pulse on carrier phase zero and write the nth
+harmonic as `A(m) exp(inθ)` with `A = 4 sin(nπ(1+m)/2)/(nπ)`.
+Expand the envelope at a time displacement τ:
+
+```text
+A(m(t+τ)) exp(in[θ(t+τ) - θ(t) - ω(m(t)) τ]).
+```
+
+Here ω is the frozen switching rate in rad/s. Replace each power τ^j by
+the jth derivative of delayed feedback at s = inω. At each order, shift
+the instantaneous carrier rate so the **difference** of the two edge
+voltages stays zero. Their **mean** gives the correction above. Phase
+curvature contributes τ² at first order, hence derivatives through six
+at third order. The calculation uses SI units, a tapered carrier sum
+(cutoff 64), and cubic interpolation in modulation. It caches coefficients
+on the characterization, not the waveform. The terms linearized at idle
+move to the denominator with `k`, so they don't generate spurious products.
+
+This is still a slow-modulation approximation. It requires at least four
+duty samples and a nonsingular edge condition; unusable rows return NaN.
+Use switching simulation near branch changes, delayed-edge coincidences,
+sharp resonances, or clipping. Neither estimator models capture of a
+different oscillation mode. Check the actual output port and carrier
+levels before comparing a prediction with a simulation.
+
 ## What the simulation measures
 
 `amp.distortion` and `amp.imd` start at a stable idle orbit. For several
@@ -141,14 +191,15 @@ provides `direct_input`: comparator injection with bridge measurement. For
 19/20 kHz with 0.2 peak **per bridge tone**, third order, 22 kHz bandwidth,
 `target_frequency_hz=500000`, duty range 0.2–0.8 and four common periods:
 
-| Reconstruction | Estimated IMD | Switching IMD |
-| --- | ---: | ---: |
-| AES first | −126.35 dB | −116.06 dB |
-| AES second | −106.40 dB | −106.23 dB |
-| Ncore | −111.46 dB | −111.11 dB |
+| Reconstruction | Static IMD | Slew IMD | Switching IMD |
+| --- | ---: | ---: | ---: |
+| AES first | −126.35 dB | −116.06 dB | −116.06 dB |
+| AES second | −106.40 dB | −106.24 dB | −106.23 dB |
+| Ncore | −111.46 dB | −111.13 dB | −111.11 dB |
 
-At 0.15 per tone the first model's estimate falls to −170.41 dB, but the
-simulation gives −122.23 dB. Doubling the window from four to eight periods
+At 0.15 per tone the first model's static estimate falls to −170.41 dB,
+but both the slew estimate and switching simulation give −122.23 dB.
+Doubling the window from four to eight periods
 changes that measurement by less than 0.02 dB. Convergence of the DC curve
 does not establish accuracy of the distortion approximation. Verify sharp
 minima under switching before ranking a design. These are model comparisons,
