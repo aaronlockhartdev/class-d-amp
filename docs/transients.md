@@ -193,9 +193,10 @@ cannot exclude an intervening pulse.
 For [general state-space dynamics](stability.md#what-the-return-map-measures)
 the same stability assumption on the poles would be unsafe. Instead the
 simulator evaluates the augmented matrix exponential on bounded intervals
-with `||A dt||∞ ≤ 4` in balanced coordinates. It uses 32 Taylor terms after
-the constant term and bounds higher derivative contributions to isolate
-the earliest reversal before bisection. A scalar state uses a closed-form
+with `||A dt||∞ ≤ 4` in balanced coordinates. It uses 12–32 Taylor terms
+after the constant, depending on the interval, and bounds higher derivative
+contributions to isolate the earliest reversal. A safeguarded Newton step
+refines that bracket, falling back to bisection. A scalar state uses a closed-form
 crossing time. Sampling replays the same events with SciPy matrix exponentials.
 
 `time_tol_s` (default `1e-15`) controls refinement and the minimum subdivision

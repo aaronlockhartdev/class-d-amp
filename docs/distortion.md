@@ -19,8 +19,9 @@ amp = Amplifier([[-2e6, 0], [1e6, -1e6]], [[2e6, 0], [0, 0]],
 summary = amp.loop.characterize((.2, .8))
 assert summary.converged and summary.max_spectral_radius < 1
 prediction = summary.estimate_distortion(1000, amplitude=.25)
-drive = .25 / abs(amp.response(1000))
-tone = amp.distortion(1000, input_amplitude=drive)
+bench = amp.at_idle()  # Select the stable idle orbit once for this suite.
+drive = .25 / abs(bench.response(1000))
+tone = bench.distortion(1000, input_amplitude=drive)
 print(prediction.thd_db, tone.thd_db, tone.switching_frequency_hz)
 # About -57.77 dB, -57.63 dB, 465 kHz
 ```
@@ -45,7 +46,7 @@ import numpy as np
 f = (19000, 20000)
 levels = np.array([.2, .2])
 estimate = summary.estimate_imd(f, levels, bandwidth_hz=22000)
-measured = amp.imd(f, levels / abs(amp.response(f)), bandwidth_hz=22000)
+measured = bench.imd(f, levels / abs(bench.response(f)), bandwidth_hz=22000)
 print(estimate.imd_db, measured.imd_db)  # about -51.41 and -51.20 dB
 print(measured.frequency_hz)           # [19000, 20000, 1000, 18000, 21000]
 print(measured.products)               # [[-1, 1], [2, -1], [-1, 2]]
@@ -113,8 +114,16 @@ that's 2 ms; for 60 Hz / 7 kHz it's 100 ms because the common base is
 20 Hz. Frequencies must share a period within 10,000 high-tone cycles
 (relative tolerance 1e-12). The measurement integrates bridge edges and the
 state equation, including the initial/final state difference and both
-output feedthroughs. Adjacent Fourier bins implement a Hann window to reduce
-leakage from asynchronous switching. No waveform resampling is needed.
+output feedthroughs. A taper that vanishes to fourth order at both ends
+reduces leakage from asynchronous switching. For three or more periods
+this is a normalized Hann-squared window. For two periods it uses only
+odd offsets (±1 and ±3 bins), so adjacent coherent lines cannot leak into
+one another. No waveform resampling is needed.
+
+For stable, well-conditioned systems driven directly at the comparator,
+the tone solver evolves independent modes. Other cases use the general
+matrix equations, as does a retry after an inconclusive modal event search.
+This optimization applies to tone measurements, not to arbitrary initial states.
 
 Check `switching_frequency_hz` and `max_switching_gap_s` for loss of lock.
 The maximum gap includes partial intervals at the window boundaries. These

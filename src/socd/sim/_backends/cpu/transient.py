@@ -12,9 +12,11 @@ def _probe(p, c, x, drive, threshold, decision, t):
     # Positive residual means the current comparator decision must change.
     value, tail, dc, slope, curvature = 0., 0., 0., 0., 0.
     for i in range(p.size):
-        z = (x[i] - drive) * np.exp(p[i] * t)
-        value += (c[i] * (x[i] if t == 0 else drive + z)).real
-        dc += c[i].real * drive
+        # Purely imaginary modes are independent tone generators, not driven by the bridge.
+        u = drive if p[i].real else 0.
+        z = (x[i] - u) * np.exp(p[i] * t)
+        value += (c[i] * (x[i] if t == 0 else u + z)).real
+        dc += c[i].real * u
         tail += (c[i] * z).real
         velocity = c[i] * z * p[i]
         slope += velocity.real
@@ -27,8 +29,8 @@ def _probe(p, c, x, drive, threshold, decision, t):
 @njit(cache=True)
 def _departure(p, c, x, drive, decision, limit):
     # At rest, the first nonzero derivative can be higher than first order.
-    terms = c * (x - drive) * decision
-    for _ in range(p.size):
+    terms = c * (x - drive * (p.real != 0)) * decision
+    for _ in range(2*p.size):
         terms *= p
         derivative = np.sum(terms).real
         scale = np.sum(np.abs(terms))
@@ -121,9 +123,12 @@ def _value(coeff, t):
 
 @njit(cache=True)
 def _window(terms, aug, x, drive, voltage, remaining, norm, offsets, columns):
-    # Action of the augmented exponential on [x; drive; voltage]. With ||A dt||inf <= 4
-    # the omitted tail is below 2*4**32/33! times the first increment's norm.
+    # Bound the omitted exponential tail by 2*z**n/(n+1)! times the
+    # first increment's norm. Short delay intervals rarely need degree 32.
     dt = min(remaining, 4 / norm) if norm else remaining
+    z = dt * norm
+    degree = 12 if z <= .25 else 16 if z <= .7 else 20 if z <= 1.35 else 24 if z <= 2.19 else 28 if z <= 3.14 else 32
+    terms = terms[:max(degree, x.size) + 1]
     terms[0] = x
     for k in range(1, terms.shape[0]):
         for i in range(x.size):
@@ -132,7 +137,7 @@ def _window(terms, aug, x, drive, voltage, remaining, norm, offsets, columns):
                 j = columns[entry]
                 v += aug[i, j] * terms[k - 1, j]
             terms[k, i] = v * (dt / k)
-    return dt
+    return dt, terms
 
 
 @njit(cache=True)
@@ -171,11 +176,12 @@ def matrix_segment(aug, c, x, drive, voltage, threshold, decision, limit, tol, o
         if not np.isfinite(y[0]):
             return np.nan, x
         return dt, y
-    norm, offsets, columns, terms, f = workspace
+    norm, offsets, columns, workspace_terms, workspace_f = workspace
     eps = 64 * np.finfo(np.float64).eps
     t = 0.
     for _ in range(8192):
-        dt = _window(terms, aug, x, drive, voltage, limit - t, norm, offsets, columns)
+        dt, terms = _window(workspace_terms, aug, x, drive, voltage, limit - t, norm, offsets, columns)
+        f = workspace_f[:len(terms)]
         if not dt > 0:
             return np.nan, x
         for k in range(f.size):
@@ -233,19 +239,31 @@ def matrix_segment(aug, c, x, drive, voltage, threshold, decision, limit, tol, o
             if curvature and slope * slope <= 2 * curvature * noise:
                 return np.nan, x
         if right >= 0 and coeff[0] < 0:
-            lo, hi = 0., w
-            for _ in range(80):
-                mid = (lo + hi) / 2
+            # |coeff[1]| - tail bounds the slope from below on this bracket.
+            # Newton is optional: fall back to bisection if a step leaves it.
+            lo, hi, mid = 0., w, w
+            for iteration in range(80):
+                value = coeff[-1]
+                slope = 0.
+                for j in range(coeff.size - 2, -1, -1):
+                    slope = slope * mid + value
+                    value = value * mid + coeff[j]
+                if value == 0 or abs(value)*dt <= tol*(coeff[1]-tail):
+                    if slope > 0:
+                        mid = min(hi, max(lo, mid - value/slope))
+                    return t + dt * mid, _state(terms, mid)
+                if value > 0:
+                    hi = mid
+                else:
+                    lo = mid
+                step = mid - value/slope if iteration < 10 and slope > 0 else lo
+                mid = step if lo < step < hi else (lo + hi) / 2
                 if (hi - lo) * dt <= tol or mid == lo or mid == hi:
                     left = _value(coeff, lo)
                     end = _value(coeff, hi)
                     if end > left:
                         mid = lo - left * (hi - lo) / (end - left)
                     return t + dt * mid, _state(terms, mid)
-                if _value(coeff, mid) >= 0:
-                    hi = mid
-                else:
-                    lo = mid
             return np.nan, x
         x = _state(terms, w)
         if not np.isfinite(x).all() or t + dt*w <= t:

@@ -110,7 +110,30 @@ def estimate(result, lines):
     return lines.result(peaks[0] if sweep.duties.ndim == 1 else peaks)
 
 
-def _drive(model, delay, state, omega, amplitude, duration, ramp):
+def _diagonal(model):
+    """Diagonalize well-conditioned, stable plants with a direct reference."""
+    if model.d or model.input_b.any() or not model.b.size:
+        return None
+    try:
+        with np.errstate(over="raise", invalid="raise", divide="raise"):
+            poles, basis = np.linalg.eig(model.a)
+            if (poles.real >= 0).any() or np.linalg.cond(basis) > 1e4:
+                return None
+            # Normalize each state so its constant-bridge equilibrium is u.
+            scale = -np.linalg.solve(basis, model.b) / poles
+            if abs(scale).min() <= 1e-10 * abs(scale).max():
+                return None
+            keep = poles.imag >= 0
+            project = np.linalg.inv(basis)[keep] / scale[keep, None]
+            basis *= scale
+            # The real part of one doubled column includes its conjugate.
+            basis[:, poles.imag > 0] *= 2
+            return poles[keep], project, basis[:, keep]
+    except (FloatingPointError, np.linalg.LinAlgError):
+        return None
+
+
+def _drive(model, delay, state, omega, amplitude, duration, ramp, modes):
     # Evolve continuous oscillators alongside the circuit. A raised-cosine
     # onset adds two sidebands per sine during the ramp only.
     x, bridge, pending, phase = state
@@ -121,50 +144,72 @@ def _drive(model, delay, state, omega, amplitude, duration, ramp):
         phases = np.tile(phase, 3)
     else:
         frequencies, weights, phases = omega, amplitude, phase
-    n = model.b.size
-    size = n + 2*len(weights)
-    operator = np.zeros((size+2, size+2))
-    operator[:n, :n] = model.a
-    operator[:n, -2] = model.b
-    operator[:n, n:size:2] = np.outer(model.input_b, weights)
-    c = np.zeros(size)
-    c[:n], c[n::2] = model.c, model.input_d * weights
-    initial = np.empty(size)
-    initial[:n] = x
-    for j, w in enumerate(frequencies):
-        k = n + 2*j
-        operator[k, k+1], operator[k+1, k] = w, -w
-        initial[k:k+2] = np.sin(phases[j]), np.cos(phases[j])
+    if modes is not None:
+        poles, project, basis = modes
+        n = poles.size
+        operator = np.r_[poles, 1j*frequencies]
+        c = np.r_[np.einsum('i,ij->j', model.c, basis), model.input_d * weights].astype(complex)
+        initial = np.r_[np.einsum('ij,j->i', project, x), -1j*np.exp(1j*phases)]
+    else:
+        n = model.b.size
+        size = n + 2*len(weights)
+        operator = np.zeros((size+2, size+2))
+        operator[:n, :n] = model.a
+        operator[:n, -2] = model.b
+        operator[:n, n:size:2] = np.outer(model.input_b, weights)
+        c = np.zeros(size)
+        c[:n], c[n::2] = model.c, model.input_d * weights
+        initial = np.empty(size)
+        initial[:n] = x
+        for j, w in enumerate(frequencies):
+            k = n + 2*j
+            operator[k, k+1], operator[k+1, k] = w, -w
+            initial[k:k+2] = np.sin(phases[j]), np.cos(phases[j])
     status, t, final, output, _, _, switches, head, _, _ = run(
         operator, c, model.d, delay, initial, bridge, pending, np.zeros((1, 3)), duration, 1e-15, 1_000_000,
     )
     if status != TransientStatus.OK:
+        if modes is not None:
+            return _drive(model, delay, state, omega, amplitude, duration, ramp, None)
         raise ArithmeticError(f"tone simulation: {TransientStatus(status).name}")
-    return (final[:n], output, switches[head:] - t, phase + omega*t), switches[:head]
+    x = final[:n] if modes is None else np.einsum('ij,j->i', basis, final[:n]).real
+    return (x, output, switches[head:] - t, phase + omega*t), switches[:head]
 
 
 def _spectrum(model, start, end, switches, lines, duration, cycles):
     # Integrate x' over a coherent window. The boundary term matters because
-    # the carrier is asynchronous. Neighboring bins implement a Hann window.
-    bins = cycles*lines.bins[:, None] + [-1, 0, 1]
+    # the carrier is asynchronous. Use a quartic taper at the endpoints.
+    # Offsets must not hit another coherent line: at two cycles use odd bins.
+    if cycles == 2:
+        offsets, window = [-3, -1, 0, 1, 3], [1/16, -9/16, 1., -9/16, 1/16]
+    else:
+        offsets, window = [-2, -1, 0, 1, 2], [1/6, -2/3, 1., -2/3, 1/6]
+    bins = cycles*lines.bins[:, None] + offsets
     s = 2j*np.pi*bins/duration
     x, bridge, _, phase = start
     reference = np.zeros_like(s)
-    reference[:lines.drive.size, 1] = -.5j*duration*lines.drive*np.exp(1j*phase)
+    reference[:lines.drive.size, 2] = -.5j*duration*lines.drive*np.exp(1j*phase)
     edges = np.r_[0., switches, duration]
     levels = bridge * (-1.)**np.arange(len(edges)-1)
-    spectrum = np.empty_like(s)
+    jumps = np.r_[levels[0], np.diff(levels), -levels[-1]]
+    rotation = np.exp(-2j*np.pi*edges/duration)
+    side = rotation**offsets[-1]
+    weights = np.stack([side.conj(), rotation.conj(), np.ones_like(side), rotation, side]) * jumps
+    u = np.empty_like(s)
+    for i, center in enumerate(s[:, 2]):
+        u[i] = np.sum(weights * np.exp(-center*edges), axis=1) / s[i]
     cy, du, dr = model.measurement[:-2], *model.measurement[-2:]
-    for j in np.ndindex(s.shape):
-        u = -np.sum(np.diff(np.exp(-s[j]*edges)) * levels) / s[j]
-        r = reference[j]
-        rhs = model.b*u + model.input_b*r + x - end[0]
-        response = np.linalg.solve(s[j]*np.eye(x.size)-model.a, rhs)
-        spectrum[j] = cy @ response + du*u + dr*r
-    return 2/duration * abs(spectrum @ [-.5, 1., -.5])
+    spectrum = du*u + dr*reference
+    if cy.any():
+        for j in np.ndindex(s.shape):
+            rhs = model.b*u[j] + model.input_b*reference[j] + x - end[0]
+            response = np.linalg.solve(s[j]*np.eye(x.size)-model.a, rhs)
+            spectrum[j] += cy @ response
+    return 2/duration * abs(spectrum @ window)
 
 
-def measure(amp, lines, target, ramp, settle, cycles, options):
+def measure(prepared, lines, ramp, settle, cycles):
+    amp, options = prepared.amp, prepared.options
     ramp, settle = _positive(ramp, "ramp_s"), _positive(settle, "settle_s")
     cycles = index(cycles)
     if cycles < 2 or options.backend != 'cpu':
@@ -172,16 +217,17 @@ def measure(amp, lines, target, ramp, settle, cycles, options):
     duration, omega = cycles / lines.base, 2*np.pi*lines.hz[:lines.drive.size]
     peaks, rates, gaps = [], [], []
     delays = amp._circuits[2]
-    for i, idle in enumerate(amp._idle(target, options)):
+    for i, idle in enumerate(prepared.branches):
         model, delay = amp._systems[i], delays[i]
         if lines.hz.max() >= idle.refined_frequency_hz.item()/2:
             raise ValueError("all lines must be below half the idle switching frequency")
         seed = _periodic_state(model, .5, idle.refined_frequency_hz.item(), delay,
                                options.waveform_points, idle_target=True)
         state = seed.x / model.scale, seed.bridge, seed.pending_s, np.zeros_like(omega)
-        state, _ = _drive(model, delay, state, omega, lines.drive, ramp, True)
-        start, _ = _drive(model, delay, state, omega, lines.drive, settle, False)
-        end, switches = _drive(model, delay, start, omega, lines.drive, duration, False)
+        modes = _diagonal(model)
+        state, _ = _drive(model, delay, state, omega, lines.drive, ramp, True, modes)
+        start, _ = _drive(model, delay, state, omega, lines.drive, settle, False, modes)
+        end, switches = _drive(model, delay, start, omega, lines.drive, duration, False, modes)
         if switches.size < 3:
             raise ArithmeticError("no complete switching cycle in measurement window")
         rate = (switches.size-1) / (2*(switches[-1]-switches[0]))

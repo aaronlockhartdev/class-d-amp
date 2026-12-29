@@ -374,9 +374,14 @@ at each s = j2πf solve the supplied state equations together with
 together avoids inverting an open-loop integrator at DC. This approximation
 excludes switching sidebands. Frequencies must be below half the idle rate.
 
-`response`, `amp.distortion` and `amp.imd` solve for idle on each call. When more
-than one idle mode exists, provide `target_frequency_hz` to select the nearest
-one. They require `stability=True` and a stable selected mode in every row.
+`amp.at_idle(*, target_frequency_hz=None, options=SolverOptions())` selects
+one stable idle mode per row and returns an `Idle` object. Its `branches`
+tuple follows input row order. Use its `response`, `distortion` and `imd`
+methods to reuse that selection across tests. Each drive starts from idle,
+never from the preceding test. The corresponding methods on `Amplifier`
+select idle anew on every call. Supply a positive `target_frequency_hz` to
+select the nearest of multiple modes. Both interfaces require
+`stability=True` and a stable selected mode in every row.
 
 | Analysis | Bridge prediction on `Characteristics` | Output simulation on `Amplifier` |
 | --- | --- | --- |

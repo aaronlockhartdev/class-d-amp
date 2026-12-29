@@ -20,6 +20,19 @@ class DistortionTests(unittest.TestCase):
         cls.amp = direct_input(NCORE)
         cls.summary = cls.amp.loop.characterize((.2, .8), target_frequency_hz=500e3)
 
+    def test_reused_idle_and_modal_measurement(self):
+        bench = self.amp.at_idle(target_frequency_hz=500e3)
+        with patch.object(Loop, 'solve', side_effect=AssertionError('unexpected idle search')):
+            drive = .5 / abs(bench.response(6000))
+            short = bench.distortion(6000, drive, cycles=2)
+            with patch('socd.sim._distortion._diagonal', return_value=None):
+                general = bench.distortion(6000, drive, cycles=2)
+            np.testing.assert_allclose(short.amplitudes, general.amplitudes, atol=1e-12)
+            self.assertAlmostEqual(short.thd_db, -106.62347, delta=.001)
+            repeated = bench.distortion(6000, drive, cycles=2)
+            np.testing.assert_allclose(short.amplitudes, repeated.amplitudes, atol=1e-13)
+
+
     def test_known_quadratic_and_cubic_products(self):
         # Hermite interpolation recovers this polynomial exactly. Set G=0, k=1
         # so the mixed products have the elementary power-series amplitudes.

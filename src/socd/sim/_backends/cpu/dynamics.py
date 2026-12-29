@@ -87,7 +87,11 @@ def _realization(num, den, system=None):
 
 @njit(cache=True)
 def _advance(p, state, drive, dt):
-    return drive + (state - drive) * np.exp(p * dt)
+    result = np.empty_like(state)
+    for i in range(p.size):
+        u = drive if p[i].real else 0.
+        result[i] = u + (state[i] - u) * np.exp(p[i] * dt)
+    return result
 
 
 @njit(cache=True, error_model="numpy")
