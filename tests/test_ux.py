@@ -129,6 +129,15 @@ class StudyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run.candidate("../bad:1:0")
 
+    def test_saved_reference_survives_changes_to_defaults(self):
+        from socd.opt.study import _space
+
+        self.assertEqual(_space({"order": 3, "feedback": "mixed"}), Space(3, "mixed", reference="comparator"))
+        self.assertEqual(_space({"feedback": "v-r-r"}), Architecture("v-r-r", reference="comparator"))
+        self.assertEqual(_space({"feedback": "v-lr-rr"}), Architecture("v-lr-rr"))
+        for model in (Space(5), Architecture("v-r-r+i-r-r"), Architecture("v-r-r+i-r-r", reference="comparator")):
+            self.assertEqual(_space(asdict(model)), model)
+
     def test_legacy_scores_are_read_only(self):
         with TemporaryDirectory() as tmp:
             plan = asdict(Study(Problem(Space(3), [Objective("audio_gain_db", 65., 15.)])))

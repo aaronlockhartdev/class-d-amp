@@ -22,10 +22,13 @@ def _coordinates(points, dimension):
 class Space:
     order: int
     feedback: Literal["voltage", "mixed"] = "voltage"
+    reference: Literal["error", "comparator"] = "error"
 
     def __post_init__(self):
         if not 3 <= index(self.order) <= 12 or self.feedback not in ("voltage", "mixed"):
             raise ValueError("expected order 3–12 and voltage or mixed feedback")
+        if self.reference not in ("error", "comparator"):
+            raise ValueError("expected error or comparator reference")
 
     @property
     def dimension(self):
@@ -78,9 +81,17 @@ class Space:
         return Loop(*_matrices(plant, sections, self.order, current, bridge), plant.delay_s)
 
     def amplifier(self, point, plant=NOMINAL):
-        """One test realization: comparator injection, normalized bridge measurement."""
+        """Drive the voltage error by default and measure the normalized bridge."""
         sections, current, bridge = self._sections([point])
-        return _amplifier(_matrices(plant, sections, self.order, current, bridge), plant.delay_s)
+        matrices = _matrices(plant, sections, self.order, current, bridge)
+        reference = None
+        if self.reference == "error":
+            a, b, c, _ = matrices
+            # Subtract r wherever v_C drives the controller, never in the LC or load.
+            br = np.zeros_like(b)
+            br[:, 2:self.order] = -a[:, 2:self.order, 1]
+            reference = br, -c[:, 1]
+        return _amplifier(matrices, plant.delay_s, reference)
 
 
 def _amplifier(matrices, delay, reference=None, *, batch=False):

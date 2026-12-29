@@ -141,16 +141,17 @@ class ArchitectureTests(unittest.TestCase):
         space = Architecture("v-r-r+i-r-r")
         points = space.sobol(2, 111)
         expected = evaluate(space, points)
-        actual = Loop.__init__
+        # Both driven and feedback-only models build their pencil here.
+        actual = Loop._set_systems
 
-        def fail_on_second(loop, a, b, c, d, delay):
-            if a.ndim == 3 and len(a) == len(points) and c[1].any():
+        def fail_on_second(loop, systems, batch, delay):
+            if batch and len(systems) == len(points) and systems[1].c.any():
                 raise np.linalg.LinAlgError("bad pencil")
-            if a.ndim == 2 and a[2, 2] == -frequency(points[1, 0]):
+            if not batch and systems[0].a[2, 2] == -frequency(points[1, 0]):
                 raise np.linalg.LinAlgError("bad pencil")
-            actual(loop, a, b, c, d, delay)
+            actual(loop, systems, batch, delay)
 
-        with patch.object(Loop, "__init__", fail_on_second):
+        with patch.object(Loop, "_set_systems", fail_on_second):
             result = evaluate(space, points)
         np.testing.assert_array_equal(result.constraints["unresolved_realization"], [False, True, False, False])
         self.assertFalse(result.feasible[1])

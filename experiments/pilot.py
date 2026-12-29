@@ -20,7 +20,7 @@ def main():
     import csv
     import sys
 
-    space = Space(10)
+    space = Space(10, reference="comparator")
     options = replace(DEFAULT_OPTIONS, harmonics=1500)
     limits = Requirements()
     plants = [NOMINAL, *(Plant(*values) for values in product(

@@ -10,6 +10,10 @@ used the historical static estimate. Use checkout `06e4e7d` for those
 protocols and checkpoints. Current runs use the [third-order estimate](#third-order-correction-and-fresh-searches)
 and a single frequency-dependent switching protocol. Don't mix score versions.
 
+New conventional studies use voltage-error injection. The archived pilot,
+convergence, slew and representation scripts explicitly retain their original
+reference routes so their switching and clipping results can be reproduced.
+
 ## Circuit data and reproductions
 
 Run these modules from the repository root. They use the shared models in

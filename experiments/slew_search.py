@@ -22,10 +22,12 @@ from socd.sim import Characteristics
 from .convergence import study
 
 SPACES = {
-    'voltage6': Space(6), 'voltage10': Space(10), 'mixed6': Space(6, 'mixed'),
-    'inductor': Architecture('v-r-r+i-r-r'), 'bridge': Architecture('v-r-r+u-r-r'),
+    'voltage6': Space(6, reference='comparator'), 'voltage10': Space(10, reference='comparator'),
+    'mixed6': Space(6, 'mixed', reference='comparator'),
+    'inductor': Architecture('v-r-r+i-r-r', reference='comparator'),
+    'bridge': Architecture('v-r-r+u-r-r', reference='comparator'),
     'integrator': Architecture('v-ir-rr'), 'coupled': Architecture('v-ir-rr@all'),
-    'parallel': Architecture('v-r-r+v-c-c'),
+    'parallel': Architecture('v-r-r+v-c-c', reference='comparator'),
 }
 
 

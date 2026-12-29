@@ -148,7 +148,10 @@ The CLI merges runs **within the invocation** by stage. See
 nonempty stages. Each holds the per-structure fronts plus one feasible elite
 per behavioral cell, even when dominated. Read `coordinates` as JSON and
 reconstruct with `Space(order, feedback)` for the two baseline families or
-`Architecture(feedback)` otherwise.
+`Architecture(feedback)` otherwise. For older archives, check each job's
+`config.json`: a missing `space.reference` means the historical comparator
+drive unless the first shorthand block has an ideal or leaky integrator.
+`--resume` preserves the saved routing.
 
 - `pareto=True` means nondominated across structures with **total realized
   order minimized as an extra objective**. A higher order must buy something
@@ -199,8 +202,9 @@ to a completed search with the same corners and verification budget. Each
 in the adaptive NPZ `points` array and a plant in `config.json` (nominal first).
 A completed CSV is reused on replay.
 
-- `Space.amplifier(point, plant)` realizes the same feedback with direct
-  comparator injection and bridge measurement. `socd.opt.verify.switching`
+- `Space.amplifier(point, plant)` subtracts the reference from capacitor
+  voltage before the controller and measures the bridge. Mixed sensing adds
+  current and bridge feedback without extra reference terms. `socd.opt.verify.switching`
   scales the drive for each tone using the averaged response, then repeats
   the screen's six tests by CPU switching simulation (1 ms ramp, 1 ms settle,
   at least 0.5 ms and two whole periods, 22 kHz bandwidth). The CSV records the worst THD and

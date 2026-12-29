@@ -65,8 +65,11 @@ class Architecture:
     _slots: tuple
     parameters: tuple
 
-    def __init__(self, feedback: str):
-        self._bind(*parse(feedback), bare=False)
+    def __init__(self, feedback: str, *, reference=None):
+        label, paths, links = parse(feedback)
+        if reference is not None:
+            paths = (replace(paths[0], reference=reference), *paths[1:])
+        self._bind(label, paths, links, bare=False)
         if not 3 <= self.order <= 12 or not self.dimension:
             raise ValueError("need total order 3–12 and at least one free parameter")
 
@@ -92,7 +95,10 @@ class Architecture:
         resolved = []
         for i, path in enumerate(paths):
             if path.reference is None:
-                reference = "error" if any(p.frequency == 0 for p in path.poles) else "none" if i else "comparator"
+                if (i == 0 and path.sensor == "voltage") or any(p.frequency == 0 for p in path.poles):
+                    reference = "error"
+                else:
+                    reference = "none" if i else "comparator"
                 path = replace(path, reference=reference)
             resolved.append(path)
         n = sum(degree(p.poles) for p in paths)

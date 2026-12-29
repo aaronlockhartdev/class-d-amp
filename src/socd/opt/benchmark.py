@@ -10,6 +10,7 @@ from time import perf_counter
 
 import numpy as np
 
+from ._shorthand import legacy_reference
 from .architecture import Architecture
 from .archive import Archive
 from .loads import NOMINAL, Plant
@@ -23,7 +24,7 @@ from .screen import (
 )
 from .search import METHODS, SCALES, Front, Search, scores
 from .space import Space
-from .study import SCORING
+from .study import SCORING, _space
 from .verify import switching
 
 
@@ -221,8 +222,14 @@ def run(directory, space, method, *, population, generations, seed, requirements
         raise ValueError("switching budget must be between zero and the adaptive verification budget")
     directory = Path(directory)
     # Preserve the compact-form manifest for replay of pre-typed experiments.
-    model = ({"feedback": space.feedback} if isinstance(space, Architecture) and space.shorthand
-             else asdict(space))
+    if isinstance(space, Architecture) and space.shorthand:
+        model = {"feedback": space.feedback}
+        if space.paths[0].reference != legacy_reference(space.feedback):
+            model["reference"] = space.paths[0].reference
+    else:
+        model = asdict(space)
+        if isinstance(space, Space) and space.reference == "comparator":
+            del model["reference"]
     config = json.dumps({"space": model, "method": method, "seed": seed, "population": population,
                          "requirements": asdict(requirements), "options": asdict(options), "scales": scales or SCALES,
                          "scoring": SCORING, "measurements": asdict(measurements),
@@ -375,6 +382,12 @@ def main():
         def search(job, space=space):
             seed, method = job
             dest = args.directory / f"{space.order}-{space.feedback}-{seed}-{method}"
+            manifest = dest / "config.json"
+            if args.resume and manifest.exists():
+                saved = _space(json.loads(manifest.read_text())["space"])
+                if (saved.order, saved.feedback) != (space.order, space.feedback):
+                    raise ValueError(f"{dest}: incompatible checkpoint")
+                space = saved
             stages = {}
             row = run(dest, space, method, population=args.population, generations=args.generations,
                       seed=seed, requirements=requirements, options=options, resume=args.resume,

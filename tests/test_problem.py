@@ -48,6 +48,18 @@ class ControllerTests(unittest.TestCase):
             a, b = [s.amplifier(x[0], plant) for s in (short, typed)]
             np.testing.assert_array_equal(a.loop.zeros, b.loop.zeros)
 
+    def test_default_reference_drives_only_the_primary_voltage_path(self):
+        short = Architecture("v-r-r+i-r-r")
+        voltage, current = short.paths
+        typed = Architecture.from_paths(replace(voltage, reference=None), replace(current, reference=None))
+        self.assertEqual(typed.paths, short.paths)
+        self.assertEqual([p.reference for p in typed.paths], ["error", "none"])
+        direct = Architecture(short.feedback, reference="comparator")
+        x = short.sobol(2, 229)
+        np.testing.assert_array_equal(x, direct.sobol(2, 229))
+        np.testing.assert_array_equal(short.decode(x).poles, direct.decode(x).poles)
+        self.assertEqual(Architecture.transfer(Controller(poles=voltage.poles)).paths[0].reference, "comparator")
+
     def test_fixed_shared_and_distinct_coordinates(self):
         f = Range(20e3, 2e6, "corner")
         q = Range(1., 9.)

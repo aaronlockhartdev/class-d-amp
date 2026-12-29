@@ -67,8 +67,10 @@ Run `study.run("runs/lead-corners")` in a new directory. The
 - `Architecture.from_paths(v, i, ...)` sums proper controllers on the same LC.
   Choose `sensor="voltage"`, `"current"` or `"bridge"`, and set
   `reference="error"`, `"comparator"` or `"none"` explicitly when routing matters.
-  The default is error for an origin pole, otherwise comparator on the first
-  path and none on later paths. Use error explicitly for typed leaky poles.
+  A voltage path in the first position takes `v_C − r` by default. Ordinary
+  current and bridge paths remain feedback only. An origin pole defaults to
+  its own sensor error for DC balance; a non-voltage first path otherwise
+  defaults to comparator injection. No reference gains are searched.
   For state links or taps the typed form keeps pairs first, then reals, in
   declaration order within each group, so crossing frequencies don't swap links.
 - `Architecture.transfer(controller)` interprets the same factors as **all**
@@ -187,10 +189,9 @@ Each block containing `i` or `l` takes the **error** at its first sensor:
 `v_C − r`, `u − r`, or `i_L − r/(4 Ω)`. The current scale stays fixed across
 load corners. Other sensors in the block remain feedback taps. The reference
 passes through the same states and zeros, including direct feedthrough.
-If the first block is nonintegrating, the comparator also subtracts `r` as
-in the baseline. Thus `v-r-r+v-i-0` adds a slow voltage-error correction to
-a conventional comparator-driven loop. This is a test input network, not
-an optimized audio response.
+The primary voltage path also takes `v_C − r` without an integrator.
+For example, `v-r-r+i-r-r` feeds the reference only to the voltage path,
+while `v-r-r+v-i-0` drives both voltage paths with the same error.
 
 ```python
 from socd.opt import Architecture, evaluate

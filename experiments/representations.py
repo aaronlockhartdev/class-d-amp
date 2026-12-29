@@ -42,10 +42,11 @@ class LinearFrequency(Architecture):
 
 
 def space(order, family):
+    """Reproduce the archived search routes, including comparator-driven controls."""
     if order not in range(3, 13) or family not in FAMILIES:
         raise ValueError('unknown order or representation')
     if family == 'constrained':
-        return Space(order)
+        return Space(order, reference='comparator')
     broad = family in ('broad', 'transfer')
     poles = [RealPole(Range(1e3, 4e6) if broad else Range(220e3, 660e3))]
     zeros = [RealZero(Range(1e3, 4e6) if broad else Range(60e3, 210e3))]
@@ -70,13 +71,14 @@ def space(order, family):
         # At order three only a static current path fits beside the voltage lead.
         current = Controller(sensor='current', gain=Range(-.015, .015),
                              poles=[poles.pop()] if order > 3 else [], zeros=[zeros.pop()] if order > 3 else [])
-        return Architecture.from_paths(Controller(poles=poles, zeros=zeros), current)
+        return Architecture.from_paths(Controller(poles=poles, zeros=zeros, reference='comparator'), current)
     if family == 'coupled':
         # First and last controller states; one self-link when there's just one state.
         links = [(0, order-3), (order-3, 0)] if order > 3 else [(0, 0)]
-        return Architecture.from_paths(Controller(poles=poles, zeros=zeros, taps=('current',)), links=links)
+        voltage = Controller(poles=poles, zeros=zeros, taps=('current',), reference='comparator')
+        return Architecture.from_paths(voltage, links=links)
     cls = LinearFrequency if family == 'linear' else Architecture
-    return cls.from_paths(Controller(poles=poles, zeros=zeros))
+    return cls.from_paths(Controller(poles=poles, zeros=zeros, reference='comparator'))
 
 
 def finalists(root, row):

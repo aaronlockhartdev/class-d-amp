@@ -6,6 +6,7 @@ from threading import Lock
 
 from socd.sim import SolverOptions
 
+from ._shorthand import legacy_reference
 from .architecture import Architecture
 from .controller import (
     ComplexPolePair,
@@ -27,9 +28,11 @@ SCORING = "slew-64-min-500us"
 
 def _space(spec):
     if "order" in spec:
-        return Space(**spec)
+        return Space(**{"reference": "comparator", **spec})
     if spec.get("shorthand", True):
-        return Architecture(spec["feedback"])
+        feedback = spec["feedback"]
+        reference = spec["paths"][0]["reference"] if "paths" in spec else spec.get("reference")
+        return Architecture(feedback, reference=reference or legacy_reference(feedback))
     # JSON loses object identity. Reattach shared, unnamed ranges by their saved slots.
     slots = iter(spec["_slots"])
     params = {name: Range(**bounds) for name, bounds, _ in spec["parameters"]}

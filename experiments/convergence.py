@@ -24,7 +24,7 @@ BUDGETS = (512, 2048, 8192, 32768)
 def study(order):
     return Problem(
         # Same restricted family as the previous order-10 pilot, not a topology search.
-        space=Space(order, "voltage"),
+        space=Space(order, "voltage", reference="comparator"),
         plants=(Plant(4., 30e-6, 680e-9, 150e-9),),
         requirements=Requirements(max_spectral_radius=.98, idle_frequency_range_hz=(400e3, 600e3),
                                   stability_duty_range=(.1, .9), characterization_duty_range=(.05, .95),

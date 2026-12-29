@@ -45,17 +45,19 @@ for a static path.
   states and a direct weight. Separate controllers have separate states.
 - `reference`: `"error"` drives the controller with sensor error,
   `"comparator"` injects the reference at the comparator, `"none"`
-  contributes no reference. The default is error for a path with an
-  origin pole, otherwise comparator for the first path and none for others.
-  For a leaky integrator choose error explicitly.
+  contributes no reference. By default the first voltage-led path takes
+  `v_C − r`; ordinary auxiliary paths are feedback only. A path with an
+  origin pole uses its own sensor error for DC balance. A non-voltage
+  first path (including a bare transfer) otherwise uses comparator injection.
+  Routing is fixed, not a search coordinate.
 
 | Constructor | Scope |
 | --- | --- |
 | `Architecture.from_paths(*controllers, links=())` | Sum the paths around one LC plant. Each link is a pair of zero-based controller state indices, source then destination. [Link details](optimization.md#controller-state-links). |
 | `Architecture.transfer(controller)` | Treat one complete transfer as feedback, using the plant delay but no LC or load. Supply the default sensor and no taps. |
-| `Architecture(feedback)` | Parse a [benchmark shorthand](optimization.md#free-pole-zero-and-sensor-structures) string. |
+| `Architecture(feedback, *, reference=None)` | Parse a [benchmark shorthand](optimization.md#free-pole-zero-and-sensor-structures) string. An explicit reference overrides the first path. |
 | `Architecture.voltage_structures(order, integrators=True)` | Enumerate proper voltage path structures by root count. |
-| `Space(order, feedback="voltage")` | Restricted benchmark cascade with `"voltage"` or `"mixed"` sensing. See [bounds](optimization.md#design-space). |
+| `Space(order, feedback="voltage", reference="error")` | Restricted cascade with `"voltage"` or `"mixed"` sensing. Use `reference="comparator"` to reproduce the old drive. See [bounds](optimization.md#design-space). |
 
 Both space types expose `order`, `dimension` and `feedback`. Order includes
 the two plant states unless using `transfer`. `Space` and shorthand

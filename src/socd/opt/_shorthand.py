@@ -80,3 +80,8 @@ def parse(feedback):
         raise ValueError("start with a voltage path, e.g. v-rc-rc+i-r-r")
     paths = tuple(_path(block, not i) for i, block in enumerate(blocks))
     return "+".join(blocks) + separator + links, paths, links if separator else ()
+
+
+def legacy_reference(feedback):
+    """Primary route in shorthand checkpoints predating voltage-error injection."""
+    return parse(feedback)[1][0].reference or "comparator"

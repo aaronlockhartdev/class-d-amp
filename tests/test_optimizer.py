@@ -42,6 +42,22 @@ class SearchSpaceTests(unittest.TestCase):
                 expected = space.decode([x], plant).response(f)[0]
                 np.testing.assert_allclose(amp.loop.response(f), expected, rtol=1e-7)
 
+    def test_voltage_error_only_drives_controller_states(self):
+        plant = Plant(8., parallel_rc=(24., 1e-6))
+        for feedback in ("voltage", "mixed"):
+            space = Space(6, feedback)
+            direct = replace(space, reference="comparator")
+            x = space.sobol(1, 229)[0]
+            a, b = (s.amplifier(x, plant) for s in (space, direct))
+            np.testing.assert_array_equal(a.loop.poles, b.loop.poles)
+            m = a._systems[0]
+            expected = np.zeros_like(m.b)
+            expected[2:6] = -m.a[2:6, 1]/m.scale[1]
+            np.testing.assert_allclose(m.input_b, expected)
+            self.assertNotEqual(m.input_b[2], 0.)
+            self.assertAlmostEqual(m.input_d, -m.c[1]/m.scale[1])
+            self.assertEqual(b._systems[0].input_d, -1.)
+
     def test_pilot_switching_and_recovery_are_separate(self):
         space = Space(10)
         row = switching(space, PILOT, Plant(), Requirements())
@@ -59,6 +75,8 @@ class SearchSpaceTests(unittest.TestCase):
                 Space(order)
         with self.assertRaises(ValueError):
             Space(5, "unknown")
+        with self.assertRaises(ValueError):
+            Space(5, reference="unknown")
         for x in ([], [.5, .5], [[0., 1., 2.]], [[0., 1.1]], [[np.nan, .5]], [[.5, 1j]]):
             with self.assertRaises(ValueError):
                 Space(3).decode(x)
