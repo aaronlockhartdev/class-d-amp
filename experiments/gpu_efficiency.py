@@ -19,10 +19,14 @@ from .performance import _check
 
 
 def energy_meter():
+    import cupy as cp
+
     nvml = ct.CDLL('libnvidia-ml.so.1')
     device = ct.c_void_p()
-    if nvml.nvmlInit_v2() or nvml.nvmlDeviceGetHandleByIndex_v2(0, ct.byref(device)):
-        raise RuntimeError('Cannot initialize NVML on GPU 0')
+    # CUDA_VISIBLE_DEVICES can remap ordinal 0 to a different physical GPU.
+    bus = cp.cuda.Device().pci_bus_id
+    if nvml.nvmlInit_v2() or nvml.nvmlDeviceGetHandleByPciBusId_v2(bus.encode(), ct.byref(device)):
+        raise RuntimeError(f'Cannot initialize NVML on GPU {bus}')
 
     def joules():
         value = ct.c_ulonglong()
@@ -59,7 +63,7 @@ def timed(order, options, workers, pipeline, n, joules, run):
     return results
 
 
-def live(problem, options, joules):
+def live(problem, options, joules, counts):
     """Include NSGA-II, archive updates and checkpoint writes, not finalist verification."""
     import cupy as cp
 
@@ -72,7 +76,7 @@ def live(problem, options, joules):
 
         run(0, 228)  # Compile before timing.
         seeds = range(229, 237)
-        for workers in (1, 2, 4, 8):
+        for workers in counts:
             def search(count=workers):
                 with ThreadPoolExecutor(count) as pool:
                     return list(pool.map(run, [count]*len(seeds), seeds))
@@ -127,23 +131,30 @@ def main():
     parser.add_argument('--live', action='store_true', help='run eight short independent NSGA-II searches instead')
     parser.add_argument('--repeats', type=int, default=2)
     parser.add_argument('--precision', choices=('double', 'mixed'), default='double')
+    parser.add_argument('--workspace-mib', type=int, default=DEFAULT_OPTIONS.cuda_workspace_mib,
+                        help='CUDA workspace budget per worker, not a device-wide memory cap')
+    parser.add_argument('--workers', type=int, nargs='+', choices=range(1, 9), default=[2, 4, 8],
+                        help='streams to compare against the serial baseline (default: 2 4 8)')
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error('repeats must be positive')
     if args.live == (args.directory is not None):
         parser.error('supply a checkpoint directory or --live')
-    options = replace(DEFAULT_OPTIONS, backend='cuda', precision=args.precision)
+    options = replace(DEFAULT_OPTIONS, backend='cuda', precision=args.precision,
+                      cuda_workspace_mib=args.workspace_mib)
+    counts = sorted({1, *args.workers})
     joules = energy_meter()
     print('order,precision,workers,pipeline,rows,seconds,rows_per_s,watts,mJ_per_row', flush=True)
     for order in args.order:
         problem = study(order)
         if args.live:
-            live(problem, options, joules)
+            live(problem, options, joules, counts)
             continue
         batches = list(populations(args.directory, order))
-        for workers in (1, 2, 4, 8):
+        for workers in counts:
             bench(problem, batches, options, workers, False, args.repeats, joules)
-        bench(problem, batches, options, 2, True, args.repeats, joules)
+        if 2 in counts:
+            bench(problem, batches, options, 2, True, args.repeats, joules)
 
 
 if __name__ == '__main__':

@@ -496,6 +496,75 @@ NUMBA_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   uv run --locked --extra opt python -m experiments.impedance runs/impedance --workers 8
 ```
 
+## Global 4–8 Ω pilot and the cost of switching verification
+
+`global_pilot` runs 72 searches from scratch: orders 6/8/10, six fixed-LC
+families, seeds 951/952, NSGA-II and MOEA/D. Each gets 64 × 8 evaluations on
+nine plants at 400–650 kHz idle. The 38 two-ohm stress cases never enter
+selection. On `dev` (RTX 3090, GPU 1), 14,119 of 36,864 screens passed. The
+search took 32 minutes on four CUDA streams. `pilot_validation` then retested
+all 170 Pareto rows on the nine plants and 100 unseen conditions, plus the
+stress set. It checks 81 duties from 10–90%, 1000 harmonics, then simulates
+all six tones on passing loaded conditions. The open circuit is a stability
+check only. Startup and clipping are separate diagnostics.
+
+| Order | Qualified on all 109 | Also met THD and IMD targets | Also passed 2 Ω (of qualified) |
+|---|---:|---:|---:|
+| 6 | 40/68 | 1 | 3 |
+| 8 | 44/51 | 1 | 8 |
+| 10 | 27/51 | 0 | 3 |
+
+The two target-meeting designs were `6-broad-952-moead-0` (worst THD
+−113.41 dB, IMD −118.46 dB, gain floor 59.14 dB) and `8-current-951-nsga2-1`
+(−111.62 dB, −120.52 dB, 58.42 dB). Both started correctly and **neither
+recovered from both clipping tests**. These are simulations, not hardware
+claims. Two seeds and a small budget don't establish an order limit.
+The 170 coordinate vectors and worst-case outcomes are in `data/global-pilot.csv`.
+
+### Which conditions need switching measurements?
+
+`pilot_fidelity` replays those loaded 4/8 Ω checks with the inexpensive slew
+estimate, without using measured scores to choose loads. Among 10,064 valid
+speaker pairs, absolute error in the worse of THD or IMD relative to its
+target was 0.0022 dB median, 0.053 dB at p95, and 5.97 dB maximum. There
+were no combined-target flips. Of 7,246 resistor/RC pairs there was one
+flip. Nineteen otherwise successful checks had missing estimates. Never
+substitute a passing value for an unknown estimate.
+
+Keep the stability, convergence and frequency checks on **every** plant.
+For the 115 designs passing those checks, replaying switching only at nominal,
+all missing estimates and the worst predicted loads for THD and IMD separately
+gave the following results against 115 × 108 = 12,420 loaded conditions:
+
+| Loads per metric | Checks after deduplication | Missed off-target designs | Largest understatement of worst score |
+|---:|---:|---:|---:|
+| 1 | 310 | 0/4 | 0.089 dB |
+| 2 | 465 | 0/4 | 0.089 dB |
+| 4 | 761 | 0/4 | 0.057 dB |
+
+This is retrospective, not a guarantee. Confirm the final shortlist on all
+loads; don't infer startup, clipping recovery or tracking from distortion.
+The replay does not change the full validation policy.
+
+On 238 speaker cases (192 random plus 48 lowest THDs, deduplicated), eight
+THD periods and four IMD periods cost 0.71 s together versus 1.57 s for
+16 of each, excluding idle selection and recovery. Maximum differences from
+16 periods were 0.1753 dB and 0.000029 dB respectively. Four THD periods
+missed by up to 14.7 dB. Keep long windows for final verification. Timings
+are per worker under contention, not throughput. A separate 280-check replay
+on the 32-thread EPYC measured 10.46/13.24/16.00 checks/s at 14/20/28
+processes. Validation now defaults to usable CPUs minus four, capped at 28.
+
+```sh
+# Select the intended physical GPU by UUID on shared hosts.
+export NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+uv run --locked --extra opt --extra cuda python -m experiments.global_pilot runs/global --backend cuda
+uv run --locked --extra opt --extra cuda python -m experiments.pilot_validation runs/global --backend cuda
+uv run --locked --extra opt --extra cuda python -m experiments.pilot_fidelity runs/global --backend cuda
+# Re-read the paired CSVs without simulating:
+uv run --locked --extra opt python -m experiments.pilot_fidelity runs/global --report-only
+```
+
 ## Convergence on a fixed plant
 
 ```sh
@@ -737,7 +806,7 @@ uv run --locked --extra opt python -m experiments.ablation_report audit
 
 ## GPU efficiency on shiro
 
-Use an otherwise idle NVIDIA GPU 0 with an NVML board-energy counter. These
+Use an otherwise idle NVIDIA GPU with an NVML board-energy counter. These
 experiments do not write to the convergence study. A worker is a Python
 thread with its own nonblocking CUDA stream, not a separate GPU context.
 
@@ -756,6 +825,12 @@ edge-sign search. The second command runs eight independent four-generation
 NSGA-II searches, including archive and checkpoint writes to a temporary
 directory. It checks every population against the serial search. Neither
 benchmark includes adaptive or switching verification.
+
+On a multi-GPU host, set `CUDA_VISIBLE_DEVICES` to the chosen GPU's UUID.
+The energy meter follows the active CUDA device by PCI bus ID. Use
+`--workers 2 4` to omit the eight-stream trial (serial always runs), and
+`--workspace-mib 1024` to vary the budget per worker. This is not a bound
+on total memory: tables, temporary buffers and CuPy's allocator coexist.
 
 RTX 4070 Ti, Ryzen 7 9800X3D, double precision, 128 candidates per batch.
 Entries are candidates/s; energy is GPU board energy, excluding the host.

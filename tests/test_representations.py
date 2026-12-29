@@ -12,7 +12,9 @@ import numpy as np
 if find_spec('pymoo'):
     from experiments import (
         frontier,
+        global_pilot,
         impedance,
+        pilot_fidelity,
         robust_search,
         robustness,
         speakers,
@@ -23,6 +25,28 @@ if find_spec('pymoo'):
 
 @unittest.skipUnless(find_spec('pymoo'), 'requires the opt extra')
 class RepresentationTests(unittest.TestCase):
+    def test_pilot_shortlist_keeps_nominal_unknowns_and_both_extrema(self):
+        train, unseen, stress = global_pilot.envelope()
+        self.assertEqual((len(train), len(unseen), len(stress)), (9, 100, 38))
+        self.assertEqual(train[0].load_ohm, 4.)
+        self.assertTrue(all(p.load_ohm == 2 for p in stress))
+        scores = [(-120, -120), (-108, -120), (-120, -110), (-119, -118), (np.nan, -130)]
+        group = [{'plant': str(i), 'pred_thd': t, 'pred_imd': m} for i, (t, m) in enumerate(scores)]
+        chosen = pilot_fidelity.shortlist(group, 1)
+        self.assertEqual([r['plant'] for r in chosen], ['0', '1', '2', '4'])
+        np.testing.assert_allclose(pilot_fidelity.score(chosen, predicted=True), [-5, 2, 5, np.nan])
+
+    def test_global_pilot_keeps_two_ohms_out_of_qualification(self):
+        with (speakers.DATA/'global-pilot.csv').open() as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual(len({r['design'] for r in rows}), 170)
+        qualified = [r for r in rows if r['qualified'] == 'True']
+        self.assertEqual(qualified, [r for r in rows if r['train_failures'] == r['unseen_failures'] == '0'])
+        self.assertEqual(len(qualified), 111)
+        winners = [r for r in qualified if float(r['excess_db']) <= 0]
+        self.assertEqual(len(winners), 2)
+        self.assertTrue(all(int(r['stress_failures']) > 0 for r in winners))
+
     def test_rating_search_is_paired(self):
         train, probes, grid = impedance.conditions()
         self.assertEqual(len(grid), len(set(grid)))
