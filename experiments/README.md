@@ -157,6 +157,108 @@ is not an independent replication.
   particular interval between checks during evolution. Recovery remains a
   separate test, not a filter on the distortion comparison.
 
+## Search objectives and cheaper switching checks
+
+Rebuild the report from [saved per-stimulus scores](data/ablation.csv.gz)
+without running any simulations:
+
+```sh
+uv run --locked --extra opt python -m experiments.ablation_report
+```
+
+The comparison score is the worst switching-simulated distortion relative
+to its target: `max(THD_dB + 110, IMD_dB + 115)`. Lower is better. Zero or
+below meets both targets. This measures intrinsic distortion on the
+nominal 4 Ω plant, not recovery or performance in hardware.
+
+### Which objective should drive the search?
+
+60 fresh NSGA-II searches: four objective sets × total orders 3, 6 and 10 ×
+seeds 229–233. Each gets 16 populations of 128 (122,880 screens in total),
+starting from the same Sobol population for a given order and seed. The
+plant, voltage-feedback parameterization and constraints match `study()`.
+All objectives are calculated for diagnostics, but the algorithm sees only
+the assigned objectives. DC nonlinearity is the peak residual from the
+5–95% duty linear fit; gain and modulator gain ripple use 10–90% duty.
+The feedback DC normalization is fixed in this search family.
+
+Each search supplies eight candidates twice. **Own** spreads them across
+that search's front. **Common** rebuilds a gain/estimated-distortion front
+from all feasible screens first. For either policy, fill a short front by
+descending gain. Thus gain alone selects its eight highest-gain designs
+under Own. The two policies share evaluations: all 752 selected rows passed
+adaptive checks at 1,500 harmonics and switching checks. No failed candidate
+was replaced. The table gives the median across seeds of the best full
+six-test score on each shortlist, in dB (Own / Common).
+
+| Objectives | Order 3 | Order 6 | Order 10 |
+| --- | ---: | ---: | ---: |
+| Gain only | +28.08 / +17.07 | +7.72 / −1.91 | −10.11 / −19.74 |
+| Gain + estimated distortion | +16.67 / +16.67 | −2.08 / −2.08 | −20.96 / −20.96 |
+| Gain + DC nonlinearity | +27.11 / +17.20 | +6.85 / −1.48 | −11.05 / −18.69 |
+| Gain + gain ripple | +27.01 / +16.94 | +8.05 / −0.42 | −12.38 / −20.97 |
+
+The estimate was useful for **shortlisting**. With Common the differences
+between searches shrank substantially. Five seeds and one search algorithm
+do not establish which objective set explores the space best. The report
+also evaluates all fronts against the same switching score and gain scales;
+the best gain and best distortion need not come from the same candidate.
+
+### How short can the measurement be?
+
+The reference uses 16 coherent cycles per stimulus after a 1 ms ramp and
+1 ms settling time: 1 and 6 kHz at 0.25 and 0.5 peak output, and 19+20 kHz
+at 0.15 and 0.20 per tone, 22 kHz bandwidth. For IMD a cycle is one 1 ms
+beat period. We repeated all six tests at 2, 4, 8 and 16 cycles on the 752
+fresh selections and eight previously verified rows per convergence search
+(480 rows spanning estimated rank). The latter reproduce the original
+scores to within 0.01 dB.
+
+Choose one or two stimuli by minimizing mean selection loss on the older
+searches with seeds 229–231. The choices are high-level IMD alone or with
+high-level 1 kHz THD. In the larger sweep the lower amplitudes never set
+the worst score, so we also tried keeping all three high-level stimuli.
+The following exploratory comparison uses seeds 232–233: 48 shortlists of
+eight (older samples and fresh Own lists). Loss is the penalty relative to
+the best full score in that same shortlist, not the absolute score error.
+
+| Tests and cycles | 95th percentile absolute error | Worst selection loss | False passes / 384 |
+| --- | ---: | ---: | ---: |
+| Six × 2 | 6.20 dB | 7.95 dB | 0 |
+| Six × 4 | 0.033 dB | 0 | 0 |
+| Six × 8 | 0.003 dB | 0 | 0 |
+| IMD × 4 | 12.99 dB | 16.41 dB | 18 |
+| 1 kHz + IMD × 4 | 2.66 dB | 1.50 dB | 8 |
+| High levels, 2 / 8 / 2 | 0.026 dB | 0.17 dB | 0 |
+| High levels, 4 / 8 / 4 | 0.008 dB | 0 | 0 |
+
+Finally, run **only 2 / 8 / 2** on the remaining 1,430 feasible matched
+rows in the ranking dataset. These are different candidates from the same
+60 searches, not independent new topologies. Against their saved reference
+scores: 0.070 dB 95th percentile error, 0.769 dB maximum, zero pass/fail
+changes and 0.165 dB worst selection loss. Use this as a fast filter;
+recheck finalists with all six stimuli. The script reports sums of timed
+measurement calls, excluding shared response calibration and recovery.
+On the fresh order-10 sample the median fell from 1,119 to 236 ms on shiro
+(ten processes); the late sample ran on a different host.
+
+### Reproduce from scratch
+
+Use fresh subdirectories. `runs` below is the original 32,768-screen
+convergence checkpoint tree. `--extract` only prepares inputs. The checks
+resume by skipping completed per-search CSVs. Limit CPU threads per process.
+
+```sh
+export NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+uv run --locked --extra opt --extra cuda python -m experiments.formulations audit/pilot --backend cuda
+uv run --locked --extra opt --extra cuda python -m experiments.stimuli audit/pilot --backend cuda --workers 10
+uv run --locked --extra opt python -m experiments.stimuli audit/late --extract runs
+uv run --locked --extra opt python -m experiments.stimuli audit/late --workers 10
+uv run --locked --extra opt python -m experiments.stimuli audit/holdout --holdout --extract runs
+uv run --locked --extra opt python -m experiments.stimuli audit/holdout --workers 10
+uv run --locked --extra opt python -m experiments.ablation_report audit
+```
+
 ## GPU efficiency on shiro
 
 Use an otherwise idle NVIDIA GPU 0 with an NVML board-energy counter. These

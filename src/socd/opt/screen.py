@@ -231,6 +231,7 @@ def _evaluate(loop, mode, options, req, tests):
     diagnostics = {
         "min_full_audio_gain_db": result.min_audio_loop_gain_db,
         "full_gain_ripple_db": result.dc_gain_ripple_db,
+        "peak_dc_nonlinearity": result.peak_dc_nonlinearity,
         "normal_max_radius": radius,
         "stable_modulation": depth,
         "stable_power_fraction": depth**2,
