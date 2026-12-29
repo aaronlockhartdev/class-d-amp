@@ -11,6 +11,9 @@ import numpy as np
 
 if find_spec('pymoo'):
     from experiments import (
+        clip_release,
+        exchange,
+        exchange_validation,
         frontier,
         global_pilot,
         impedance,
@@ -35,6 +38,57 @@ class RepresentationTests(unittest.TestCase):
         chosen = pilot_fidelity.shortlist(group, 1)
         self.assertEqual([r['plant'] for r in chosen], ['0', '1', '2', '4'])
         np.testing.assert_allclose(pilot_fidelity.score(chosen, predicted=True), [-5, 2, 5, np.nan])
+
+    def test_exchange_challenges_stay_in_the_speaker_envelope(self):
+        driver = exchange.load(8., [27e-6, 714e-9, 150e-9, .2e-3, 50., 2., .8, 4., 10.])
+        self.assertEqual(driver.speaker.coil_h, .4e-3)
+        self.assertEqual(driver.speaker.loss_ohm, 80.)
+        shunt = exchange.load(4., [33e-6, 646e-9, 150e-9, 1000.])
+        self.assertEqual(shunt.parallel_rc[0], 12.)
+        self.assertAlmostEqual(1/(2*np.pi*np.prod(shunt.parallel_rc)), 1000.)
+        plants = exchange_validation.panel()
+        self.assertEqual(len(set(plants)), 205)
+        self.assertTrue(set(plants[109:]).isdisjoint(plants[:109]))
+        self.assertEqual(sum(p.load_ohm is None for p in plants), 1)
+
+    def test_overload_release_preserves_the_plant(self):
+        from socd.sim import TransientState
+
+        plant = global_pilot.envelope()[0][1]
+        # Two LC states, six controller states and three driver states.
+        x = np.arange(11, dtype=float)
+        state = TransientState(x, -1, 1., np.array([50e-9]), 2.)
+        restart = clip_release.release(plant, 8, state, 0., brake=True)
+        np.testing.assert_array_equal(restart.x, [0., 1., 0., 0., 0., 0., 0., 0., 8., 9., 10.])
+        np.testing.assert_array_equal(state.x, np.arange(11))
+        self.assertEqual(restart.pending_s.size, 0)
+        self.assertEqual(restart.input_voltage, 0.)
+
+    def test_exchange_archive_requires_switching_on_every_loaded_plant(self):
+        with (speakers.DATA/'exchange.csv').open() as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual(len(rows), len(exchange.PARENTS)*len(exchange.ARMS))
+        for r in rows:
+            failed = any(int(r[k+'_failures']) for k in ('pilot', 'random', 'corners'))
+            self.assertEqual(bool(r['worst_db']), not failed)
+            if not failed:
+                self.assertEqual(int(r['tracking']), 204)
+        adaptive = [r for r in rows if r['arm'] == 'exchange']
+        self.assertEqual(len(adaptive), 6)
+        self.assertEqual(sum(float(r['worst_db']) <= 0 for r in adaptive), 3)
+        self.assertTrue(all(int(r['both_clips']) == 0 for r in adaptive))
+
+    def test_fallback_carrier_capture_is_not_full_recovery(self):
+        with (speakers.DATA/'clip-release.csv').open() as file:
+            rows = list(csv.DictReader(file))
+        plants = exchange_validation.panel()
+        expected = {(i, sign) for i, p in enumerate(plants) if p.load_ohm is not None for sign in (-2., 2.)}
+        self.assertEqual(len(rows), len(expected))
+        self.assertEqual({(int(r['plant']), float(r['level'])) for r in rows}, expected)
+        self.assertTrue(all(r['carrier_2ms'] == 'True' and r['end'] == 'TARGET' for r in rows))
+        early = [r for r in rows if float(r['confirmed_s']) <= .002]
+        self.assertEqual(len(early), 126)
+        self.assertFalse(any(plants[int(r['plant'])].speaker for r in early))
 
     def test_local_refinement_keeps_a_fresh_load_panel_and_separate_clip_results(self):
         with (speakers.DATA/'local-refinement.csv').open() as file:

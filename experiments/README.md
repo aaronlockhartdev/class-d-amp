@@ -749,6 +749,118 @@ binary flags as 512 frequencies and 1,500 harmonics. Use this as a risk
 indicator, not a gate: coexistence does not prove capture, and failure to
 find a second cycle does not demonstrate recovery.
 
+## Adaptive load search and overload release
+
+Use the thread limits above. For the archived run the searches and analytical
+checks used `--backend cuda` (add `--extra cuda`); switching ran on CPU.
+
+```sh
+uv run --locked --extra opt python -m experiments.exchange runs/exchange
+uv run --locked --extra opt python -m experiments.recovery_search runs/recovery
+for arm in exchange recovery; do
+  uv run --locked --extra opt python -m experiments.exchange_validation runs/$arm
+done
+uv run --locked --extra opt python -m experiments.clip_release runs/release.csv
+```
+
+### Exchange limiting conditions rather than fixing the grid
+
+Start with the same six parents and ±0.04 boxes as above. Run three rounds
+of differential evolution (16 × 4 per round), restarting with the previous
+pick. Compare against the original nine and promoted twelve training plants.
+Keep the gain floor within 1 dB of the parent on each round's active set.
+After each of the first two rounds, attack each of the four rating/topology
+pairs separately (4 or 8 Ω, driver or RC shunt). Use the continuous bounds
+of `speakers.holdout`, starting at all eight L/C/delay vertices with Sobol
+load parameters. Minimize the smaller of idle headroom / 5 kHz and
+(1 − worst spectral radius) / 0.00005. Promote up to two distinct conditions:
+the tightest idle and stability margins. This is a bounded search, not a
+certificate. It costs up to 256 extra single-plant probes per parent, beyond
+the matched design budgets; final training sets contained 12–13 plants.
+
+`data/exchange.csv` records the frozen picks. Validation used 109 original
+conditions, 64 new draws (1431–32) and 32 more loads at tolerance vertices
+(1433). Only the open circuit skips switching. Rejected picks get diagnostic
+checks on the first two loads where possible, never a full score. Identical
+coordinates share verification. Columns `estimate_db` and `worst_db` are
+training estimates and full switching excess respectively (≤ 0 passes).
+
+| Training | Pass all 205 analytical checks | Both distortion targets on 204 loads | Startup on all loads |
+| --- | ---: | ---: | ---: |
+| Fixed 9 | 2/6 | 0/6 | 2/6 |
+| Fixed 12 | 3/6 | 1/6 | 2/6 |
+| Exchange | 6/6 | 3/6 | 5/6 |
+| Exchange + either margin penalty | 6/6 | 3/6 | 5/6 |
+
+The soft penalty adds 5 dB per full fractional shortfall in each margin.
+5 kHz / 0.00005 left all exchange picks unchanged. A follow-up with 20 kHz /
+0.00015 raised the smallest validation idle gap from 10.7 to 19.1 kHz, but
+slightly **reduced** the smallest radius gap. Favor exchange without a penalty
+on this evidence. The best order-8 current-feedback pick measured −118.81 dB
+THD and −123.54 dB IMD, starting on 204/204 loads. No exchange pick recovered
+a clip. Each method used one seed sequence, not independent repetitions.
+
+### Optimizing recovery directly
+
+`data/recovery-search.csv` compares 128-trial runs on the fixed twelve loads.
+Start with three low-distortion neighborhoods and three with nominal clip
+recovery. On the nominal 4 Ω resistor and driver, charge either 20 dB per
+load with another stable idle mode (1 kHz floor), or 10 dB per missed clip
+polarity plus 5 dB per missed startup from switching. These are search costs,
+not distortion measurements. `nominal` and `driver` list startup, positive
+clip and negative clip in order.
+
+All three methods passed the same four neighborhoods on the 205-condition
+panel. Across those four × 204 loads, both polarities recovered on 51 checks
+for distortion alone, 138 with the mode penalty and 73 with direct recovery
+cost. All successes were on resistors or RC shunts. The penalties left the
+three low-distortion picks unchanged. Only one met both distortion targets
+and passed the panel; it never recovered a clip. This tests local tuning,
+not the impossibility of a different fixed controller.
+
+### Changing the circuit at overload release
+
+Compare the three promoted DE picks from `local-refinement.csv` that met the
+distortion targets. Apply the usual ±2 input from 0.5 to 1 ms. At release,
+either leave the loop alone, clear only controller states, hold the bridge
+at zero for 100 µs, or switch for 100 µs to a comparator sensing capacitor
+voltage plus 4 Ω times inductor current. Both temporary paths clear the main
+controller before restarting. Preserve LC and speaker/shunt states throughout;
+only the zero-voltage override cancels pending bridge transitions.
+
+The deadline stays **2 ms after release**, including the intervention. Count
+full orbit confirmation separately from a carrier check (four recent bridge
+periods within 1% of the target frequency). Classify the terminal orbit at
+100 ms, retrying unresolved settling or unmatched periodic traces at 300 and
+600 ms. These are observation windows, not estimates of settling time.
+
+| Response | Full confirmation by 2 ms | Target at late check | Target on fresh loads only |
+| --- | ---: | ---: | ---: |
+| No intervention | 0/240 | 0/240 | 0/192 |
+| Controller reset | 0/240 | 0/240 | 0/192 |
+| Zero bridge voltage | 70/240 | 119/240 | 77/192 |
+| Temporary comparator | 70/240 | 170/240 | 130/192 |
+
+Each arm covers two signs × three designs × (eight training loads + 32 new
+loads, seed 1434). All remaining traces classified as competing. The archived
+order-8 current-feedback design reached the target in 80/80 fallback traces,
+but only 24/80 confirmed by the deadline. On another 32 loads (1435), change
+the pulse width to 50 µs or 2 ms and level to ±1.1 or ±2. The same fallback
+passed the carrier check 256/256 times versus 0/256 without it. That extra
+pulse sweep measures carrier only, not full recovery.
+
+Finally, apply the identical fallback to the **exchange** order-8 current
+winner over the full panel (`data/clip-release.csv`, the `.exchange.csv`
+output). Both polarities on all 204 loads passed the carrier check and
+classified as the target at the late check. Only **126/408** confirmed the
+full orbit within 2 ms: 126/140 resistor or RC cases, 0/268 driver cases.
+Two traces required the 600 ms observation window. The ordinary switching
+checks still report zero clip recoveries without intervention. This assumes
+perfect knowledge of release time, a zero post-clip command and ideal sensing
+and switching between loops. It tests neither autonomous detection nor the
+output transient with program material. Do not substitute the carrier check
+for the existing recovery requirement.
+
 ## Convergence on a fixed plant
 
 ```sh
