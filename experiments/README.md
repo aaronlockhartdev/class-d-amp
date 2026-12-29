@@ -461,3 +461,62 @@ nominal load, selected mode and small audio-to-carrier frequency ratio.
 It is not the library default. Check different architectures and designs
 optimized against K itself before relying on it; neither the estimate nor
 the switching reference validates physical hardware.
+
+### Third-order correction and fresh searches
+
+`model="slew"` in `socd.sim` extends the first-order experiment above
+through [third order in modulation rate](../docs/distortion.md#slew-correction).
+The `third` line of `experiments.dynamic` evaluates this implementation on
+the same duty grids and 2,662 saved switching scores. It selected the
+switching-best member in every subgroup. The worst absolute error was
+0.224 dB. There was one target disagreement: −0.011 dB predicted versus
++0.006 dB simulated. These are development data; use the fresh searches
+below to assess generalization.
+
+```sh
+# Recompute the report from data/slew.csv.gz, without simulating.
+uv run --locked --extra opt python -m experiments.slew_search
+
+# Regenerate the two datasets. The paths must be new. Omit --backend cuda
+# and --extra cuda for CPU. Shortlisted switching tests always run on CPU.
+export OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=2
+uv run --locked --extra opt --extra cuda python -m experiments.slew_search fresh.csv --run --backend cuda --workers 8
+uv run --locked --extra opt --extra cuda python -m experiments.slew_search retest.csv --retest fresh.csv --backend cuda --workers 8
+```
+
+Eight feedback families: restricted voltage at orders 6 and 10, mixed at
+order 6, plus parallel current, bridge, integrating, coupled-integrator and
+parallel-voltage paths (see `SPACES` in `slew_search.py`). Each ran NSGA-II
+and CMA-ES for seeds 941 and 942 with **both** search objectives: loop gain
+paired with either the static or the slew distortion score. That's 64 runs
+of 12 × 64 candidates. Each front supplied up to 12 diverse finalists.
+We scored every finalist with both models, rechecked feasibility adaptively
+at 1,500 harmonics, and compared against 16-cycle switching simulations.
+The score is the worse of THD + 110 dB and IMD + 115 dB, not the error of
+every spectral line. A miss means choosing a worse simulated score from
+the same shortlist. Singletons don't count as choices.
+
+| Test | Screen estimator | Median / p95 absolute error (dB) | Target disagreements | Misses | Worst selection loss (dB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Original | Static | 3.013 / 18.609 | 48 | 31/60 | 18.49 |
+| Original | Slew | 0.003 / 0.016 | 0 | 0/60 | 0 |
+| Retest | Static | 0.708 / 6.169 | 1 | 12/113 | 3.16 |
+| Retest | Slew | 0.007 / 0.025 | 0 | 1/113 | 0.009 |
+
+Original: 389 of 391 rows passed adaptive checks at 4 Ω with the six
+standard tests. Retest: **same coordinates, no retraining** at 3 and 6 Ω
+with THD at 3 and 7 kHz (0.65 peak) and IMD at 17/19 kHz (0.30 per tone),
+22 kHz bandwidth. Of 782 rows, 635 passed adaptive checks. Eight of those
+lacked finite screen estimates, leaving 627 paired rows. Missing estimates
+aren't ranked. All switching tests remained on target by the carrier-level,
+rate and gap checks. This is neither an overload test nor hardware validation.
+
+Better ranking didn't guarantee better exploration. At equal evaluation
+counts, switching-verified shortlist hypervolume (simulated distortion and
+adaptive gain, same scales) improved in 20 of 32 paired runs, tied in two
+and declined in ten. Median improvement was 0.0017. At 128 late-stage rows
+per batch, the median CUDA screen including all six estimates took 97 → 149,
+192 → 245 and 318 → 377 ms at orders 3, 6 and 10 respectively (RTX 4070 Ti,
+warm, eight repeats). This is a reason to try **rescoring a diverse shortlist**
+before paying for the correction on every candidate. Neither the budget nor
+two seeds establish which policy wins at equal wall time.

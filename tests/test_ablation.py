@@ -22,7 +22,8 @@ class AblationTests(unittest.TestCase):
         scores = predict(p, points).max(axis=2)
         np.testing.assert_allclose(scores[:, 0], p.evaluate(points).objectives['distortion_db'], atol=1e-7)
         self.assertGreater(abs(scores[:, 0] - measured).max(), 30)
-        np.testing.assert_allclose(scores[:, -1], measured, atol=1.5)
+        np.testing.assert_allclose(scores[:, 3], measured, atol=1.5)
+        np.testing.assert_allclose(scores[:, 4], measured, atol=.1)
         self.assertEqual(measured.argmin(), scores[:, -1].argmin())
         # The old Hann window leaked over 13 dB into this two-cycle screen.
         bench = p.space.amplifier(points[4], p.plants[0]).at_idle(target_frequency_hz=500e3)

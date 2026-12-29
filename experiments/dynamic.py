@@ -95,14 +95,20 @@ def predict(problem, points, harmonics=64):
             peaks = np.stack((original, shifted, correction, moving), axis=1)
             offset = 110 if len(tones) == 1 else 115
             out.append(20*np.log10(np.linalg.norm(peaks, axis=2)/(np.sqrt(len(tones))*amp)) + offset)
-    return np.stack(out, axis=-1)
+    # Evaluate the library estimator on exactly the same rows, tones and scan.
+    opts = {"model": "slew", "bandwidth_hz": 22e3}
+    third = [result.estimate_distortion(f, a, **opts).thd_db + 110 for f, a in problem.measurements.thd]
+    third.extend(result.estimate_imd((19e3, 20e3), (a, a), **opts).imd_db + 115
+                 for a in problem.measurements.imd_levels)
+    return np.concatenate((np.stack(out, axis=-1), np.stack(third, axis=-1)[:, None]), axis=1)
 
 
 def report(labels, scores, truth):
     rows = defaultdict(list)
     for i, key in enumerate(labels):
         rows[key].append(i)
-    for name, estimate in zip(('static', 'gain', 'iteration', 'slew', 'two-cycle'), scores.T, strict=True):
+    names = ('static', 'gain', 'iteration', 'first', 'third', 'two-cycle')
+    for name, estimate in zip(names, scores.T, strict=True):
         rho, loss = [], []
         for indices in rows.values():
             y, x = truth[indices], estimate[indices]
@@ -117,7 +123,7 @@ def report(labels, scores, truth):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remeasure', action='store_true', help='also run all nine switching measurements per design')
-    parser.add_argument('--harmonics', type=int, default=64, help='carrier terms for the slew correction')
+    parser.add_argument('--harmonics', type=int, default=64, help='carrier terms for the first-order experiment')
     args = parser.parse_args()
     if args.harmonics < 2:
         parser.error('at least two carrier terms required')
