@@ -36,6 +36,31 @@ class RepresentationTests(unittest.TestCase):
         self.assertEqual([r['plant'] for r in chosen], ['0', '1', '2', '4'])
         np.testing.assert_allclose(pilot_fidelity.score(chosen, predicted=True), [-5, 2, 5, np.nan])
 
+    def test_local_refinement_keeps_a_fresh_load_panel_and_separate_clip_results(self):
+        with (speakers.DATA/'local-refinement.csv').open() as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual(len({(r['train'], r['parent'], r['method']) for r in rows}), 60)
+        for train, failed, hits in [('9', 14, 2), ('12', 1, 12)]:
+            picks = [r for r in rows if r['train'] == train]
+            self.assertEqual(sum(int(r['evaluations']) for r in picks), 30*128)
+            self.assertEqual(sum(int(r['seed1428_failures']) > 0 for r in picks), failed)
+            full = [r for r in picks if int(r['full_checks']) == 140]
+            self.assertEqual(len(full), hits)
+            for r in full:
+                self.assertLessEqual(float(r['worst_thd_db']), -110)
+                self.assertLessEqual(float(r['worst_imd_db']), -115)
+                self.assertEqual(r['clip_recoveries'], '0')
+                self.assertLess(float(r['competing_hz']), 60e3)
+
+    def test_wide_idle_scan_is_not_a_recovery_gate(self):
+        with (speakers.DATA/'pilot-modes.csv').open() as file:
+            rows = [r for r in csv.DictReader(file) if r['tracking'] == 'ok']
+        self.assertEqual(len(rows), 161)
+        self.assertTrue(all((int(r['coarse']) > 0) == (int(r['wide']) > 0) for r in rows))
+        flagged = [r for r in rows if int(r['wide']) > 0]
+        self.assertEqual(sum(r['clips'] == '0' for r in flagged), 129)
+        self.assertEqual(sum(r['clips'] == '2' for r in flagged), 2)
+
     def test_global_pilot_keeps_two_ohms_out_of_qualification(self):
         with (speakers.DATA/'global-pilot.csv').open() as file:
             rows = list(csv.DictReader(file))

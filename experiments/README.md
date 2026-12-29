@@ -686,6 +686,69 @@ sampling intervals mean GPU utilization went from 7.5% to 34.1%, and peak
 observed memory use from 4,030 to 4,460 MiB. This is one matched subset,
 not a speedup measurement for all 72 searches.
 
+## Local refinement, limiting loads and clipping
+
+```sh
+export NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+uv run --locked --extra opt python -m experiments.local_refinement runs/local
+uv run --locked --extra opt python -m experiments.local_refinement runs/promoted --promote
+uv run --locked --extra opt python -m experiments.pilot_modes runs/modes.csv
+```
+
+Six selected, qualified pilot parents (orders 6, 8 and 10) each got 128 trials
+per method within ±0.04 of their normalized coordinates, clipped to [0, 1].
+Minimize estimated worst distortion excess, retaining only feasible steps
+that lose at most 1 dB of the parent's gain floor on that training set. Keep
+the parent if no eligible point improves it. This is one seed, not a ranking
+of optimizers. The two runs differ in training load count, not trial count.
+
+The analytical objective was locally smooth at these starting points.
+Central differences at normalized steps 1e-5 and 1e-4 agreed to within
+4e-6 in relative gradient norm for all six parents. This does not cover
+changes of limiting load, mode switches or the feasibility boundary.
+
+| Method | Median training improvement (9 / 12 plants), dB | Passed 141 analytical checks (9 / 12) | Improved, confirmed target hits (9 / 12) |
+| --- | ---: | ---: | ---: |
+| Sobol neighborhood | 3.86 / 2.59 | 4 / 5 | 0 / 1 |
+| Differential evolution | 5.43 / 4.67 | 3 / 6 | 1 / 3 |
+| CMA-ES | 5.72 / 3.95 | 1 / 6 | 0 / 3 |
+| COBYQA | 3.61 / 2.66 | 2 / 4 | 0 / 2 |
+| L-BFGS-B | 1.87 / 2.02 | 4 / 6 | 1 / 3 |
+
+The nine-plant picks failed on 15 of 30 runs on the original 109 conditions.
+Greedily adding the plant that rejected the most remaining failures picked
+indices 46 (8 Ω driver), 14 and 42 (4 Ω RC shunts), covering 12, 2 and 1
+respectively. Rerunning from the **same parents**, now including those three
+plants in constraints and objectives, cut failures from 16 to 3 across the
+109 plus 32 driver/RC draws (seed 1427). On another 32 draws kept out of
+both promotion and switching selection (seed 1428), 14 versus 1 picks failed.
+These are finite checks, not a guarantee across a continuous tolerance box.
+
+`data/local-refinement.csv` records all 60 picks. `improvement_db`, `excess_db`
+and `gain_db` are training estimates. `sample_excess_db` uses selective
+switching. Improved sample hits got all 140 loaded switching tests (one
+open circuit is analytical only); blank results mean not tested. All 14
+confirmed hits tracked and met both targets. The best, promoted order-8
+current feedback with COBYQA, gave −119.54 dB THD and −124.78 dB IMD, but
+missed startup on six loads. Differential evolution from the same parent
+started on all 140 and gave −119.02 and −122.97 dB. SciPy's COBYQA produced
+matrix-operation warnings on macOS; Linux reruns changed training improvements
+by up to 0.33 dB. The reported switching checks use the archived coordinates.
+
+**None of the 14 recovered from either clip polarity on any tested load.**
+At nominal 4 Ω, classifying the final four cycles against the amplifier's
+zero-input solutions after 3 ms identified stable competing oscillations at
+13.75–19.87 kHz for all 28 traces. The normal 60 kHz scan floor misses them.
+
+`data/pilot-modes.csv` compares the original 170 nominal pilot tests, not the
+refined picks. Of 161 tracking designs, 139 timed out on both polarities and
+22 recovered on both. A second stable idle cycle appeared for 1/139 timeouts
+with a 60 kHz floor and 129/139 with a 1 kHz floor. Both scans also flagged
+2/22 recoveries. The 128-frequency, 350-harmonic wide scan gave the same
+binary flags as 512 frequencies and 1,500 harmonics. Use this as a risk
+indicator, not a gate: coexistence does not prove capture, and failure to
+find a second cycle does not demonstrate recovery.
+
 ## Convergence on a fixed plant
 
 ```sh
