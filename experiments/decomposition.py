@@ -83,7 +83,9 @@ def circuits(plant, model, x, split, *, injection=None, capacitor=False):
     error = model.paths[0].reference == 'error'
     if injection is not None and not error:
         raise ValueError('mixing requires the voltage-error reference as a basis')
-    alpha, beta = injection if injection is not None else (float(error), float(not error))
+    alpha, beta, *extra = injection if injection is not None else (float(error), float(not error))
+    if extra and (kind != 'cascade' or len(extra) != 1+size-n):
+        raise ValueError('expected a cascade midpoint and one tap per controller state')
     sensor = voltage-alpha*ref
     cursor = n
 
@@ -111,6 +113,8 @@ def circuits(plant, model, x, split, *, injection=None, capacitor=False):
         # Give each complete factor unit DC gain (1 kHz normalization for the integrator).
         g = np.prod(np.where(p[keep] == 0, 2*np.pi*1e3, abs(p[keep])))/np.prod(abs(z[top]))
         inner = block(sensor, p[keep], residues(p[keep], z[top], g), g)
+        if extra:
+            inner -= extra[0]*ref
     else:
         weights = residues(p, z, gain)
         inner = block(sensor, p[keep], weights[keep], gain)
@@ -131,6 +135,10 @@ def circuits(plant, model, x, split, *, injection=None, capacitor=False):
         sense = block(coil, pc, residues(pc, zc, gc), gc)
     full += sense
     assert cursor == size
+    if extra:
+        # Add independent reference drives in the modal basis, never in load states.
+        taps = 2*np.pi*1e3*np.array(extra[1:])
+        a[n:, -1] += taps
 
     def amp(out, m):
         measured = voltage[:m] if capacitor else np.zeros(m)
@@ -147,7 +155,13 @@ def circuits(plant, model, x, split, *, injection=None, capacitor=False):
             mat, = sys._systems
             lhs = 2j*np.pi*freq[:, None, None]*np.eye(len(mat.a)) - mat.a
             return np.sum(np.linalg.solve(lhs, mat.input_b)*mat.c, axis=1) + mat.input_d
-        np.testing.assert_allclose(reference(normal), alpha*reference(expected)-beta, rtol=1e-6, atol=1e-12)
+        wanted = alpha*reference(expected)-beta
+        if extra:
+            s = 2j*np.pi*freq[:, None]
+            correction = (gain/g)*np.prod(s-z[~top], axis=1)/np.prod(s-p[~keep], axis=1)
+            lhs = s[:, :, None]*np.eye(len(taps)) - a[n:, n:-1]
+            wanted += np.sum(np.linalg.solve(lhs, taps)*full[n:-1], axis=1) - extra[0]*correction
+        np.testing.assert_allclose(reference(normal), wanted, rtol=1e-6, atol=1e-12)
     return normal, bypass, a[cut:, cut:-1]
 
 

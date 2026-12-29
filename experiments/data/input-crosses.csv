@@ -1,0 +1,13 @@
+family,full,bypass,charge,carrier,confirmed
+broad,error,all,False,0,0
+broad,all,error,False,122,32
+broad,all,all,True,0,0
+broad,all,error,True,65,16
+current,error,all,False,0,0
+current,all,error,False,76,17
+current,all,all,True,0,0
+current,all,error,True,57,9
+ideal,error,all,False,5,0
+ideal,all,error,False,123,32
+ideal,all,all,True,0,0
+ideal,all,error,True,75,16

@@ -1004,6 +1004,65 @@ within 2 ms; `target` is late classification. These are scheduled steps,
 not a moving-signal test. Keep feedback finalists provisional until a
 concrete input path passes the driven tests and load audit.
 
+### Is it worth driving individual controller states?
+
+```sh
+uv run --locked --extra opt python -m experiments.distributed_input runs/taps --workers 8
+```
+
+`data/distributed-input.csv` and `data/input-crosses.csv` archive `summary.csv`
+and `crosses.csv`. Return to the three original exchange winners and their
+selected cascade splits, not the local neighbors above. Freeze the feedback,
+current path and 20 µs synchronized bypass with 5 µs discharge. No new states.
+
+The weight vector starts with the voltage-error and comparator coefficients
+above, followed by the command subtracted between inner and correction
+sections. The remaining coefficients add reference drives to controller
+state derivatives in units of 2π × 1 kHz in this particular real modal basis.
+Retained states come first. Only drives to disconnected states disappear
+under bypass. Tap counts represent independent gains, not component counts.
+
+Fit complex capacitor gain to unity on the same eight training loads and
+frequency grid as before. `single` keeps unit error injection and searches
+every possible extra tap; all three fits chose the comparator. `all` keeps
+unit error injection and fits the comparator plus every state drive, which
+span the midpoint response. `robust` uses the same columns but minimizes
+expected squared error for independent 1% RMS errors in their gains. For
+`single`, use this penalty to fit each gain and rank by nominal residual.
+
+Test 32 new 4–8 Ω loads (seed 1440). Peak error is maximum absolute dB
+relative to unity at DC and 257 log-spaced frequencies, 20 Hz–20 kHz.
+Perturb only additional gains, holding the main calibration fixed. Enumerate
+all ±1% sign combinations for the averaged response; distortion and recovery
+use nominal gains. The fixed-source switching bench and tracking checks are
+as above. The last two columns count nonzero returns to +0.4 and +0.7 after
+±2 clips, **both at 2 ms**, not eventual orbit classifications.
+
+| Injection | Extra gains | Peak dB | ±1% corners dB | Tracking + THD/IMD /96 | Carrier /384 | Full orbit /384 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Error | 0 | 0.00299 | 0.00299 | 96 | 374 | 96 |
+| Midpoint alone | 0 | 1.07645 | 1.07645 | 0 | 374 | 96 |
+| Error + comparator, refit both | 1 | 0.00271 | 0.00272 | 96 | 368 | 96 |
+| Single extra tap | 1 | 0.00291 | 0.00292 | 96 | 370 | 96 |
+| All | 5–7 | 0.00159 | 0.53916 | 96 | 5 | 1 |
+| Robust | 5–7 | 0.00233 | 0.00235 | 96 | 366 | 96 |
+| Correction states only, plus error | 3–4 | 0.00256 | 0.00258 | 96 | 374 | 96 |
+
+The unrestricted fit depends on cancellation. Its reduced-loop DC gain
+reverses sign on every load (−0.41 to −0.15 versus +0.94 to +0.97 for error).
+It also produced 30 traces with sub-delay pulses from bypass entry onward;
+the others produced none. All routes recaptured the idle carrier 192/192.
+
+Two follow-ups reuse this panel for diagnosis. Crossing normal and bypass
+injections gave 5/384 nonzero carrier captures with normal error injection
+and unrestricted bypass, versus 321/384 for the reverse. A 2 µs precharge
+toward the difference between the two driven target state vectors, restricted
+to disconnected states, did not rescue unrestricted bypass (0/384). This
+uses knowledge of the actual load and target, not a realizable controller.
+Finally, fitting only the disconnected correction taps preserved the error
+bypass exactly, but did not improve recovery. Prefer plain error injection;
+if fitting additional taps, check bypass gain and polarity separately.
+
 ## Convergence on a fixed plant
 
 ```sh

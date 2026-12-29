@@ -13,6 +13,7 @@ if find_spec('pymoo'):
     from experiments import (
         clip_release,
         decomposition,
+        distributed_input,
         exchange,
         exchange_validation,
         frontier,
@@ -40,6 +41,33 @@ class RepresentationTests(unittest.TestCase):
         chosen = pilot_fidelity.shortlist(group, 1)
         self.assertEqual([r['plant'] for r in chosen], ['0', '1', '2', '4'])
         np.testing.assert_allclose(pilot_fidelity.score(chosen, predicted=True), [-5, 2, 5, np.nan])
+
+    def test_distributed_reference_taps_never_drive_plant_or_removed_states_in_bypass(self):
+        plant = exchange_validation.panel()[1]
+        x = decomposition.winners()['current']
+        error = input_synthesis.Input('current', (1., 0.))
+        taps = np.arange(1., error.order-1)
+        mixed = input_synthesis.Input('current', np.r_[1., 0., 0., taps])
+        for a, b in zip(error.pair(x, plant)[:2], mixed.pair(x, plant)[:2], strict=True):
+            u, v = a._systems[0], b._systems[0]
+            for key in ('a', 'b', 'c', 'd', 'input_d'):
+                np.testing.assert_array_equal(getattr(u, key), getattr(v, key))
+            n = len(plant.matrices(1, 2)[1][0])
+            expected = np.r_[np.zeros(n), taps[:len(u.b)-n]]
+            np.testing.assert_allclose((v.input_b-u.input_b)*u.scale, 2*np.pi*1e3*expected)
+
+    def test_distributed_fit_penalizes_fragile_cancellation(self):
+        family = 'broad'
+        x = decomposition.winners()[family]
+        plant = next(speakers.holdout((4., 8.), seed=1440))
+        routes = distributed_input.routes(family, x)
+        rows = distributed_input.response((family, x, routes, 0, plant))
+        by_route = {r['route']: r for r in rows}
+        self.assertEqual(by_route['single']['extras'], 1)
+        self.assertLess(by_route['robust']['corner_db'], by_route['all']['corner_db'])
+        self.assertLess(by_route['all']['peak_db'], by_route['error']['peak_db'])
+        self.assertLess(by_route['all']['bypass_dc'], 0.)
+        self.assertEqual(by_route['correction']['bypass_dc'], by_route['error']['bypass_dc'])
 
     def test_reference_fit_preserves_feedback_and_superposes_at_the_capacitor(self):
         plant = exchange_validation.panel()[1]

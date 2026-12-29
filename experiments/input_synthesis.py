@@ -110,12 +110,17 @@ def fixed(task):
 def check(task):
     family, x, name, weights, i, plant = task
     model = Input(family, weights)
-    normal, bypass, inactive = model.pair(x, plant)
     response = output(model, x, plant, np.r_[0., np.geomspace(20., 20e3, 257)])
     bench = switching(model, x, plant, BAND, SCAN)
     row = dict(family=family, route=name, plant=i, alpha=weights[0], beta=weights[1],
                response_db=np.max(abs(20*np.log10(abs(response)))), phase_deg=np.max(abs(np.angle(response, deg=True))),
                **bench)
+    return row, recovery(task, late=True)
+
+
+def recovery(task, *, late=False):
+    family, x, name, weights, i, plant = task
+    normal, bypass, inactive = Input(family, weights).pair(x, plant)
     points = normal.solve(0., options=OPTIONS)
     start = max(points.points, key=lambda p: p.frequency_hz)
     assert start.stable and 400e3 <= start.frequency_hz <= 650e3
@@ -125,9 +130,10 @@ def check(task):
         target = max(targets.points, key=lambda p: p.frequency_hz)
         assert target.stable and target.frequency_hz > 200e3
         for level in (-2., 2.):
-            result = trial(normal, bypass, inactive, targets, start, 20, 'sync_bleed', level, driven=target, late=True)
-            clips.append(dict(family=family, route=name, plant=i, **result))
-    return row, clips
+            result = trial(normal, bypass, inactive, targets, start, 20, 'sync_bleed', level, driven=target, late=late)
+            clips.append(dict(family=family, route=name, plant=i, short=result['after_entry_ns'] < plant.delay_s*1e9,
+                              **result))
+    return clips
 
 
 def tasks(frozen):
