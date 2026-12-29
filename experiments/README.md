@@ -70,6 +70,93 @@ exceed the favorable scale endpoint, so volume can exceed one.
 adaptive estimate and reports startup and clipping separately. A positive
 `difference_db` means the estimate was optimistic.
 
+## Does the distortion estimate rank finalists correctly?
+
+**Don't verify just the estimated winner.** In 60 completed searches, that
+choice came within 1 dB of the lowest simulated distortion score in the
+sample only 5 times. The median loss was 8.07 dB, the worst 18.42 dB.
+This compares models, not hardware. A score is the worse of the THD and IMD
+margins defined above; lower is better.
+
+[Paired data (CSV, gzip)](data/ranking.csv.gz) · [Runner](ranking.py)
+
+```sh
+# Rebuild metrics.csv and the figure from the published data. No simulation.
+mkdir -p runs/ranking
+gzip -dc experiments/data/ranking.csv.gz > runs/ranking/pairs.csv
+uv run --locked --extra opt --extra plot python -m experiments.ranking runs/ranking --plot
+
+# Or repeat the simulations from a complete convergence directory, in a new output directory.
+# Separate processes keep the CPU switching solvers independent. CUDA is for adaptive checks.
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt --extra cuda \
+  python -m experiments.ranking runs/recheck --runs runs --workers 10 --backend cuda
+```
+
+The runner reads the 256 batches of 128 in each search, not just the last
+population. `index` is the zero-based position in that sequence. It skips
+completed per-search CSVs, so use a fresh output directory for a different
+study or solver. Of 2,231 distinct search/index records across both tests,
+all passed the switching signal checks. Adaptive checks at 1,500 harmonics
+rejected 45 below the idle frequency floor, all order-3 CMA-ES. We retained
+the failures in the file but excluded them from rankings.
+
+### Matched sample (`sample=1`)
+
+For each method, seed and order at 32,768 evaluations, deduplicate feasible
+objective pairs. Pick up to 16 Pareto designs, including the two extremes
+and largest individual hypervolume, then spread by farthest distance.
+Fill to 32 with nearest dominated neighbors of those picks, taking turns
+and using the same fixed objective scales. This deliberately tests close
+competitors, not a random population or all 1.97 million designs.
+
+Rank the 1,910 surviving pairs **within each search**. Compare adaptive
+estimates with switching distortion at the same output levels, keeping
+adaptive gain fixed. Recall is the fraction of the simulated best tenth
+found in the estimated best quarter (round counts up). Regret is the dB
+lost by selecting the estimated minimum instead of the simulated minimum.
+
+| Order | Median Spearman ρ | Median Kendall τ | Median recall | Median regret | Estimated / simulated / common Pareto members¹ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3 | .443 | .450 | 38% | 9.77 dB | 414 / 253 / 253 |
+| 6 | .287 | .212 | 13% | 6.58 dB | 344 / 198 / 176 |
+| 10 | .568 | .514 | 50% | 5.65 dB | 323 / 179 / 166 |
+
+¹ Counts sum 20 separate sampled fronts per order. In 17 of 60 searches,
+the lowest simulated score belonged to a design dominated on the original
+screen. Keep some of those neighbors when investigating a new family.
+Replacing screen estimates with adaptive ones changed ρ by at most .0033.
+More accurate harmonic solutions alone didn't repair the ranking.
+
+![Order 10, seed 229: sampled estimates and switching results. Lines connect nondominated designs.](plots/ranking.png)
+
+For order 10, median ρ across five seeds was .809 for NSGA-II and −.886 for
+CMA-ES. In the right panel, CMA-ES index 32462 looked 35.65 dB better than
+21646 but simulated 9.55 dB worse. Increasing the measurement window from
+16 to 64 cycles, settling from 1 to 4 ms and harmonics from 1,500 to 3,000
+changed both combined scores by less than .001 dB. This is a failure of the
+estimate in that region, not evidence against CMA-ES as an algorithm.
+
+### Full-front shortlist check (`top` and `spread`)
+
+Use **all original screen-front members** to choose two shortlists before
+reading any switching results: up to eight lowest estimated scores versus
+up to eight spread by `Front.shortlist` (largest individual volume, then
+farthest first). Short fronts cost both methods the same. No replacements
+for failed checks. This second comparison overlaps the matched sample; it
+is not an independent replication.
+
+- At 446 picks per policy, spreading yielded at least one feasible design
+  in 60/60 searches versus 55/60. The five empty lists failed the idle floor.
+- Among the 55 with survivors on both lists, spreading improved the best
+  simulated score in 40, tied within .01 dB in 11 and lost in four. Median
+  paired improvement: 5.27 dB. Verified hypervolume improved in 50/60.
+- Start with eight spread checks at the final budget. For close decisions,
+  check more designs and include dominated neighbors. In the matched sample,
+  up to eight spread adaptive-front checks got within 1 dB in 46/60 searches;
+  up to 16 did so in 54/60. These are shortlist sizes, not evidence for a
+  particular interval between checks during evolution. Recovery remains a
+  separate test, not a filter on the distortion comparison.
+
 ## GPU efficiency on shiro
 
 Use an otherwise idle NVIDIA GPU 0 with an NVML board-energy counter. These
