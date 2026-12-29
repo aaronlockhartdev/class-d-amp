@@ -66,7 +66,7 @@ def residues(p, z, gain):
     return np.array([gain*np.prod(root-z)/np.prod(root-p[p != root]) for root in p])
 
 
-def circuits(plant, model, x, split):
+def circuits(plant, model, x, split, *, injection=None, capacitor=False):
     kind, i, j, current = split
     paths = factors(model, x)
     p, z, gain = paths[0]
@@ -81,7 +81,10 @@ def circuits(plant, model, x, split):
     b[:n] = b0[0]
     coil, voltage, ref = np.eye(size+1)[[0, 1, -1]]
     error = model.paths[0].reference == 'error'
-    sensor = voltage-ref if error else voltage
+    if injection is not None and not error:
+        raise ValueError('mixing requires the voltage-error reference as a basis')
+    alpha, beta = injection if injection is not None else (float(error), float(not error))
+    sensor = voltage-alpha*ref
     cursor = n
 
     def block(source, poles, weights, direct):
@@ -130,8 +133,9 @@ def circuits(plant, model, x, split):
     assert cursor == size
 
     def amp(out, m):
-        return Amplifier(a[:m, :m].copy(), np.c_[b[:m], a[:m, -1]], np.stack([out[:m], np.zeros(m)]),
-                         [[0., out[-1]-(not error)], [1., 0.]], plant.delay_s)
+        measured = voltage[:m] if capacitor else np.zeros(m)
+        return Amplifier(a[:m, :m].copy(), np.c_[b[:m], a[:m, -1]], np.stack([out[:m], measured]),
+                         [[0., out[-1]-beta], [float(not capacitor), 0.]], plant.delay_s)
 
     normal, bypass = amp(full, size), amp(reduced, cut)
     # Compare both comparator inputs, including the integrated reference path.
@@ -143,7 +147,7 @@ def circuits(plant, model, x, split):
             mat, = sys._systems
             lhs = 2j*np.pi*freq[:, None, None]*np.eye(len(mat.a)) - mat.a
             return np.sum(np.linalg.solve(lhs, mat.input_b)*mat.c, axis=1) + mat.input_d
-        np.testing.assert_allclose(reference(normal), reference(expected), rtol=1e-6, atol=1e-12)
+        np.testing.assert_allclose(reference(normal), alpha*reference(expected)-beta, rtol=1e-6, atol=1e-12)
     return normal, bypass, a[cut:, cut:-1]
 
 

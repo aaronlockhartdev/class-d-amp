@@ -18,6 +18,7 @@ if find_spec('pymoo'):
         frontier,
         global_pilot,
         impedance,
+        input_synthesis,
         pilot_fidelity,
         robust_search,
         robustness,
@@ -39,6 +40,28 @@ class RepresentationTests(unittest.TestCase):
         chosen = pilot_fidelity.shortlist(group, 1)
         self.assertEqual([r['plant'] for r in chosen], ['0', '1', '2', '4'])
         np.testing.assert_allclose(pilot_fidelity.score(chosen, predicted=True), [-5, 2, 5, np.nan])
+
+    def test_reference_fit_preserves_feedback_and_superposes_at_the_capacitor(self):
+        plant = exchange_validation.panel()[1]
+        hz = np.array([0., 20., 1e3, 20e3])
+        for family, x in decomposition.winners().items():
+            weights = input_synthesis.fit(family, x)
+            error, direct, fitted = [input_synthesis.Input(family, w) for w in ((1., 0.), (0., 1.), weights)]
+            outputs = [input_synthesis.output(m, x, plant, hz) for m in (error, direct, fitted)]
+            np.testing.assert_allclose(outputs[2], weights[0]*outputs[0] + weights[1]*outputs[1], atol=1e-10)
+            self.assertLess(np.max(abs(outputs[2]-1)), .001)
+            amps = [m.amplifier(x, plant) for m in (direct, fitted)]
+            np.testing.assert_allclose(amps[0].loop.response(hz[1:]), amps[1].loop.response(hz[1:]))
+
+    def test_fixed_source_cannot_hide_bad_direct_injection(self):
+        x = decomposition.winners()['broad']
+        plant = exchange_validation.panel()[0]
+        for name, w, expected in [('direct', (0., 1.), False), ('error', (1., 0.), True)]:
+            row = input_synthesis.fixed(('broad', x, name, w, 0, plant))
+            self.assertEqual(row['tracking'], expected)
+            if expected:
+                self.assertFalse(row['failure'])
+                self.assertLess(row['level_error'], .001)
 
     def test_feedback_splits_preserve_nominal_response_and_conjugate_pairs(self):
         plant = exchange_validation.panel()[1]

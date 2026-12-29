@@ -943,6 +943,67 @@ scheduled; these tests do not demonstrate detection, moving-signal tracking
 or real reset circuitry. Prefer studying error-driven correction over relying
 on precise open-loop precharge.
 
+### Can feedback selection precede input synthesis?
+
+```sh
+uv run --locked --extra opt python -m experiments.input_synthesis runs/input --workers 8
+```
+
+`data/input-feedback.csv` and `data/input-synthesis.csv` archive `feedback.csv`
+and `summary.csv`. For each of the three exchange winners, screen the parent
+and 32 Sobol neighbors (seed 1001, ±0.005 in unit coordinates) on the 12
+promoted training conditions. Minimize the worst estimated distortion excess
+subject to feasibility and at most 1 dB loss of audio loop gain. This is a
+local ordering experiment, not a new global search.
+
+At prescribed duty, removing the reference gave the same feasibility and
+scores (within 0.00001 dB on feasible points) as voltage-error injection for
+broad and current. The ideal integrator was different: without DC balance
+0/33 passed, versus 25/33 with a reference to cancel the mean. Use that
+balancing condition for screening; it does not set the final input gain.
+
+Freeze each pick. Inject α times the command at the voltage-error summing
+node and β at the comparator, subtracting both. Compare error alone (1,0),
+direct alone (0,1) where DC-compatible, and a real least-squares fit to unit
+complex gain at the capacitor (DC and 65 log-spaced frequencies from 20 Hz
+to 20 kHz on eight training loads). Keep the same gains during bypass. The
+feedback transfer and the mixed reference transfer are checked separately.
+The input search adds no poles or zeros of its own.
+
+Audit stability on the earlier 205 plants and 32 new loads (seed 1439).
+The new order-8 current pick failed four old and one new load. Keep its
+measurements for comparison, **not** qualification. Include the original
+order-8 exchange winner as a control. On the 32 new loads compare:
+
+- `bridge`: the existing switching bench rescales the input at each tone
+  and load to achieve prescribed **bridge** modulation.
+- `fixed`: apply the same numeric peak levels at the **source** without
+  compensation, measure the **capacitor** voltage over 16 cycles, and require
+  tracking within 1% and the switching-rate/gap checks before scoring. The
+  same −110 dB THD and −115 dB IMD thresholds are used as a comparison,
+  not an assertion that the two measurement ports are interchangeable.
+
+For the three new picks, switching THD and IMD at matched bridge levels
+varied by less than 0.0003 dB across routes on any one load. Yet direct
+injection missed tracking on all 32 loads for both broad and current. Error
+and fitted injection passed both fixed-source targets on all 32 for each
+pick. The fitted gains were nearly pure error injection. Fitting the average
+response did not consistently improve worst-case distortion or recovery.
+
+The original current-feedback control passed all 237 stability checks. With
+error injection its worst fixed-source THD/IMD on the 32 loads was
+−119.37/−117.88 dB. Direct injection still passed every calibrated bridge
+test but missed fixed-source tracking on every load. With bypass and error
+injection, 120/128 nonzero returns eventually reached the intended mode;
+only 32/128 confirmed by 2 ms.
+
+`unassisted` counts loads recovering both clip polarities. The assisted
+columns repeat the 20 µs synchronized bypass and 5 µs discharge above on
+64 returns to zero and 128 to +0.4 or +0.7 per route. `confirmed` means
+within 2 ms; `target` is late classification. These are scheduled steps,
+not a moving-signal test. Keep feedback finalists provisional until a
+concrete input path passes the driven tests and load audit.
+
 ## Convergence on a fixed plant
 
 ```sh
