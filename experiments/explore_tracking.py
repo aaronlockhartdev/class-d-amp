@@ -1,4 +1,4 @@
-"""Moving-input follow-up: uv run --locked python tests/explore_tracking.py."""
+"""Moving-input follow-up: uv run --locked python -m experiments.explore_tracking."""
 import csv
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -6,9 +6,9 @@ from dataclasses import replace
 from itertools import product
 
 import numpy as np
-from explore_recovery import CORNERS, advance, amplifier, plant_matrices
-from reference_loops import AES_FIRST, AES_SECOND, NCORE
 
+from experiments.explore_recovery import CORNERS, advance, amplifier, plant_matrices
+from experiments.reference_loops import AES_FIRST, AES_SECOND, NCORE
 from socd.sim import TransientStatus
 
 MODELS = {"AES1": AES_FIRST, "AES2": AES_SECOND, "Ncore": NCORE}

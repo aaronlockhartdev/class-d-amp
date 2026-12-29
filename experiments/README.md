@@ -5,6 +5,21 @@ searches the supplied space. An experiment chooses the space, plant, test
 conditions, objectives, constraints, algorithms and budget. See `study()` in
 [convergence.py](convergence.py) for a complete problem definition.
 
+## Circuit data and reproductions
+
+Run these modules from the repository root. They use the shared models in
+[reference_loops.py](reference_loops.py), which the regression tests import too.
+
+- `uv run --locked python -m experiments.fit_loops` fits the [digitized curves](data/).
+  See [reference validation](../docs/putzeys-validation.md) for provenance.
+- `uv run --locked --extra plot python -m experiments.compare` regenerates
+  [the figures](plots/) for the [feedback comparison](../docs/search-results.md).
+- `experiments.explore_recovery` and `experiments.explore_tracking` reproduce
+  the [recovery experiments](../docs/recovery-study.md).
+
+The research runners below have their own checkpoint formats. Use a dedicated
+output directory rather than mixing them with `socd opt` studies.
+
 ## Convergence on a fixed plant
 
 ```sh
@@ -30,7 +45,7 @@ Budgets still run in sequence. The time columns measure elapsed time per
 search, including contention; don't sum them or compare rates across
 different concurrency settings as if they measured dedicated GPU time.
 
-- Use the restricted post-filter voltage family from the [order-10 pilot](../docs/optimization.md#order-10-robustness-study),
+- Use the restricted post-filter voltage family from the [order-10 pilot](../docs/search-results.md#order-10-robustness-study),
   30 µH, 680 nF, 4 Ω and 150 ns delay. This measures search efficiency
   within one family, not the limits of arbitrary transfer functions.
 - Require 400–600 kHz idle, a valid converged branch over 5–95% duty and

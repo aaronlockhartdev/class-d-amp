@@ -21,6 +21,8 @@ socd opt report runs/lead
 - [CUDA](docs/backends.md) — optional `cuda` extra on Linux x86-64.
   Use `--backend cuda` or pass `SolverOptions(backend="cuda")` to an analysis.
 
+[First simulation](docs/quickstart.md) · [First search](docs/first-search.md) · [Reading results](docs/results.md) · [Troubleshooting](docs/troubleshooting.md)
+
 [CLI and saved runs](docs/cli.md) · [Examples](examples/README.md) · [Research](experiments/README.md)
 
 **Migration:** import simulation types from `socd.sim` instead of `socd`, and
@@ -72,11 +74,13 @@ Supply **one** state-space model with inputs [bridge, audio] and outputs
 No audio wiring is inferred from a transfer function.
 
 ```python
-from socd.sim import Amplifier
+from socd.sim import Amplifier, SolverOptions
 
 # x' = 1e5 (bridge - x), error = x - input, measured output = x
 amp = Amplifier([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6)
-result = amp.characterize((.1, .9))
+# This one-pole model needs more harmonics for the gain to converge.
+result = amp.characterize((.3, .7), options=SolverOptions(harmonics=2000))
+assert result.full_duty_coverage and result.converged
 trace = amp.transient(100e-6, input_voltage=.2)
 wave = trace.sample(2e6)  # wave.bridge is ±1; wave.output is filtered
 gain = amp.response([100, 1000, 10000])
@@ -131,5 +135,7 @@ Install `uv sync --locked --extra plot` for [Matplotlib views](docs/plotting.md)
 [Switching stability](docs/stability.md) · [Putzeys validation](docs/putzeys-validation.md)
 
 Run all CPU tests with `uv run --locked --extra opt --extra plot python -W error -m unittest discover -s tests`.
-Preview the MkDocs site with `uvx mkdocs@1.6.1 serve` or build it with
-`uvx mkdocs@1.6.1 build --strict`.
+Preview the documentation with `uv run --locked --group docs mkdocs serve`
+or build it with `uv run --locked --group docs mkdocs build --strict`.
+The full CPU suite runs the Python examples from the README and docs.
+See the [optimizer API](docs/opt-api.md) and [documentation index](docs/index.md).

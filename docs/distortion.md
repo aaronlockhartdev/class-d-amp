@@ -127,7 +127,7 @@ more cycles, especially for tiny products near the leakage floor.
 
 ## Why verify the best estimates?
 
-For the [reconstructed loops](putzeys-validation.md), `tests/reference_loops.py`
+For the [reconstructed loops](putzeys-validation.md), `experiments/reference_loops.py`
 provides `direct_input`: comparator injection with bridge measurement. For
 19/20 kHz with 0.2 peak **per bridge tone**, third order, 22 kHz bandwidth,
 `target_frequency_hz=500000`, duty range 0.2–0.8 and four common periods:

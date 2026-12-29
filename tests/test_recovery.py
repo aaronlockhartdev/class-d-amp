@@ -2,9 +2,9 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from reference_loops import AES_SECOND, NCORE, direct_input
 from scipy.signal import tf2ss
 
+from experiments.reference_loops import AES_SECOND, NCORE, direct_input
 from socd.sim import Amplifier, Loop, TransientStatus
 
 

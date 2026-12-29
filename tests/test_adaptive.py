@@ -3,9 +3,9 @@
 import unittest
 
 import numpy as np
-from reference_loops import fixture_loop
 from test_simulator import DELAY, DENOMINATOR, LOOP, NUMERATOR
 
+from experiments.reference_loops import fixture_loop
 from socd.sim import SolverOptions, SolveStatus
 from socd.sim._backends.cpu.frequency import _estimated_margin
 from socd.sim._backends.cpu.scan import _landmarks

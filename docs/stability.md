@@ -9,9 +9,8 @@ answers **what happens near one cycle**, not which cycle an amplifier enters.
 From a checkout, use the [Ncore-inspired reconstruction](putzeys-validation.md#higher-order-reconstructions).
 The test circuits are not part of the installed package.
 
-```sh
-PYTHONPATH=tests uv run --locked python - <<'PY'
-from reference_loops import NCORE, fixture_loop, reconstructed
+```python
+from experiments.reference_loops import NCORE, fixture_loop, reconstructed
 from socd.sim import SolverOptions, StabilityStatus
 
 loop = fixture_loop(*reconstructed(NCORE))
@@ -19,7 +18,6 @@ for result in loop.solve(options=SolverOptions(harmonics=400)).branches:
     print(f"{result.refined_frequency_hz.item() / 1e3:.2f} kHz",
           StabilityStatus(result.stability_status.item()).name,
           round(result.spectral_radius.item(), 3))
-PY
 ```
 
 | Refined rate | Local result | Spectral radius |

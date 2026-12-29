@@ -3,8 +3,8 @@ from importlib.util import find_spec
 from unittest.mock import patch
 
 import numpy as np
-from reference_loops import NCORE, fixture_loop, reconstructed
 
+from experiments.reference_loops import NCORE, fixture_loop, reconstructed
 from socd import plot
 from socd.sim import Amplifier, Distortion, Intermodulation, Loop
 

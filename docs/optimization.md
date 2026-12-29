@@ -2,7 +2,7 @@
 
 Start with the [study CLI](cli.md) for persistent runs. Install `socd[opt]` for
 search algorithms. The low-level screening evaluator requires no extras.
-The advanced benchmark commands below use their own checkpoint layout.
+Use the [benchmark runner](benchmark.md) for low-level algorithm comparisons.
 
 ## Python experiments
 
@@ -37,14 +37,17 @@ result = problem.evaluate(space.sobol(5, seed=229))
 print(result.feasible.sum())
 ```
 
-Use the same problem with the `opt` extra installed:
+For a persistent search, install the `opt` extra and supply the problem to a
+[Study](opt-api.md#study):
 
 ```python
-from socd.opt.benchmark import optimize
+from socd.opt import Study
 
-summary = optimize("lead-search", problem, "nsga2", population=32,
-                   generations=4, seed=229, verify=4, simulate=1)
+study = Study(problem, population=32, budgets=[128], verify=4, simulate=1)
 ```
+
+Run `study.run("runs/lead-corners")` in a new directory. The
+[first search tutorial](first-search.md) shows how to inspect the result.
 
 - `Objective(metric, best, reference)` maps those two values to 0 and 1.
   Reverse the endpoints to maximize. These are scales, not pass/fail limits.
@@ -84,341 +87,17 @@ uv run --locked --extra opt python -m socd.opt.benchmark --describe --architectu
 ```
 
 Use `low` for a leaky pole, `rhp-real` or `rhp-pair` for reflected zeros,
-and omit an empty list or write `none`. The CLI keeps the historic bounds,
+and omit an empty list or write `none`. The benchmark shorthand keeps the original bounds,
 sorting and sensor defaults. See the convergence study (`experiments/README.md`)
 for a complete Python experiment.
-## Sobol baseline
 
-```bash
-uv run --locked python -m socd.opt --power 7 --seed 229 --output baseline.csv
-uv run --locked --extra cuda python -m socd.opt --backend cuda --orders 3 5 8 --feedback mixed --power 7
-```
-
-`--power m` draws 2^m scrambled Sobol points **per order and feedback family**.
-Defaults: power 5, seed 229, orders 3–12, both families, CPU. The runner slices
-one net into batches of at most 128. With the same order and seed, the voltage
-family uses the same controller coordinates as the mixed family, without the two
-sensor weights. Times include model construction, analysis and any initial JIT.
-
-`--output` creates a new CSV and refuses to overwrite a file. It records every
-row, including failures. The `coordinates` and `requirements` columns are JSON;
-replay the decoded values with
-`evaluate(Space(order, feedback), [coordinates], requirements=Requirements(**requirements))`.
-Indices are zero-based within each family and order.
-
-## Algorithm benchmark
-
-```bash
-uv run --locked --extra opt python -m socd.opt.benchmark runs --orders 5 --verify 6
-# Extend these runs to 20 total generations without resimulating the first 10:
-uv run --locked --extra opt python -m socd.opt.benchmark runs --orders 5 --verify 6 --resume --generations 20
-```
-
-Use `--extra cuda` before `python` and `--backend cuda` after `socd.opt.benchmark`
-for the GPU evaluator. `--requirements` accepts the same JSON as the baseline.
-The `opt` extra installs pymoo, cma and moocore in the development environment,
-not as dependencies of the simulator.
-
-CUDA defaults to four concurrent searches. Each uses its own nonblocking
-stream, population and checkpoints. Only the coordinator merges archives
-and writes shared reports, in submission order. CPU switching checks are
-serialized because Numba's workqueue is not reentrant. Reduce `--workers`
-if VRAM is tight; the workspace budget applies to each concurrent search.
-Use `--workers 1` for isolated timing. CPU-only runs require one worker.
-
-Each order, feedback family and seed is an independent comparison. Population
-must be a power of two ≥16. Every method starts from the **same** scrambled
-Sobol batch for that cell. That batch counts as generation one; repeats count
-against the budget. The default is 64 × 10 screen evaluations per method per
-seed (229, 230, 231). There are no free retries. Use `--methods` to select:
-
-| Method | Search after initialization |
-| --- | --- |
-| `sobol` | Continue the same net without selection. |
-| `nsga2` | Non-dominated sorting and crowding distance. |
-| `nsga3` | Reference-direction survival with seeded tournament tie breaks. |
-| `moead` | Parallel MOEA/D, one child per neighborhood, Tchebycheff decomposition. |
-| `gde3` | Multi-objective differential evolution (`rand/1/bin`). |
-| `cmaes` | Four equal subpopulations seeded at the best initial balanced, distortion, gain and ripple/depth scores. Initial σ = 0.15 in unit coordinates. |
-
-NSGA-III and MOEA/D share directions (objective axes plus seeded uniform-simplex
-draws). Constraint violation sums positive excesses, counting each failed flag,
-nonfinite constraint and missing objective vector as one. MOEA/D and CMA-ES use
-`0.5 + atan(scaled - 0.5)/π` for each feasible objective and `1 + violation`
-for every infeasible coordinate. CMA-ES uses weighted sums with all weights one,
-except a factor of 4 for both distortion metrics, 8 for gain, or 4 for both ripple
-and modulation depth in the respective specialist searches. Archive membership
-never uses these preferences. With custom objectives the four weight vectors
-are all ones, then multipliers of 4, 7, 10 applied to one column each in
-turn, cycling back to the first column as needed.
-
-```python
-from socd.opt import Space, evaluate
-from socd.opt.search import Search
-
-space = Space(5)
-search = Search(space, "nsga2", population=32, seed=229)
-for _ in range(5):
-    x = search.ask()
-    search.tell(x, evaluate(space, x))
-print(len(search.front.points), search.front.hypervolume)
-```
-
-Use `corners=True` when constructing `Search` for evaluations with multiple
-plants. `search.front.points` are replayable coordinates; `front.values` are
-normalized, minimized objectives. Every feasible non-dominated objective vector
-seen so far survives, even if the algorithm discarded it. Exact duplicate vectors
-count once.
-
-### Reading the results
-
-- `summary.csv` describes the latest invocation. Per-run folders retain config,
-  numbered NumPy batches (including failures), `history.csv` with cumulative
-  counts, timing and hypervolume, and `pareto.csv` with unscaled objective
-  columns followed by `x0`, `x1`, … . Search time includes ask, evaluate, tell
-  and archive maintenance, not warm-up, reporting, checkpoint I/O or rechecks.
-  Resumed jobs skip warm-up, so new batches can include cold-start overhead.
-- `--resume` regenerates proposals from the seed and replays saved evaluations.
-  Use the same locked environment, code, options and hardware. A changed
-  configuration, reduced budget or differing proposal stops replay. Use a
-  new directory after changing the model or evaluator.
-- Hypervolume is higher for a better or broader front. Each minimized objective
-  uses fixed linear scales (zero → reference): THD −130 → −60 dB, IMD −135 →
-  −60 dB, negative gain −60 → −15 dB, ripple 0 → 20 dB, negative stable depth
-  −1 → −0.7, and, with corners, idle spread 0 → 200 kHz. Designs outside the
-  reference point contribute zero volume but remain eligible for the archive.
-  This is not a percentage or a universal ranking; compare like problems only.
-- `--verify N` spends a **separate** adaptive budget on up to N members of each
-  final front at ≥1,500 base harmonics and a CUDA workspace budget of at least
-  1,024 MiB (versus 512 MiB for screening). First take the largest individual volume,
-  then repeatedly maximize distance to the nearest already selected point.
-  `adaptive_hv` covers only the rechecked, feasible subset, **not** the full front.
-  Recheck batches are saved as `adaptive-<generations>-<N>.npz`. They still use
-  estimated distortion. Confirm promising tradeoffs by switching simulation.
-
-### Global search, local refinement and order
-
-```bash
-uv run --locked --extra opt python -m socd.opt.benchmark study \
-  --orders 3 5 --architecture v-r-r --architecture v-rc-rc \
-  --architecture v-r-r+i-r-r --architecture v-r-r+u-r-r \
-  --architecture v-r-r+i-r-r+u-r-r --architecture viu-r-r \
-  --architecture v-r-r+v-c-c --architecture v-rcccr-rcccr \
-  --methods moead cmaes --seeds 229 \
-  --population 64 --generations 6 --refine 3 --radius 0.04 \
-  --corner '{"load_ohm":3}' --corner '{"load_ohm":6}' --verify 4 --switching 1
-```
-
-With `--refine N`, the global search evaluates **nominal only**. Each run then
-chooses up to N distinct parents from its feasible front and behavioral
-elites using the same volume and distance rule as verification. Around each
-parent it samples one new scrambled Sobol population in the intersection
-of the unit cube and ±`--radius` per coordinate. The first row is the parent.
-All local rows face **all** plants; the parent gets no free pass. An empty
-global archive skips refinement. Adaptive and switching checks now draw
-from the local front. Without `--refine`, the global search still sees all
-plants and there is no local stage.
-
-The example budgets 384 nominal screens plus up to 192 local screens per
-run, each local screen costing three plant evaluations. The `local_*` summary
-columns account for the second budget. `local-<generations>-<parent>.npz`
-checkpoints replay under the same configuration. Use a new directory for
-changes to the refinement settings or corners.
-
-The CLI merges runs **within the invocation** by stage. See
-`global-archive.csv`, `local-archive.csv` and `adaptive-archive.csv` for
-nonempty stages. Each holds the per-structure fronts plus one feasible elite
-per behavioral cell, even when dominated. Read `coordinates` as JSON and
-reconstruct with `Space(order, feedback)` for the two baseline families or
-`Architecture(feedback)` otherwise.
-
-- `pareto=True` means nondominated across structures with **total realized
-  order minimized as an extra objective**. A higher order must buy something
-  to beat a simpler design. Order includes both LC states, counts shared
-  states once and retains hidden or cancelled states. It is constant within
-  a run, so it does not dilute selection or enter the per-run hypervolume.
-  Order is not a component count or a measure of implementation cost.
-- A nonempty `cell` identifies an elite. Cells are specific to the order and
-  feedback structure; the JSON fields are the 25 kHz nominal idle bin, 0.02
-  stable modulation bin (both zero-based), and stable-competitor flag. Highest
-  individual volume wins, with smaller summed scaled objectives breaking ties.
-  Occupying a cell is not a performance requirement.
-- Stages use separate archives. Even adaptive scores are estimated distortion,
-  not switching measurements. The switching CSV remains a separate check.
-
-In a single-seed CUDA run of the example, 2,612 of 7,680 nominal screens
-passed. The local stage passed 1,544 of 3,200 candidates on all three plants.
-58 of 68 adaptive rechecks passed, and 17 of 17 selected switching checks
-stayed on target by the criteria below. The adaptive archive retained 55
-designs from nine structures, 45 on the order-aware front. The shared-state
-`viu-r-r` structure had no nominal passes here. That is not an infeasibility
-proof: even the free order-10 voltage structure had only two nominal passes
-and one method found neither. Do not infer a performance limit or a winning
-architecture from this small run.
-
-### Corner search and switching checks
-
-```bash
-uv run --locked --extra opt python -m socd.opt.benchmark robust \
-  --methods moead cmaes --orders 10 --seeds 231 --generations 20 \
-  --corner '{"load_ohm":2,"inductance_h":27e-6,"capacitance_f":646e-9,"delay_s":142.5e-9}' \
-  --corner '{"load_ohm":2,"inductance_h":33e-6,"capacitance_f":714e-9,"delay_s":157.5e-9}' \
-  --corner '{"load_ohm":8,"inductance_h":27e-6,"capacitance_f":646e-9,"delay_s":142.5e-9}' \
-  --corner '{"load_ohm":8,"inductance_h":33e-6,"capacitance_f":714e-9,"delay_s":157.5e-9}' \
-  --verify 6 --switching 1
-```
-
-Each `--corner` adds **one** plant to the nominal plant, not a Cartesian product.
-Unspecified fields take nominal values. The optimizer sees the worst value of
-each objective and constraint over all plants, plus the idle-frequency spread.
-Each candidate therefore costs five plant evaluations in this example. Do not
-compare the six-objective hypervolume to a five-objective nominal run.
-
-`--switching N` checks up to N adaptive passes per run, in descending individual
-hypervolume. It does not affect selection. Use `--resume` to add these checks
-to a completed search with the same corners and verification budget. Each
-`switching-<generations>-<verify>-<N>.csv` row identifies a zero-based candidate
-in the adaptive NPZ `points` array and a plant in `config.json` (nominal first).
-A completed CSV is reused on replay.
-
-- `Space.amplifier(point, plant)` realizes the same feedback with direct
-  comparator injection and bridge measurement. `socd.opt.verify.switching`
-  scales the drive for each tone using the averaged response, then repeats
-  the screen's six tests by CPU switching simulation (1 ms ramp, 1 ms settle,
-  16 common periods, 22 kHz bandwidth). The CSV records the worst THD and
-  IMD per plant. These are intrinsic bridge metrics, not loudspeaker THD.
-- `on_target` counts designs with usable spectra at **every** plant. Reject
-  carrier errors above 1%, mean rates at or below half idle, or edge gaps
-  of five idle periods or longer. These checks catch obvious mode excursions,
-  not every loss of lock. Off-target or unresolved rows get no distortion score.
-- Separately, test startup from rest for 3 ms, then test each ±2 input pulse
-  (0.5–1 ms) from the intended idle orbit. A timeout means four matching cycles
-  were not confirmed by 3 ms. Neither timeout nor a competing mode vetoes an
-  otherwise good feedback design. No overload protection is modeled.
-
-### Pilot results
-
-```bash
-uv run --locked --extra opt --extra cuda python -m socd.opt.benchmark pilot \
-  --orders 5 10 --feedback voltage mixed --seeds 229 230 231 \
-  --population 64 --generations 10 --backend cuda --verify 6
-```
-
-Run summaries (`experiments/pilot.csv`) for 46,080 screens and 420 adaptive rechecks on an
-RTX 4070 Ti. Each cell below is the median screen hypervolume across three seeds;
-higher is better. V = voltage feedback, M = mixed. Wins count the 12 individual
-order/family/seed comparisons, **not** the four medians.
-
-| Method | V5 | M5 | V10 | M10 | Wins | Adaptive passes | Adaptive wins |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Sobol | .240 | .229 | .227 | .156 | 0 | 58/65 | 0 |
-| NSGA-II | **.396** | .360 | .352 | .326 | 2 | 66/72 | 3 |
-| NSGA-III | .352 | .326 | .452 | .343 | 1 | 64/71 | 1 |
-| MOEA/D | .345 | .353 | **.738** | **.462** | 6 | 71/72 | 5 |
-| GDE3 | .321 | .286 | .243 | .319 | 0 | 61/68 | 0 |
-| CMA-ES | .387 | **.393** | .455 | .192 | 3 | 69/72 | 3 |
-
-MOEA/D led at order 10, but its mixed order-10 scores varied from .095 to
-.680. CMA-ES had the highest median across all 12 runs (.391 vs .380 for
-MOEA/D). These are short searches; keep both in the next comparison. Neither
-this sample nor the hypervolume reference establishes an optimal algorithm.
-
-One voltage-feedback order-10 MOEA/D candidate (seed 231, first adaptive
-shortlist member) is worth reproducing separately:
-
-```python
-from dataclasses import replace
-from socd.opt import DEFAULT_OPTIONS, Space, evaluate
-
-from experiments.pilot import PILOT
-
-check = evaluate(Space(10), [PILOT], mode="adaptive", options=replace(DEFAULT_OPTIONS, harmonics=2000))
-print(check.feasible, check.objectives)
-```
-
-At 4 Ω it idles at 517.47 kHz, with a 62.89 dB normal-operation gain floor,
-1.97 dB ripple and a maximum sampled radius of 0.9595. It also has a stable
-16.52 kHz competitor. Its estimates (−142.65 dB THD / −158.41 dB IMD) are
-optimistic. A separate switching check used direct comparator injection, bridge
-measurement, drive scaled by the averaged response, the same stimuli as the
-screen, 1 ms ramp and settling, and 16 coherent cycles. Worst THD / IMD was
-−135.56 / −137.14 dB at 4 Ω, but −111.33 / −131.18 dB at 8 Ω. These are
-idealized simulations, not predictions of hardware noise or clipping recovery.
-
-### Order-10 robustness study
-
-The pilot feedback is the LC filter times these unity-DC sections and the
-150 ns delay. Frequencies are natural frequencies in kHz, not the imaginary
-parts of the roots. A biquad's numerator is `1 + s/(ωz Qz) + (s/ωz)²`,
-with the corresponding pole terms in the denominator.
-
-| Pole | Pole Q | Zero | Zero Q |
-| ---: | ---: | ---: | ---: |
-| 376.78 | — | 115.70 | — |
-| 19.39 | 5.67 | 33.60 | 5.15 |
-| 16.30 | 4.59 | 30.64 | 3.11 |
-| 21.90 | 1.88 | 40.15 | 3.52 |
-| 1023.74 | — | 948.90 | — |
-
-The three biquads concentrate feedback near the top of the audio band.
-At 4 Ω the feedback magnitude peaks 20.44 dB above DC near 16.71 kHz.
-Direct comparator injection therefore produces a **non-flat** input-to-bridge
-response (gain 0.095 there). The tone calibration above permits equal-output
-comparisons; a practical amplifier still needs an input network.
-
-At idle the solver found stable cycles at 517.47 and 16.52 kHz (radii 0.9595
-and 0.4781). Starting from rest with either bridge polarity reached 517.47 kHz.
-After either overload polarity, a full 3 ms trace ended at **16.52 kHz**.
-This diagnosis uses the full trace, not just a recovery timeout.
-
-```bash
-uv run --locked python -m experiments.pilot > vertices.csv
-```
-
-This repeats the adaptive and switching checks at nominal and at every
-combination of 2/4/8 Ω, L ±10%, C ±5%, delay ±5% (24 vertices). Two vertices
-exceeded the 600 kHz idle ceiling, both at 2 Ω, 646 nF and 142.5 ns. Moving
-only the lead pole from 376.78 to 360.58 kHz (coordinate 0 minus .04) fixed
-both. These are deterministic stress cases, not a yield estimate.
-
-The five-plant benchmark command above (CUDA, seed 231) passed 5 of 6 adaptive
-rechecks for each method. The top rechecked MOEA/D and CMA-ES designs had
-45.33 and 42.03 dB minimum gain, respectively; worst simulated THD was −97.72
-and −96.04 dB. These are single-seed results, not a method ranking.
-
-Next, a local search started from the trim. Use `trim + .04 * (2 *
-Space(10).sobol(8, 231) - 1)` as in `pilot.py`. Screen with 1,000 harmonics
-at nominal and vertices 0, 1, 7, 16, 19 and 23 (zero-based `itertools.product`
-order as above, delay varying fastest). Of 256 points, 146 passed and 142
-kept at least 55 dB minimum gain. Of the six best by worst estimated THD,
-three survived adaptive verification at 1,500 harmonics on the full grid.
-This grid was used for selection, so it is not an independent validation set.
-
-Detailed results (`experiments/vertices.csv`). Worst values across the 24 vertices, excluding
-nominal. THD and IMD are from switching simulation, not the search estimates.
-Gain is the minimum over the normal operating range. Each column can have a
-different limiting vertex.
-
-| Design | Passes | Idle kHz | Gain dB | THD dB | IMD dB | Max radius |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Original | 22/24 | 463–605 | 56.67 | −109.19 | −122.84 | .9820 |
-| Trim | 24/24 | 450–593 | 56.44 | −108.61 | −123.06 | .9816 |
-| Local 186 | 24/24 | 436–580 | 58.03 | −110.44 | −119.09 | .9697 |
-| Local 231 | 24/24 | 455–598 | 57.81 | −110.30 | −117.18 | .9618 |
-| Local 17 | 24/24 | 451–597 | 58.42 | −110.07 | −126.17 | .9602 |
-
-Local 17 trades about 0.36 dB of THD for 7.1 dB of IMD versus 186. Its
-worst THD is only 0.07 dB below the −110 dB goal, and worst radius exceeds
-the .95 aspiration (the hard limit is 1). Doubling the measurement to 32
-cycles reproduced its limiting THD and IMD within 0.001 dB. All five designs
-started correctly at all vertices, but none returned to the target in the
-2 ms after either overload. This test varies the plant, not the controller
-components. It does not establish performance between vertices or on hardware.
+For algorithm comparisons, neighborhood refinement and corner checks,
+see [low-level benchmarks](benchmark.md) and [search results](search-results.md).
 
 ## Design space
 
 Order includes two physical LC states. The nominal plant is 30 µH, 680 nF,
-4 Ω, 150 ns transport delay. The controller is a proper, stable, minimum-phase
+4 Ω, 150 ns transport delay. In the restricted `Space` family the controller is a proper, stable, minimum-phase
 cascade with unit DC gain. Scaling the ideal zero-threshold comparator's input
 by a common positive factor doesn't change its decisions.
 
@@ -616,7 +295,7 @@ result = evaluate(space, space.sobol(5, seed=229), requirements=limits)
 print(result.feasible.sum())
 ```
 
-The CLI accepts the same overrides as JSON:
+The low-level Sobol runner accepts requirements as JSON:
 
 ```bash
 uv run --locked python -m socd.opt --orders 5 --requirements '{"max_spectral_radius":0.98,"stability_duty_range":[0.1,0.9]}'
@@ -635,7 +314,7 @@ uv run --locked python -m socd.opt --orders 5 --requirements '{"max_spectral_rad
 
 ## What passes
 
-One `Loop.characterize` call per plant and batch selects the mode nearest
+One `characterize` call per plant and batch selects the mode nearest
 500 kHz at idle. The default search band is 10 kHz–1 MHz; competing modes
 outside it won't be found. The summary counts overlap:
 
@@ -699,50 +378,3 @@ other diagnostics take the worst case or flag any observed competitor. All
 corners must pass. Objectives take the worst value across corners and add
 `idle_spread_hz` (maximum minus minimum idle frequency) as a sensitivity metric.
 A failed corner's NaNs are never averaged away.
-
-## Baselines
-
-With the new defaults, power 7 and seed 229, 349 of 2,560 passed on the first
-screen. Of these, 17 had instability outside 10–90% duty. With adaptive
-sampling and 1,500 base harmonics, 14 of those 17 passed, two did not converge
-and one lost coverage.
-
-### Original strict baseline (used for the plots)
-
-To reproduce the original screen, use
-`--requirements '{"stability_duty_range":[0.05,0.95]}'`.
-
-With power 7 and seed 229, the CPU and CUDA screens agreed on the pass mask
-for all 2,560 rows. Repeating only the retry shortlist on CPU with 1,000
-instead of 500 base harmonics gave:
-
-| Family | Drawn | First pass | Retry | Additional passes |
-| --- | ---: | ---: | ---: | ---: |
-| Voltage | 1,280 | 233 | 82 | 33 |
-| Mixed | 1,280 | 96 | 212 | 42 |
-
-All 20 groups had at least one first-pass candidate, but order 12 had only
-four between the families. These counts measure sampling yield, not the best
-achievable performance at each order. Verify finalists adaptively and with
-switching simulations before treating small differences as meaningful.
-
-## Feedback and loop-gain plots
-
-From the repository root, rerun this baseline and regenerate the three PNGs:
-
-```bash
-PYTHONPATH=tests uv run --locked --extra plot python -m experiments.compare
-```
-
-- Feedback magnitude and phase (`experiments/plots/feedback.png`) shows all passing designs.
-  Magnitudes are relative to each design's 20 Hz value. Phase includes delay.
-- Loop gain (`experiments/plots/loop-gain.png`) highlights the best **minimum** loop gain
-  per family, not the lowest distortion. The lower plot takes the minimum over
-  20 Hz–20 kHz at each duty. Both winners and five references are rechecked
-  adaptively with 1,500 base harmonics and 2,048 audio frequencies.
-- Screen results by order (`experiments/plots/by-order.png`) includes the higher-resolution retries.
-
-The estimated loop magnitude is `abs(loop.response(f)) * dc_gain`, without
-aliasing correction. The [references](putzeys-validation.md) retain their
-own plants and delays. They are model comparisons, not hardware measurements
-or entries subject to the same design constraints.

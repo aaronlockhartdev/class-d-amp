@@ -2,11 +2,17 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from reference_loops import AES_FIRST, AES_SECOND, NCORE, fixture_loop, reconstructed
 from scipy.linalg import expm
 from test_adaptive import resonant_loop
 from test_simulator import DELAY, DENOMINATOR, NUMERATOR
 
+from experiments.reference_loops import (
+    AES_FIRST,
+    AES_SECOND,
+    NCORE,
+    fixture_loop,
+    reconstructed,
+)
 from socd.sim import SolverOptions, SolveStatus, StabilityStatus
 
 BAND = (1e3, 1e6)

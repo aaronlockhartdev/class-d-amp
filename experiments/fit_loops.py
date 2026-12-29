@@ -1,10 +1,11 @@
-"""Reproduce the fitted test fixtures: uv run --no-project --with scipy python tests/fit_loops.py"""
+"""Reproduce the fitted test fixtures: uv run --locked python -m experiments.fit_loops"""
 
 from pathlib import Path
 
 import numpy as np
 from numpy.polynomial.polynomial import polyval
-from reference_loops import reconstructed
+
+from experiments.reference_loops import reconstructed
 
 
 def samples(name):

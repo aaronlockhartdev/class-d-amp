@@ -1,0 +1,159 @@
+# Optimizer API: socd.opt
+
+Import the names below from `socd.opt`. The `opt` extra supplies search
+algorithms. Evaluating a design space and reading a saved run don't require
+the algorithms. For a worked example, start with [First controller search](first-search.md).
+
+## Range and roots
+
+`Range(low, high, name=None)` gives one variable finite, increasing bounds.
+A number fixes a value. Reuse a range **object** or a name (a Python
+identifier) to tie parameters. Two separate unnamed ranges with equal
+bounds vary independently. Shared bounds and mappings must agree.
+
+| Constructor | Meaning |
+| --- | --- |
+| `RealPole(frequency)`, `RealZero(frequency)` | One root. Use a fixed 0 for an origin root. |
+| `ComplexPolePair(frequency, q)`, `ComplexZeroPair(frequency, q)` | Conjugate pair with positive natural frequency and Q strictly above 0.5. |
+
+All accept `right_half_plane=True` as a keyword for nonzero roots.
+Frequencies in the optimizer are **Hz**, unlike the rad/s roots supplied
+to `Loop.from_zpk`. Variable frequencies and Q use positive log scales.
+Gains and link rates use a symmetric sinh mapping if the bounds are
+opposites, otherwise linear.
+
+```python
+from socd.opt import Architecture, ComplexPolePair, ComplexZeroPair, Controller, Range
+
+corner = Range(10e3, 40e3, "corner_hz")
+path = Controller(poles=[ComplexPolePair(corner, 2.)],
+                  zeros=[ComplexZeroPair(corner, 1.)])
+space = Architecture.from_paths(path)
+assert space.dimension == 1
+assert space.values([[.5]])["corner_hz"].item() == 20000
+```
+
+## Controller and Architecture
+
+`Controller(*, poles, zeros=(), gain=1., sensor="voltage", taps=(), reference=None)`
+describes one proper path. A pair counts twice; there must be at least as
+many poles as zeros. `gain` multiplies normalized factors. Use `poles=[]`
+for a static path.
+
+- `sensor`: capacitor `"voltage"`, inductor `"current"` or `"bridge"`.
+  Distinct extra sensors in `taps` get adjustable weights into the same
+  states and a direct weight. Separate controllers have separate states.
+- `reference`: `"error"` drives the controller with sensor error,
+  `"comparator"` injects the reference at the comparator, `"none"`
+  contributes no reference. The default is error for a path with an
+  origin pole, otherwise comparator for the first path and none for others.
+  For a leaky integrator choose error explicitly.
+
+| Constructor | Scope |
+| --- | --- |
+| `Architecture.from_paths(*controllers, links=())` | Sum the paths around one LC plant. Each link is a pair of zero-based controller state indices, source then destination. [Link details](optimization.md#controller-state-links). |
+| `Architecture.transfer(controller)` | Treat one complete transfer as feedback, using the plant delay but no LC or load. Supply the default sensor and no taps. |
+| `Architecture(feedback)` | Parse a [benchmark shorthand](optimization.md#free-pole-zero-and-sensor-structures) string. |
+| `Architecture.voltage_structures(order, integrators=True)` | Enumerate proper voltage path structures by root count. |
+| `Space(order, feedback="voltage")` | Restricted benchmark cascade with `"voltage"` or `"mixed"` sensing. See [bounds](optimization.md#design-space). |
+
+Both space types expose `order`, `dimension` and `feedback`. Order includes
+the two plant states unless using `transfer`. `Space` and shorthand
+architectures accept total orders 3–12.
+`Architecture.describe()` lists the signal routing, fixed values and
+coordinate mappings. The following methods use unit coordinates in [0, 1]:
+
+| Method | Result |
+| --- | --- |
+| `sobol(power, seed)` | Scrambled samples of shape `(2**power, dimension)`. |
+| `values(points)` | Physical parameters keyed by name, one array per coordinate. Pass a matrix even for a single design. |
+| `decode(points, plant=Plant())` | Batched feedback `Loop`. This projection excludes the external input. |
+| `amplifier(point, plant=Plant())` | Driven test `Amplifier` from **one** coordinate vector. Use it to check reference-driven integrators. |
+
+## Problem
+
+`Problem(space, objectives, requirements=Requirements(), measurements=Measurements(), plants=(Plant(),))`
+binds the design variables to a nonempty list of distinct objective metrics
+and at least one plant. The first plant is nominal.
+
+- `Plant(load_ohm=4., inductance_h=30e-6, capacitance_f=680e-9, delay_s=150e-9)`.
+  Each instance represents one complete load, filter and delay combination.
+- `Requirements(...)` sets [hard constraints and analysis ranges](optimization.md#requirements).
+- `Measurements(...)` sets `thd` pairs of (Hz, peak modulation), `imd_tones`
+  in Hz, `imd_levels` per tone, `bandwidth_hz`, `thd_target_db` and
+  `imd_target_db`. [Default stimuli](optimization.md#what-passes).
+  Both configuration classes take keyword arguments.
+- `Objective(metric, best, reference)` scales `best` to 0 and `reference`
+  to 1. Lower scaled scores win. To maximize `audio_gain_db`, for example,
+  set `best=65, reference=15`. `problem.scales` maps each metric to its endpoints.
+
+`problem.evaluate(points, *, mode="screen", options=DEFAULT_OPTIONS)`
+returns an `Evaluation`. Use `mode="adaptive"` to refine. Default search
+options use CPU, a 10 kHz–1 MHz search band and a CUDA workspace setting
+of 512 MiB. Pass [SolverOptions](api.md#numerical-options) with stability enabled.
+
+The lower-level `evaluate(space, points, *, plants, requirements, mode, options,
+measurements, objectives)` accepts the same defaults. Omitting `objectives`
+returns the [benchmark metrics](optimization.md#what-passes) before projection.
+
+### Evaluation
+
+Fields are dictionaries of arrays, one value per input row.
+
+| Field | Contents |
+| --- | --- |
+| `objectives` | Chosen metrics in physical units, before scaling. `distortion_db` combines THD and IMD; `audio_gain_db` is minimum normal-range loop gain. |
+| `constraints` | Every value must be finite and ≤ 0. A true failure flag violates a constraint. |
+| `diagnostics` | Includes `idle_hz`, `normal_max_radius`, `stable_modulation`, `first_instability_duty` and competitor flags. With explicit objectives, also includes the underlying measurements. |
+
+`stable` checks coverage and confirmed local stability in the required
+range. `feasible` additionally requires all constraints, including the
+radius ceiling, and finite objectives. `retry` identifies rows where only
+the resolution check failed among the constraints. Multiple plants use
+worst-case scores and constraints, with `idle_spread_hz` available for two
+or more plants. [Interpret results](results.md).
+
+## Study
+
+`Study(problem, methods=("nsga2",), seeds=(229,), budgets=(512,), population=64,
+verify=0, simulate=0, options=DEFAULT_OPTIONS)`
+
+- `methods`: distinct names from `sobol`, `nsga2`, `nsga3`, `moead`, `gde3`, `cmaes`.
+  Seeds are distinct nonnegative integers. `jobs` maps job IDs to method/seed pairs.
+- `population`: power of two ≥ 16. `budgets`: strictly increasing positive
+  multiples of population. `evaluations` is the last budget times the job count.
+- `verify`: maximum adaptive rechecks per job per budget. `simulate`: maximum
+  switching checks of adaptive passes, between 0 and `verify`. Neither
+  counts against the screen budget.
+
+`study.run(directory, *, backend=None, workers=None, progress=None)` creates a
+**new** directory and returns a `Run` after completion. The backend override
+takes precedence over `options.backend`. CPU requires one worker; CUDA
+defaults to four. A callable `progress(run)` gets updates as each job
+advances. Use a local filesystem supporting POSIX advisory locks.
+
+## Run
+
+`Run.open(directory)` reads a saved Study without executing its Python file.
+Keep the entire directory. `run.path` and `run.study` identify the saved plan.
+
+| Method | Returns |
+| --- | --- |
+| `status()` | Dictionary with `state` (running, stopped or complete), `evaluations`, `total` and per-job `jobs`. |
+| `resume(*, workers=None, progress=None)` | Same Run after finishing pending work. Requires the search dependencies and an exclusive writer lock. |
+| `summary()`, `history()` | Lists of dictionaries with **string** values, per budget and per generation respectively. History is published at budget boundaries. |
+| `pareto()` | Latest nondominated screen candidates for each job, not one combined front. |
+| `finalists()` | Switching-tested candidates from all checkpoints, including failed tests. Empty if no tests ran. |
+| `candidate(key)` | One stored candidate by the exact ID from a report or a screen ID `method-seed:generation:row` (one-based generation, zero-based row). |
+
+## Candidate
+
+`id` identifies the saved row. `coordinates` contains the unit vector,
+`parameters` its physical values and `metrics` the estimated objective values.
+`switching` is a tuple of CSV records by plant, empty for screen IDs.
+Use the finalist ID for switching data even if a screen row has the same
+coordinates.
+
+`candidate.amplifier(plant=0)` and `candidate.loop(plant=0)` reconstruct a
+model without simulating it. The index refers to `run.study.problem.plants`.
+[Example: recheck a finalist](first-search.md#4-check-the-same-design-in-the-simulator).

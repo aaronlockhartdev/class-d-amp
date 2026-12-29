@@ -70,7 +70,7 @@ searches on a CUDA host add `--backend cuda` (four workers by default). Reduce
 options but can resume with fewer workers. Use a local filesystem on Linux or
 macOS: the writer holds an advisory lock, so a second resume cannot write at once.
 For remote jobs, run the same commands over SSH on the compute host, for example
-`ssh shiro 'cd /path/to/project && .venv/bin/socd opt status runs/lead'`.
+`ssh compute-host 'cd /path/to/project && .venv/bin/socd opt status runs/lead'`.
 
 Progress counts saved screen evaluations, not jobs. A run can still be checking
 a candidate at 100%. The displayed ETA extrapolates recent screening throughput;

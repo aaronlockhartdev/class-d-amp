@@ -2,9 +2,15 @@ import unittest
 from dataclasses import replace
 
 import numpy as np
-from reference_loops import AES_FIRST, AES_SECOND, NCORE, fixture_loop, reconstructed
-from test_putzeys import figure2
 
+from experiments.reference_loops import (
+    AES_FIRST,
+    AES_SECOND,
+    NCORE,
+    figure2,
+    fixture_loop,
+    reconstructed,
+)
 from socd.sim import SolverOptions, TransientStatus
 
 RC = fixture_loop([1], [1, 10e-6], 1e-6)

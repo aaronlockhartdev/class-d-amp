@@ -4,6 +4,19 @@ import numpy as np
 from numpy.polynomial import Polynomial
 
 
+def figure2(load_ohms):
+    s = Polynomial([0, 1])
+    # Y_feedback = 1/8k2 + 1/(680 + 1k + 1/(s*330p)) = y/a.
+    a = 1 + s * 330e-12 * (680 + 1e3)
+    y = a / 8.2e3 + s * 330e-12
+    y_input = 1 / 1.8e3 + s * 2.2e-9
+    z = y + a * y_input
+    # Both feedback branches load the LC output node as well as setting Vcomp/Vout.
+    numerator = z - (1 + s * 330e-12 * 1e3) * y_input
+    denominator = z * (1 + s * 30e-6 * (1 / load_ohms + s * 680e-9)) + s * 30e-6 * y * y_input
+    return numerator, denominator
+
+
 def philips_ucd():
     """US 7,113,038 B2, Fig. 2, cols. 3–6: the patent's separate H and G blocks."""
     s = Polynomial([0, 1])

@@ -1,19 +1,19 @@
-"""Compare the seeded Sobol screen with the reference models. Run with PYTHONPATH=tests."""
+"""Compare the seeded Sobol screen with the reference models."""
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 from matplotlib import pyplot as plt
-from reference_loops import (
+
+from experiments.reference_loops import (
     AES_FIRST,
     AES_SECOND,
     NCORE,
+    figure2,
     fixture_loop,
     philips_ucd,
     reconstructed,
 )
-from test_putzeys import figure2
-
 from socd.opt import DEFAULT_OPTIONS, Requirements, Space, evaluate
 
 # Reproduce the original all-duty stability comparison.
@@ -132,7 +132,7 @@ def main():
     for _, values, _ in populations:
         mag.semilogx(FREQ, (20*np.log10(abs(values/values[:, :1]))).T, color="#8a9fb5", alpha=.08, lw=.6)
         phase.semilogx(FREQ, np.rad2deg(np.unwrap(np.angle(values))).T, color="#8a9fb5", alpha=.08, lw=.6)
-    samples = np.loadtxt(Path(__file__).parents[1]/"tests/data/loop_db.csv", delimiter=",", skiprows=1).T
+    samples = np.loadtxt(Path(__file__).with_name("data")/"loop_db.csv", delimiter=",", skiprows=1).T
     references = []
     print("Model                          Idle fs   Floor0   20kHz   Floor    max ρ")
     for j, ((label, loop), color) in enumerate(zip(models, COLORS, strict=True)):

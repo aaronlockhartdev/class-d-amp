@@ -1,6 +1,6 @@
-# API reference
+# Simulator API: socd.sim
 
-Import all names below from `socd`. Frequencies are in Hz, delays and decay
+Import the simulation types below from `socd.sim`. Frequencies are in Hz, delays and decay
 times in seconds, phases in radians. The two switching levels are −1 and +1.
 
 ## Loop

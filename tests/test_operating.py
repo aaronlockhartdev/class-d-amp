@@ -2,9 +2,9 @@ import unittest
 from dataclasses import replace
 
 import numpy as np
-from reference_loops import NCORE, direct_input
 from test_transient import free_multipliers
 
+from experiments.reference_loops import NCORE, direct_input
 from socd.sim import Amplifier, Outcome, SolverOptions, TransientStatus
 
 

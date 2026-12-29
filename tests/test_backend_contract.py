@@ -5,18 +5,19 @@ from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
-from reference_loops import (
+from test_adaptive import resonant_loop
+from test_putzeys import periodic_voltage
+from test_simulator import DELAY, DENOMINATOR, LOOP, NUMERATOR
+
+from experiments.reference_loops import (
     NCORE,
     cascade,
     direct_input,
+    figure2,
     fixture_loop,
     philips_ucd,
     reconstructed,
 )
-from test_adaptive import resonant_loop
-from test_putzeys import figure2, periodic_voltage
-from test_simulator import DELAY, DENOMINATOR, LOOP, NUMERATOR
-
 from socd.sim import Amplifier, Loop, SolverOptions, SolveStatus, StabilityStatus
 
 

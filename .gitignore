@@ -48,6 +48,8 @@ Temporary Items
 
 # End of https://www.toptal.com/developers/gitignore/api/macos
 
-dist
+# Local tooling and generated study output
+.ruff_cache/
+.pytest_cache/
 runs/
 __marimo__/

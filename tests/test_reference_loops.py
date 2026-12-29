@@ -3,10 +3,12 @@
 import unittest
 
 import numpy as np
-from fit_loops import MAG, errors
 from numpy.polynomial import Polynomial
 from numpy.polynomial.polynomial import polyval
-from reference_loops import (
+from test_putzeys import BAND, periodic_voltage
+
+from experiments.fit_loops import MAG, errors
+from experiments.reference_loops import (
     AES_FIRST,
     AES_SECOND,
     NCORE,
@@ -14,8 +16,6 @@ from reference_loops import (
     philips_ucd,
     reconstructed,
 )
-from test_putzeys import BAND, periodic_voltage
-
 from socd.sim import SolverOptions, SolveStatus
 
 

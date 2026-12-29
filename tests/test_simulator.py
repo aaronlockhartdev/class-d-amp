@@ -1,8 +1,8 @@
 import unittest
 
 import numpy as np
-from reference_loops import fixture_loop
 
+from experiments.reference_loops import fixture_loop
 from socd.sim import Loop, SolverOptions, SolveStatus, StabilityStatus
 
 # LC filter and fbn_example from ac7bc18:JupyterLab/linear_func.ipynb.

@@ -1,6 +1,6 @@
 # Compute backends
 
-CPU is the default. Import `SolverOptions` from `socd` and pass it to each
+CPU is the default. Import `SolverOptions` from `socd.sim` and pass it to each
 analysis that needs different settings. [Transients and recovery](transients.md) and
 [switched THD and IMD measurements](distortion.md) require CPU. Analytical
 distortion estimates run on the host from either backend's characterization.
@@ -181,7 +181,7 @@ and keep numerical convergence separate from waveform validity and stability.
 ## Measuring end-to-end throughput
 
 From a checkout with the CUDA extra installed, run this with
-`PYTHONPATH=tests uv run --locked --extra cuda python`. It varies poles, zeros
+`uv run --locked --extra cuda python`. It varies poles, zeros
 and delay for each row and includes both resolutions, transfers, branch
 linking and summary metrics. Initial JIT compilation is excluded.
 
@@ -190,7 +190,7 @@ from statistics import median
 from timeit import repeat
 
 import numpy as np
-from reference_loops import AES_SECOND, fixture_loop, reconstructed
+from experiments.reference_loops import AES_SECOND, fixture_loop, reconstructed
 from socd.sim import Loop, SolverOptions
 
 x = np.linspace(-1, 1, 128)

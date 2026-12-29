@@ -4,7 +4,7 @@ Reference: Bruno Putzeys, [*Globally Modulated Self-Oscillating Amplifier with I
 
 ## Figure 2: phase-shift controlled loop
 
-The test fixture (`tests/test_putzeys.py`) derives the transfer function from the printed components, including both feedback branches loading the LC filter and the low-impedance input termination. At 50% duty, one harmonic is the classical phase criterion (§4.3).
+The fixture in `experiments/reference_loops.py` derives the transfer function from the printed components, including both feedback branches loading the LC filter and the low-impedance input termination. At 50% duty, one harmonic is the classical phase criterion (§4.3).
 
 | 4 Ω, 50% duty | Classical | Harmonic |
 |---|---:|---:|
@@ -35,7 +35,7 @@ the refined return map reproduce 250 kHz at idle.
 
 ## Higher-order reconstructions
 
-The reference loops (`tests/reference_loops.py`) fit **published model plots**, not bench data. They are useful for testing the solver against sharp phase changes and multiple modes. They are not unique identifications of the amplifiers. The AES paper describes the prototypes in §6 and explicitly omits design details in §9.
+The reference loops (`experiments/reference_loops.py`) fit **published model plots**, not bench data. They are useful for testing the solver against sharp phase changes and multiple modes. They are not unique identifications of the amplifiers. The AES paper describes the prototypes in §6 and explicitly omits design details in §9.
 
 | Model | Order | Effective delay | Predicted idle | Loop magnitude RMS¹ | Idle phase RMS |
 |---|---:|---:|---:|---:|---:|
@@ -50,24 +50,22 @@ The reference loops (`tests/reference_loops.py`) fit **published model plots**, 
 From the repository root:
 
 ```sh
-uv run --no-project --with scipy python tests/fit_loops.py
+uv run --locked python -m experiments.fit_loops
 uv run --locked python -W error -m unittest discover -s tests
 ```
 
-The fit script (`tests/fit_loops.py`) prints parameters without overwriting fixtures. To try a circuit directly:
+The fit script (`experiments/fit_loops.py`) prints parameters without overwriting fixtures. To try a circuit directly:
 
-```sh
-PYTHONPATH=tests uv run --locked python - <<'PY'
-from reference_loops import AES_SECOND, fixture_loop, reconstructed
+```python
+from experiments.reference_loops import AES_SECOND, fixture_loop, reconstructed
 from socd.sim import SolverOptions
 
 loop = fixture_loop(*reconstructed(AES_SECOND))
 r, = loop.solve([0.1, 0.2, 0.3, 0.5], options=SolverOptions(harmonics=400)).branches
 print((r.frequency_hz / 1000).round(1))  # 315.1, 484.2, 583.6, 654.0 kHz
-PY
 ```
 
-- CSV samples (`tests/data/`) are approximate readings from the embedded plot images. Map the horizontal plot edges logarithmically from 1 kHz to 1 MHz. The magnitude axes run from −20 to 80 dB (AES) or −20 to 70 dB (Ncore); phase runs from −100° to 200°. Sample near the middle of the trace, avoiding grid lines. Decimal places preserve the digitization, not measurement accuracy.
+- CSV samples (`experiments/data/`) are approximate readings from the embedded plot images. Map the horizontal plot edges logarithmically from 1 kHz to 1 MHz. The magnitude axes run from −20 to 80 dB (AES) or −20 to 70 dB (Ncore); phase runs from −100° to 200°. Sample near the middle of the trace, avoiding grid lines. Decimal places preserve the digitization, not measurement accuracy.
 - Fit the magnitude **shape** (remove the mean dB offset) and the phase of the 200-term switching-edge sum, not the phase of the fundamental. Use the solid curve for idle. For AES also use the high-frequency part of the 10% duty trace to help distinguish delay from high-frequency poles. The residual scales are 0.2 dB, 1° and 0.5° respectively, chosen for weighting, not confidence intervals.
 - Use two pole pairs, one zero pair, a real zero, a real pole and a pure delay. AES prototype 2 adds a second real pole. The local least-squares fit uses log parameters and assumes minimum-phase zeros. The feedback path has unit DC gain because the comparator voltage scale is unknown. The fitted 5.78 MHz pole is above the plotted band and trades off with delay; neither should be taken as a recovered component value.
 

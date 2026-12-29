@@ -1,4 +1,4 @@
-"""Fixed fallback experiment. Run with uv run --locked python tests/explore_recovery.py."""
+"""Fixed fallback experiment. Run with uv run --locked python -m experiments.explore_recovery."""
 import csv
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -7,9 +7,9 @@ from itertools import product, repeat
 
 import numpy as np
 from numpy.polynomial import Polynomial
-from reference_loops import AES_FIRST, AES_SECOND, NCORE, reconstructed
 from scipy.signal import place_poles, tf2ss
 
+from experiments.reference_loops import AES_FIRST, AES_SECOND, NCORE, reconstructed
 from socd.sim import Amplifier, TransientStatus
 
 # Relative L, C, load and delay. Assume 4 ohms at the fitted LC operating point.

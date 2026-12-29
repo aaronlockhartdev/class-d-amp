@@ -2,20 +2,20 @@ import unittest
 from dataclasses import replace
 
 import numpy as np
-from reference_loops import (
+from scipy.integrate import solve_ivp
+from scipy.signal import tf2ss
+from test_stability import perturbed_radius
+
+from experiments.reference_loops import (
     AES_FIRST,
     AES_SECOND,
     NCORE,
     cascade,
+    figure2,
     fixture_loop,
     philips_ucd,
     reconstructed,
 )
-from scipy.integrate import solve_ivp
-from scipy.signal import tf2ss
-from test_putzeys import figure2
-from test_stability import perturbed_radius
-
 from socd.sim import Amplifier, Loop, SolverOptions, SolveStatus, TransientStatus
 
 
