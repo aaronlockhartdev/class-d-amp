@@ -25,6 +25,87 @@ Run these modules from the repository root. They use the shared models in
 The research runners below have their own checkpoint formats. Use a dedicated
 output directory rather than mixing them with `socd opt` studies.
 
+## How much does the search representation matter?
+
+[representations.py](representations.py) varies the search space, keeping the
+[problem](convergence.py) fixed. Each cell gets **512 screen evaluations**
+(NSGA-II, 32 × 16), seeds 941–945, with up to eight candidates spread over
+its estimated Pareto front. Each candidate gets an adaptive recheck at 1,500
+harmonics. Every survivor gets all six switching tests. These are equal
+**evaluation** budgets, not equal wall time: state-space controllers can cost
+more per evaluation, and some searches don't find eight distinct finalists.
+
+```sh
+uv run --locked --extra opt --extra plot --extra cuda python -m experiments.representations runs/reps --backend cuda --plot
+# Add --resume after interruption. Rebuild tables and plots from complete runs:
+uv run --locked --extra opt --extra plot python -m experiments.representations runs/reps --report-only --plot
+```
+
+The [135 search summaries](data/representations.csv) include empty runs.
+The [535 shortlisted designs](data/representation-finalists.csv.gz) include
+coordinates, adaptive results and switching outcomes. Of 69,120 evaluations,
+30,094 passed screening. Seven shortlisted designs failed adaptive checks;
+527 of 528 switching tests passed the carrier and rate checks. `status=ok`
+does **not** mean the distortion targets were met or the design recovered
+from clipping.
+
+The table reports **median verified hypervolume / seeds meeting both distortion
+targets out of five**. Each front uses switching THD and IMD, not their
+estimates, and the adaptive minimum audio loop gain over 10–90% duty.
+The score is `max(THD_dB + 110, IMD_dB + 115)`; zero or less meets both
+targets. Scale distortion from −40 to +50 dB and gain from 65 to 15 dB.
+An empty front contributes zero; a design beating the normalization bounds
+can contribute more than one. The plant is 30 µH, 680 nF, 4 Ω, 150 ns.
+Order includes both LC states except in the last row.
+
+| Representation | Order 3 | Order 6 | Order 10 |
+|---|---:|---:|---:|
+| Paired poles and zeros (`Space`) | .130 / 0 | .356 / 2 | .469 / 5 |
+| Independent roots, log frequency | .130 / 0 | .541 / 5 | .000 / 0 |
+| Same bounds and initial draws, linear frequency | .130 / 0 | .124 / 0 | .089 / 0 |
+| Independent, all frequencies 1 kHz–4 MHz | .130 / 0 | .298 / 2 | .000 / 1 |
+| Last real pole at zero | .000 / 0 | .677 / 4 | .174 / 1 |
+| Last real pole at 1 Hz–1 kHz | .000 / 0 | .708 / 4 | .000 / 0 |
+| Separate inductor-current path | .130 / 0 | .640 / 5 | .259 / 1 |
+| Current taps and coupled controller states | .131 / 0 | .101 / 1 | .000 / 0 |
+| **Mathematical benchmark: no fixed LC** | .268 / 2 | .273 / 0 | .021 / 0 |
+
+![Verified hypervolume by seed and order](plots/representations.png)
+
+Only the log/linear pair isolates a coordinate mapping. Other rows vary
+bounds, allowed dynamics or dimension too. The integrators use error feedback;
+at order 3 they replace the only lead pole. The separate current path uses
+one real pole and zero taken from the voltage controller, or a static weight
+at order 3. The coupled model injects current into the controller states and
+links the first and last states. The mathematical benchmark frees the LC pole
+pair, retaining relative degree two and the delay. It tests a class of complete
+feedback functions, not an amplifier with a buildable output filter.
+
+![Switching distortion against loop gain on the fixed LC plant](plots/fronts.png)
+
+**Repeatability and upside differed.** At order 6, leaky and ideal integrators
+led by median volume, while independent log frequencies and a separate current
+path met the distortion targets in all five searches. At order 10, paired roots
+met them in all five. Broad bounds produced valid switching results in only
+two searches, but seed 943 supplied the entire pooled order-10 front. That
+makes broad exploration worth preserving alongside a constrained search, not
+a reliable replacement for it.
+
+For example, order 10 / `broad` / seed 943 / candidate 3 gave −146.58 dB THD,
+−150.97 dB IMD and 86.21 dB minimum loop gain. The worst values held within
+0.001 dB at 16 and 32 periods and with matrix propagation at 16 periods.
+A 3,000-harmonic recheck (161 initial duty points, 192 waveform points,
+4,096 audio samples) found 349 stable samples over 10–90% duty, maximum
+radius 0.910. It also found a stable 16.4 kHz mode alongside the intended
+473.5 kHz mode. Both overload polarities led to that slower mode. The test
+reference response varied by about 15 dB across the audio band; these
+measurements match output amplitudes separately, not a flat input response.
+
+Of 479 valid fixed-LC finalists, 87 met both targets. All 87 started correctly,
+but **none recovered from either clip polarity within the test window**.
+Recovery was recorded, not optimized. These are ideal switching simulations
+at one load, not hardware predictions, a robustness study or performance limits.
+
 ## Convergence on a fixed plant
 
 ```sh
