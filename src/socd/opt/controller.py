@@ -15,10 +15,13 @@ class Range:
     low: float
     high: float
     name: str | None = None
+    linear: bool = False
 
     def __post_init__(self):
         if not (_finite(self.low) and _finite(self.high) and self.low < self.high):
             raise ValueError("expected increasing finite bounds")
+        if not isinstance(self.linear, bool):
+            raise TypeError("linear must be a boolean")
         if self.name is not None and (not isinstance(self.name, str) or not self.name.isidentifier()):
             raise ValueError("use a Python identifier as the parameter name")
 
@@ -122,6 +125,8 @@ def layout(paths, links):
             continue
         # Keep unnamed ranges alive until the full layout is bound, including generated taps.
         key = value.name or identities.setdefault(id(value), label)
+        if value.linear:
+            kind = "linear"
         if varying.setdefault(key, (value, kind)) != (value, kind):
             raise ValueError(f"inconsistent bounds or mapping for {key}")
         slots.append(key)
@@ -132,7 +137,7 @@ def physical(x, bounds, kind):
     lo, hi = bounds.low, bounds.high
     if kind == "log":
         return lo * (hi / lo)**x
-    if lo == -hi:
+    if lo == -hi and kind != "linear":
         k = 12 if kind == "rate" else 6
         return hi * np.sinh(k*(2*x-1))/np.sinh(float(k))
     return lo + (hi-lo)*x

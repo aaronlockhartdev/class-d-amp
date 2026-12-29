@@ -8,6 +8,8 @@ from pathlib import Path
 import moocore
 import numpy as np
 
+from socd._files import output as artifact
+from socd._files import run_directory
 from socd.opt import (
     DEFAULT_OPTIONS,
     Architecture,
@@ -28,17 +30,6 @@ ORDERS = (3, 6, 10)
 SEEDS = (941, 942, 943, 944, 945)
 FAMILIES = ('constrained', 'independent', 'linear', 'broad', 'transfer', 'ideal', 'leaky', 'current', 'coupled')
 POPULATION, GENERATIONS, VERIFY = 32, 16, 8
-
-
-class LinearFrequency(Architecture):
-    """Same physical bounds and Sobol draws, only the frequency mapping changes."""
-    def values(self, points):
-        points = np.asarray(points)
-        values = super().values(points)
-        for i, (name, bounds, _) in enumerate(self.parameters):
-            if name.endswith('.hz'):
-                values[name] = bounds.low + (bounds.high-bounds.low)*points[:, i]
-        return values
 
 
 def space(order, family):
@@ -77,8 +68,10 @@ def space(order, family):
         links = [(0, order-3), (order-3, 0)] if order > 3 else [(0, 0)]
         voltage = Controller(poles=poles, zeros=zeros, taps=('current',), reference='comparator')
         return Architecture.from_paths(voltage, links=links)
-    cls = LinearFrequency if family == 'linear' else Architecture
-    return cls.from_paths(Controller(poles=poles, zeros=zeros, reference='comparator'))
+    if family == 'linear':
+        poles, zeros = ([replace(r, frequency=replace(r.frequency, linear=True)) for r in roots]
+                        for roots in (poles, zeros))
+    return Architecture.from_paths(Controller(poles=poles, zeros=zeros, reference='comparator'))
 
 
 def finalists(root, row):
@@ -90,11 +83,11 @@ def finalists(root, row):
     problem = study(n)
     checks = {}
     if int(row['simulated']):
-        with (directory / f'switching-{GENERATIONS}-{VERIFY}-{VERIFY}.csv').open() as file:
+        with (directory / 'switching' / f'{GENERATIONS:06d}.csv').open() as file:
             checks = {int(r['candidate']): r for r in csv.DictReader(file)}
     if len(checks) != int(row['passed']):
         raise ValueError('not all adaptive survivors have switching checks')
-    with np.load(directory / f'adaptive-{GENERATIONS}-{VERIFY}.npz') as data:
+    with np.load(directory / 'adaptive' / f'{GENERATIONS:06d}.npz') as data:
         for i, point in enumerate(data['points']):
             check = checks.get(i, {})
             status = check.get('status', 'rejected')
@@ -152,7 +145,10 @@ def report(root, orders=ORDERS, families=FAMILIES):
 
 def search(parser, args, orders=ORDERS, families=FAMILIES):
     workers = worker_count(parser, args)
-    args.directory.mkdir(parents=True, exist_ok=args.resume)
+    run_directory(args.directory, 'representations', {'backend': args.backend, 'orders': list(orders),
+                                                       'families': families, 'seeds': list(SEEDS),
+                                                       'population': POPULATION, 'generations': GENERATIONS,
+                                                       'adaptive': VERIFY}, resume=args.resume)
     options = replace(DEFAULT_OPTIONS, backend=args.backend)
 
     def run(job):
@@ -160,7 +156,7 @@ def search(parser, args, orders=ORDERS, families=FAMILIES):
         problem = replace(study(order), space=space(order, family))
         directory = args.directory / f'{order}-{family}-{seed}'
         result = optimize(directory, problem, 'nsga2', seed=seed, population=POPULATION, generations=GENERATIONS,
-                          verify=VERIFY, simulate=VERIFY, options=options, resume=args.resume)
+                          adaptive=VERIFY, switching=VERIFY, options=options, resume=args.resume)
         return dict(family=family, dimensions=problem.space.dimension, **result)
 
     jobs = [(n, f, s) for s in SEEDS for n in orders for f in families]
@@ -188,7 +184,8 @@ def plot(rows, path):
             ax.scatter(np.median(hv), i, marker='|', color=color, s=200, linewidths=2.5)
     axes[0].invert_yaxis()
     fig.supxlabel('Verified hypervolume (higher is better)   ·   dots: seeds, bars: medians   ·   * no fixed LC', fontsize=10)
-    fig.savefig(path, dpi=160)
+    with artifact(path, force=True) as temp:
+        fig.savefig(temp, dpi=160)
     plt.close(fig)
 
 
@@ -212,12 +209,13 @@ def plot_fronts(points, path):
            title='Fixed LC filter   ·   verified designs and per-order Pareto fronts')
     ax.grid(alpha=.15)
     ax.legend()
-    fig.savefig(path, dpi=160)
+    with artifact(path, force=True) as temp:
+        fig.savefig(temp, dpi=160)
     plt.close(fig)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--backend', choices=('cpu', 'cuda'), default='cpu')
     parser.add_argument('--workers', type=int)
     parser.add_argument('--resume', action='store_true')

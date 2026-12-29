@@ -40,7 +40,7 @@ def energy_meter():
 def populations(directory, order):
     for generation in (62, 63):
         for seed in range(229, 233):
-            path = directory / f'{order}-{seed}-nsga2' / f'{generation:06d}.npz'
+            path = directory / f'{order}-{seed}-nsga2' / f'screen/{generation+1:06d}.npz'
             with np.load(path, allow_pickle=False) as data:
                 points = data['points']
             yield points, _load(path, points)[0]
@@ -84,7 +84,7 @@ def live(problem, options, joules, counts):
             paths = timed(problem.space.order, options, workers, False, 128*4*len(seeds), joules, search)
             for seed, path in zip(seeds, paths, strict=True):
                 for generation in range(4):
-                    name = f'{generation:06d}.npz'
+                    name = f'screen/{generation+1:06d}.npz'
                     reference = Path(directory) / f'1-{seed}' / name
                     with np.load(reference, allow_pickle=False) as data:
                         x = data['points']

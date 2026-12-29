@@ -1,5 +1,5 @@
 """Typed and compact feedback paths over one shared LC, or an entire rational loop."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from scipy.stats import qmc
@@ -57,11 +57,10 @@ def _links(spec, n):
 @dataclass(frozen=True, init=False)
 class Architecture:
     """Typed controller paths and CLI shorthand compile to the same parameter slots."""
-    feedback: str
+    feedback: str = field(compare=False)
     paths: tuple[Controller, ...]
     links: tuple[tuple[int, int], ...]
     bare: bool
-    shorthand: bool
     _slots: tuple
     parameters: tuple
 
@@ -108,7 +107,6 @@ class Architecture:
         object.__setattr__(self, "paths", tuple(resolved))
         object.__setattr__(self, "links", links)
         object.__setattr__(self, "bare", bare)
-        object.__setattr__(self, "shorthand", label is not None and not bare)
         object.__setattr__(self, "_slots", slots)
         object.__setattr__(self, "parameters", parameters)
 
@@ -262,8 +260,8 @@ class Architecture:
         coords = self._coordinates(x)
         start = 0 if self.bare else 2
         for path in self.paths:
-            # Keep typed links attached to the same section when frequencies cross.
-            sort = self.shorthand or not (path.taps or self.links)
+            # Keep taps and links attached to the same section when frequencies cross.
+            sort = not (path.taps or self.links)
             p, kp = _factors(path.poles, coords, len(x), sort=sort)
             z, kz = _factors(path.zeros, coords, len(x), sort=sort)
             weight = kp/kz * next(coords)

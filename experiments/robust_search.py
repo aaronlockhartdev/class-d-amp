@@ -11,6 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
+from socd._files import output as artifact
+from socd._files import run_directory
 from socd.opt import Plant
 from socd.opt.benchmark import _csv
 from socd.opt.search import Search
@@ -46,7 +48,7 @@ def tune(parent):
     n, family, seed, index = identity(parent)
     model = space(int(n), family)
     problem = replace(study(int(n)), space=model, plants=TRAIN)
-    search = Search(model, 'nsga2', population=POPULATION, seed=int(seed), scales=problem.scales)
+    search = Search(problem, 'nsga2', population=POPULATION, seed=int(seed))
     center = np.array(json.loads(parent['coordinates']))
     # Give the lead pole extra travel to bring idle frequency back inside the band.
     radius = np.full(model.dimension, .06)
@@ -107,7 +109,8 @@ def plot(path, final):
            ylabel='Worst simulated distortion above target (dB)  ·  lower is better')
     ax.grid(alpha=.15)
     ax.legend(fontsize=9)
-    fig.savefig(path, dpi=160)
+    with artifact(path, force=True) as temp:
+        fig.savefig(temp, dpi=160)
     plt.close(fig)
 
 
@@ -140,7 +143,7 @@ def validate(root, rows, pool):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--plot', action='store_true')
     mode = parser.add_mutually_exclusive_group()
@@ -148,7 +151,7 @@ def main():
     mode.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
     root = args.directory
-    root.mkdir(parents=True, exist_ok=args.verify_only or args.archived)
+    run_directory(root, 'robust-search', {'archived': args.archived}, resume=args.verify_only)
     if args.archived:
         with (DATA/'robust-shortlist.csv').open() as file:
             rows = list(csv.DictReader(file))

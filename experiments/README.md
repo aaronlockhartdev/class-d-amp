@@ -22,12 +22,18 @@ Run these modules from the repository root. They use the shared models in
 - `uv run --locked python -m experiments.fit_loops` fits the [digitized curves](data/).
   See [reference validation](../docs/putzeys-validation.md) for provenance.
 - `uv run --locked --extra plot python -m experiments.compare` regenerates
-  [the figures](plots/) for the [feedback comparison](../docs/search-results.md).
+  copies of [the figures](plots/) under `runs/experiments/compare` for the [feedback comparison](../docs/search-results.md).
 - `experiments.explore_recovery` and `experiments.explore_tracking` reproduce
   the [recovery experiments](../docs/recovery-study.md).
 
 The research runners below have their own checkpoint formats. Use a dedicated
 output directory rather than mixing them with `socd opt` studies.
+Use `--out runs/experiments/<name>` for new outputs. Existing study folders
+passed to analysis scripts are inputs. For checkpointed searches use
+`--resume` with the original settings. Single-file exports such as
+`pilot_modes` and `clip_release` require `--force` to replace results.
+To vary a controller, budget or load interactively, start with the
+[marimo workbench](../docs/cli.md#interactive-experiments).
 
 ## How much does the search representation matter?
 
@@ -40,9 +46,9 @@ harmonics. Every survivor gets all six switching tests. These are equal
 more per evaluation, and some searches don't find eight distinct finalists.
 
 ```sh
-uv run --locked --extra opt --extra plot --extra cuda python -m experiments.representations runs/reps --backend cuda --plot
+uv run --locked --extra opt --extra plot --extra cuda python -m experiments.representations --out runs/experiments/reps --backend cuda --plot
 # Add --resume after interruption. Rebuild tables and plots from complete runs:
-uv run --locked --extra opt --extra plot python -m experiments.representations runs/reps --report-only --plot
+uv run --locked --extra opt --extra plot python -m experiments.representations --out runs/experiments/reps --report-only --plot
 ```
 
 The [135 search summaries](data/representations.csv) include empty runs.
@@ -186,9 +192,9 @@ simulated scores held at 16 and 32 periods. Don't infer a uniform error bound.
 
 ```sh
 # Regenerate seeds.csv and plots from the archive without simulating.
-uv run --locked --extra opt --extra plot python -m experiments.frontier runs/figures --archived --plot
-# Repeat all searches, or copy the representation run tree and add --resume.
-uv run --locked --extra opt --extra plot --extra cuda python -m experiments.frontier runs/frontier --backend cuda --plot
+uv run --locked --extra opt --extra plot python -m experiments.frontier --out runs/experiments/figures --archived --plot
+# Repeat all searches, then use --resume only on this frontier directory.
+uv run --locked --extra opt --extra plot --extra cuda python -m experiments.frontier --out runs/experiments/frontier --backend cuda --plot
 ```
 
 ## Do the nominal winners survive changes in load, filter and delay?
@@ -245,9 +251,9 @@ distortion nor high loop gain establishes a flat, protected amplifier.
 
 ```sh
 # Regenerate worst-case tables from data/robustness.csv.gz (no simulation).
-uv run --locked --extra opt python -m experiments.robustness runs/report --archived
-# Recompute off-nominal checks. Use a fresh directory; completed stages are reused.
-uv run --locked --extra opt --extra cuda python -m experiments.robustness runs/robust --backend cuda --workers 8
+uv run --locked --extra opt python -m experiments.robustness --out runs/experiments/report --archived
+# Recompute off-nominal checks. Add --resume to reuse matching stages.
+uv run --locked --extra opt --extra cuda python -m experiments.robustness --out runs/experiments/robust --backend cuda --workers 8
 ```
 
 ## Retuning orders 5–8 for joint corners
@@ -303,10 +309,10 @@ feedback designs, not flat-response, overload-protected hardware.
 
 ```sh
 # Rebuild worst.csv and the plot from robust-shortlist.csv and robust-checks.csv.gz.
-uv run --locked --extra opt --extra plot python -m experiments.robust_search runs/retuned-report --archived --plot
+uv run --locked --extra opt --extra plot python -m experiments.robust_search --out runs/experiments/retuned-report --archived --plot
 # Repeat the searches and checks locally, using a fresh directory.
 NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 \
-  uv run --locked --extra opt python -m experiments.robust_search runs/retuned --workers 12
+  uv run --locked --extra opt python -m experiments.robust_search --out runs/experiments/retuned --workers 12
 ```
 
 ## Retuning for loudspeaker loads
@@ -318,10 +324,10 @@ switching-frequency limit with an otherwise stable mode.
 
 ```sh
 # Rebuild the tables from the saved default run; no simulation.
-uv run --locked --extra opt python -m experiments.speakers runs/speaker-report --archived
+uv run --locked --extra opt python -m experiments.speakers --out runs/experiments/speaker-report --archived
 # Rerun, or change --ohms to e.g. 4 8 or a single 6. Use a new directory.
 NUMBA_NUM_THREADS=2 VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  uv run --locked --extra opt python -m experiments.speakers runs/speakers --ohms 2 4 8 --workers 6
+  uv run --locked --extra opt python -m experiments.speakers --out runs/experiments/speakers --ohms 2 4 8 --workers 6
 ```
 
 `--ohms` sets **nominal ratings**, not the minimum or maximum of an impedance
@@ -433,9 +439,9 @@ in 3.04–9.51 ms. Neither clip polarity recovered within 3 ms on any loaded
 test. The stored results retain the original timeouts.
 
 ```sh
-uv run --locked --extra opt python -m experiments.switching_range runs/range-report --archived
+uv run --locked --extra opt python -m experiments.switching_range --out runs/experiments/range-report --archived
 NUMBA_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  uv run --locked --extra opt python -m experiments.switching_range runs/range --ohms 2 4 8 --workers 8
+  uv run --locked --extra opt python -m experiments.switching_range --out runs/experiments/range --ohms 2 4 8 --workers 8
 ```
 
 ## What does supporting 2 Ω cost?
@@ -495,9 +501,9 @@ None of the 4,241 successful loaded switching measurements recovered from either
 clip polarity. These are synthetic impedances and idealized simulation results.
 
 ```sh
-uv run --locked --extra opt --extra plot python -m experiments.impedance runs/impedance-report --archived --plot
+uv run --locked --extra opt --extra plot python -m experiments.impedance --out runs/experiments/impedance-report --archived --plot
 NUMBA_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  uv run --locked --extra opt python -m experiments.impedance runs/impedance --workers 8
+  uv run --locked --extra opt python -m experiments.impedance --out runs/experiments/impedance --workers 8
 ```
 
 ## Global 4–8 Ω pilot and the cost of switching verification
@@ -562,18 +568,18 @@ processes. Validation now defaults to usable CPUs minus four, capped at 28.
 ```sh
 # Select the intended physical GPU by UUID on shared hosts.
 export NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-uv run --locked --extra opt --extra cuda python -m experiments.global_pilot runs/global --backend cuda
-uv run --locked --extra opt --extra cuda python -m experiments.pilot_validation runs/global --backend cuda
-uv run --locked --extra opt --extra cuda python -m experiments.pilot_fidelity runs/global --backend cuda
+uv run --locked --extra opt --extra cuda python -m experiments.global_pilot --out runs/experiments/global --backend cuda
+uv run --locked --extra opt --extra cuda python -m experiments.pilot_validation runs/experiments/global --backend cuda
+uv run --locked --extra opt --extra cuda python -m experiments.pilot_fidelity runs/experiments/global --backend cuda
 # Re-read the paired CSVs without simulating:
-uv run --locked --extra opt python -m experiments.pilot_fidelity runs/global --report-only
+uv run --locked --extra opt python -m experiments.pilot_fidelity runs/experiments/global --report-only
 ```
 
 ### Run the pilot as a pipeline
 
 ```sh
 # Set CUDA_VISIBLE_DEVICES to one free GPU UUID. Omit --gpu-streams for CPU only.
-uv run --locked --extra opt --extra cuda python -m experiments.pilot_execution runs/pipeline \
+uv run --locked --extra opt --extra cuda python -m experiments.pilot_execution --out runs/experiments/pipeline \
   --gpu-streams 4 --cpu-workers 28 --analysis-processes
 ```
 
@@ -620,7 +626,7 @@ the worst measured excess by at most 0.089 dB. The 81-duty scan selected
 ```sh
 # Pin one free 24 GiB GPU by UUID. Limit each of four CuPy pools to 4.5 GiB.
 CUPY_GPU_MEMORY_LIMIT=4831838208 uv run --locked --extra opt --extra cuda \
-  python -m experiments.pilot_execution runs/wide --wide \
+  python -m experiments.pilot_execution --out runs/experiments/wide --wide \
   --gpu-streams 4 --cpu-workers 28 --analysis-processes
 ```
 
@@ -654,7 +660,7 @@ context and memory pool; keep the default threads on memory-limited devices.
 ```sh
 # Use a completed global pilot directory on an otherwise idle GPU.
 export NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
-uv run --locked --extra opt --extra cuda python -m experiments.pilot_throughput runs/pipeline
+uv run --locked --extra opt --extra cuda python -m experiments.pilot_throughput runs/experiments/pipeline
 ```
 
 This replays the same four populations (two seeds × two methods) on all nine
@@ -694,9 +700,9 @@ not a speedup measurement for all 72 searches.
 
 ```sh
 export NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
-uv run --locked --extra opt python -m experiments.local_refinement runs/local
-uv run --locked --extra opt python -m experiments.local_refinement runs/promoted --promote
-uv run --locked --extra opt python -m experiments.pilot_modes runs/modes.csv
+uv run --locked --extra opt python -m experiments.local_refinement --out runs/experiments/local
+uv run --locked --extra opt python -m experiments.local_refinement --out runs/experiments/promoted --promote
+uv run --locked --extra opt python -m experiments.pilot_modes --out runs/experiments/modes.csv
 ```
 
 Six selected, qualified pilot parents (orders 6, 8 and 10) each got 128 trials
@@ -759,12 +765,12 @@ Use the thread limits above. For the archived run the searches and analytical
 checks used `--backend cuda` (add `--extra cuda`); switching ran on CPU.
 
 ```sh
-uv run --locked --extra opt python -m experiments.exchange runs/exchange
-uv run --locked --extra opt python -m experiments.recovery_search runs/recovery
+uv run --locked --extra opt python -m experiments.exchange --out runs/experiments/exchange
+uv run --locked --extra opt python -m experiments.recovery_search --out runs/experiments/recovery
 for arm in exchange recovery; do
-  uv run --locked --extra opt python -m experiments.exchange_validation runs/$arm
+  uv run --locked --extra opt python -m experiments.exchange_validation runs/experiments/$arm
 done
-uv run --locked --extra opt python -m experiments.clip_release runs/release.csv
+uv run --locked --extra opt python -m experiments.clip_release --out runs/experiments/release.csv
 ```
 
 ### Exchange limiting conditions rather than fixing the grid
@@ -868,7 +874,7 @@ for the existing recovery requirement.
 ### Finding a recovery loop inside the nominal controller
 
 ```sh
-uv run --locked --extra opt python -m experiments.decomposition runs/decomposition --workers 8
+uv run --locked --extra opt python -m experiments.decomposition --out runs/experiments/decomposition --workers 8
 ```
 
 `data/decomposition.csv` archives `summary.csv`. The input is the three
@@ -950,7 +956,7 @@ on precise open-loop precharge.
 ### Can feedback selection precede input synthesis?
 
 ```sh
-uv run --locked --extra opt python -m experiments.input_synthesis runs/input --workers 8
+uv run --locked --extra opt python -m experiments.input_synthesis --out runs/experiments/input --workers 8
 ```
 
 `data/input-feedback.csv` and `data/input-synthesis.csv` archive `feedback.csv`
@@ -1011,7 +1017,7 @@ concrete input path passes the driven tests and load audit.
 ### Is it worth driving individual controller states?
 
 ```sh
-uv run --locked --extra opt python -m experiments.distributed_input runs/taps --workers 8
+uv run --locked --extra opt python -m experiments.distributed_input --out runs/experiments/taps --workers 8
 ```
 
 `data/distributed-input.csv` and `data/input-crosses.csv` archive `summary.csv`
@@ -1071,11 +1077,11 @@ if fitting additional taps, check bypass gain and polarity separately.
 
 ```sh
 # First checkpoint on CPU. Use a new output directory.
-uv run --locked --extra opt python -m experiments.convergence pilot --budget 512
+uv run --locked --extra opt python -m experiments.convergence --out runs/experiments/pilot --budget 512
 # Full study on a CUDA machine. Add --resume after interruption.
-uv run --locked --extra opt --extra cuda python -m experiments.convergence runs --backend cuda
+uv run --locked --extra opt --extra cuda python -m experiments.convergence --out runs/experiments/convergence --backend cuda
 # Rebuild the reports from a run directory without simulating.
-uv run --locked --extra opt python -m experiments.convergence runs --report-only
+uv run --locked --extra opt python -m experiments.convergence --out runs/experiments/convergence --report-only
 ```
 
 Compare Sobol, NSGA-II, MOEA/D and CMA-ES at total orders 3, 6 and 10,
@@ -1129,20 +1135,18 @@ margins defined above; lower is better.
 
 ```sh
 # Rebuild metrics.csv and the figure from the published data. No simulation.
-mkdir -p runs/ranking
-gzip -dc experiments/data/ranking.csv.gz > runs/ranking/pairs.csv
-uv run --locked --extra opt --extra plot python -m experiments.ranking runs/ranking --plot
+mkdir -p runs/experiments/ranking
+gzip -dc experiments/data/ranking.csv.gz > runs/experiments/ranking/pairs.csv
+uv run --locked --extra opt --extra plot python -m experiments.ranking --out runs/experiments/ranking --plot
 
 # Or repeat the simulations from a complete convergence directory, in a new output directory.
 # Separate processes keep the CPU switching solvers independent. CUDA is for adaptive checks.
 OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt --extra cuda \
-  python -m experiments.ranking runs/recheck --runs runs --workers 10 --backend cuda
+  python -m experiments.ranking --out runs/experiments/recheck --runs runs/experiments/convergence --workers 10 --backend cuda
 ```
 
 The runner reads the 256 batches of 128 in each search, not just the last
-population. `index` is the zero-based position in that sequence. It skips
-completed per-search CSVs, so use a fresh output directory for a different
-study or solver. Of 2,231 distinct search/index records across both tests,
+population. `index` is the zero-based position in that sequence. Use `--resume` to skip completed per-search CSVs from the same source and backend. Of 2,231 distinct search/index records across both tests,
 all passed the switching signal checks. Adaptive checks at 1,500 harmonics
 rejected 45 below the idle frequency floor, all order-3 CMA-ES. We retained
 the failures in the file but excluded them from rankings.
@@ -1291,19 +1295,19 @@ On the fresh order-10 sample the median fell from 1,119 to 236 ms on shiro
 
 ### Reproduce from scratch
 
-Use fresh subdirectories. `runs` below is the original 32,768-screen
+Use fresh subdirectories. `runs/experiments/convergence` is the 32,768-screen
 convergence checkpoint tree. `--extract` only prepares inputs. The checks
-resume by skipping completed per-search CSVs. Limit CPU threads per process.
+skip completed per-search CSVs only with `--resume`. Limit CPU threads per process.
 
 ```sh
 export NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
-uv run --locked --extra opt --extra cuda python -m experiments.formulations audit/pilot --backend cuda
-uv run --locked --extra opt --extra cuda python -m experiments.stimuli audit/pilot --backend cuda --workers 10
-uv run --locked --extra opt python -m experiments.stimuli audit/late --extract runs
-uv run --locked --extra opt python -m experiments.stimuli audit/late --workers 10
-uv run --locked --extra opt python -m experiments.stimuli audit/holdout --holdout --extract runs
-uv run --locked --extra opt python -m experiments.stimuli audit/holdout --workers 10
-uv run --locked --extra opt python -m experiments.ablation_report audit
+uv run --locked --extra opt --extra cuda python -m experiments.formulations --out runs/experiments/audit/pilot --backend cuda
+uv run --locked --extra opt --extra cuda python -m experiments.stimuli runs/experiments/audit/pilot --backend cuda --workers 10
+uv run --locked --extra opt python -m experiments.stimuli runs/experiments/audit/late --extract runs/experiments/convergence
+uv run --locked --extra opt python -m experiments.stimuli runs/experiments/audit/late --workers 10
+uv run --locked --extra opt python -m experiments.stimuli runs/experiments/audit/holdout --holdout --extract runs/experiments/convergence
+uv run --locked --extra opt python -m experiments.stimuli runs/experiments/audit/holdout --workers 10
+uv run --locked --extra opt python -m experiments.ablation_report runs/experiments/audit
 ```
 
 ## GPU efficiency on shiro
@@ -1314,7 +1318,7 @@ thread with its own nonblocking CUDA stream, not a separate GPU context.
 
 ```sh
 export OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=8
-uv run --locked --extra opt --extra cuda python -m experiments.gpu_efficiency runs
+uv run --locked --extra opt --extra cuda python -m experiments.gpu_efficiency runs/experiments/convergence
 uv run --locked --extra opt --extra cuda python -m experiments.gpu_efficiency --live --order 10
 ```
 
@@ -1533,8 +1537,8 @@ uv run --locked --extra opt python -m experiments.slew_search
 # Regenerate the two datasets. The paths must be new. Omit --backend cuda
 # and --extra cuda for CPU. Shortlisted switching tests always run on CPU.
 export OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=2
-uv run --locked --extra opt --extra cuda python -m experiments.slew_search fresh.csv --run --backend cuda --workers 8
-uv run --locked --extra opt --extra cuda python -m experiments.slew_search retest.csv --retest fresh.csv --backend cuda --workers 8
+uv run --locked --extra opt --extra cuda python -m experiments.slew_search --out runs/experiments/fresh.csv --run --backend cuda --workers 8
+uv run --locked --extra opt --extra cuda python -m experiments.slew_search --out runs/experiments/retest.csv --retest runs/experiments/fresh.csv --backend cuda --workers 8
 ```
 
 Eight feedback families: restricted voltage at orders 6 and 10, mixed at

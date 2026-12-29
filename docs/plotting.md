@@ -52,5 +52,5 @@ and unconverged samples are marked on the frequency panel for a characterization
 `plot.compare({"A": first, "B": second})` overlays frequency, gain and stability
 for named single-circuit characterizations. Neither calls the simulator.
 See the [mode dashboard](quickstart.md#follow-the-fast-mode) and the
-[interactive Pareto explorer](first-search.md#3-read-the-tradeoff).
+[workbench’s Analyze tab](first-search.md#3-read-the-tradeoff).
 See the [CLI guide](cli.md) for saving the same dashboard with `socd sim`.

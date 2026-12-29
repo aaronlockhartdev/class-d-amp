@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from scipy.linalg import expm
 
+from socd._files import run_directory
 from socd.opt.architecture import _factors
 from socd.opt.benchmark import _csv
 from socd.sim import Amplifier, TransientStatus
@@ -335,11 +336,11 @@ def summarize(root):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=8)
     args = parser.parse_args()
     root = args.directory
-    root.mkdir(parents=True, exist_ok=True)
+    run_directory(root, 'decomposition', {})
     plants = panel()
     cases = [(f, x, s) for f, x in winners().items() for s in splits(factors(architecture(f), x))]
     with ProcessPoolExecutor(args.workers) as pool:

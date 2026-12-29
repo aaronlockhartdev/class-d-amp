@@ -6,7 +6,7 @@ the algorithms. For a worked example, start with [First controller search](first
 
 ## Range and roots
 
-`Range(low, high, name=None)` gives one variable finite, increasing bounds.
+`Range(low, high, name=None, linear=False)` gives one variable finite, increasing bounds.
 A number fixes a value. Reuse a range **object** or a name (a Python
 identifier) to tie parameters. Two separate unnamed ranges with equal
 bounds vary independently. Shared bounds and mappings must agree.
@@ -20,7 +20,7 @@ All accept `right_half_plane=True` as a keyword for nonzero roots.
 Frequencies in the optimizer are **Hz**, unlike the rad/s roots supplied
 to `Loop.from_zpk`. Variable frequencies and Q use positive log scales.
 Gains and link rates use a symmetric sinh mapping if the bounds are
-opposites, otherwise linear.
+opposites, otherwise linear. Set `Range(..., linear=True)` to use linear spacing instead.
 
 ```python
 from socd.opt import Architecture, ComplexPolePair, ComplexZeroPair, Controller, Range
@@ -74,7 +74,7 @@ coordinate mappings. The following methods use unit coordinates in [0, 1]:
 
 ## Problem
 
-`Problem(space, objectives, requirements=Requirements(), measurements=Measurements(), plants=(Plant(),))`
+`Problem(space, objectives=None, requirements=Requirements(), measurements=Measurements(), plants=(Plant(),))`
 binds the design variables to a nonempty list of distinct objective metrics
 and at least one plant. The first plant is nominal.
 
@@ -97,9 +97,11 @@ returns an `Evaluation`. Use `mode="adaptive"` to refine. Default search
 options use CPU, a 10 kHz–1 MHz search band and a CUDA workspace setting
 of 512 MiB. Pass [SolverOptions](api.md#numerical-options) with stability enabled.
 
-The lower-level `evaluate(space, points, *, plants, requirements, mode, options,
-measurements, objectives)` accepts the same defaults. Omitting `objectives`
-returns the [benchmark metrics](optimization.md#what-passes) before projection.
+Use `problem.resolved_objectives` to inspect the active set. Explicit choices
+stay fixed when you replace plants; defaults follow the new plant set.
+Omit `objectives` to use the [benchmark metrics](optimization.md#what-passes).
+Gain and stable modulation are positive-direction metrics: higher is better.
+Only the scaled scores used by the optimizer reverse their direction.
 
 ### Speaker loads
 
@@ -160,21 +162,28 @@ or more plants. [Interpret results](results.md).
 ## Study
 
 `Study(problem, methods=("nsga2",), seeds=(229,), budgets=(512,), population=64,
-verify=0, simulate=0, options=DEFAULT_OPTIONS)`
+adaptive=0, switching=0, options=DEFAULT_OPTIONS)`
 
-- `methods`: distinct names from `sobol`, `nsga2`, `nsga3`, `moead`, `gde3`, `cmaes`.
+- [`methods`](cli.md#choosing-a-search-method): distinct names from `sobol`, `nsga2`, `nsga3`, `moead`, `gde3`, `cmaes`.
   Seeds are distinct nonnegative integers. `jobs` maps job IDs to method/seed pairs.
 - `population`: power of two ≥ 16. `budgets`: strictly increasing positive
-  multiples of population. `evaluations` is the last budget times the job count.
-- `verify`: maximum adaptive rechecks per job per budget. `simulate`: maximum
-  switching checks of adaptive passes, between 0 and `verify`. Neither
+  multiples of population. The same optimizer advances across budget boundaries;
+  only resuming an interrupted job requires replay. `evaluations` is the last budget times the job count.
+- `adaptive`: maximum adaptive rechecks per job per budget. `switching`: maximum
+  switching checks of adaptive passes, between 0 and `adaptive`. Neither
   counts against the screen budget.
 
-`study.run(directory, *, backend=None, workers=None, resources=None, progress=None)` creates a
+`study.run(directory, *, backend=None, workers=None, resources=None, progress=None, overwrite=None)` creates a
 **new** directory and returns a `Run` after completion. The backend override
 takes precedence over `options.backend`. With `workers`, CPU requires one; CUDA
 defaults to four. A callable `progress(run)` gets updates as each job
 advances. Use a local filesystem supporting POSIX advisory locks.
+To replace an inactive study, pass its exact directory name as confirmation,
+e.g. `study.run("runs/lead", overwrite="lead")`. The previous study moves to
+`runs/.replaced/lead-<unique suffix>`. Use `Run.resume()` to continue instead.
+
+Study format 3 stores controller declarations and tied ranges, not compiled
+parameter slots. Earlier studies cannot be opened or resumed.
 
 ## Sharing workers across experiments
 
@@ -228,18 +237,22 @@ Keep the entire directory. `run.path` and `run.study` identify the saved plan.
 | --- | --- |
 | `status()` | Dictionary with `state` (running, stopped or complete), `evaluations`, `total` and per-job `jobs`. |
 | `resume(*, workers=None, resources=None, progress=None)` | Same Run after finishing pending work. Requires the search dependencies and an exclusive writer lock. |
-| `summary()`, `history()` | Lists of dictionaries with **string** values, per budget and per generation respectively. History is published at budget boundaries. |
+| `summary()`, `history()` | Lists of dictionaries with numeric fields decoded, per budget and per generation respectively. History is published at budget boundaries. |
 | `pareto()` | Latest nondominated screen candidates for each job, not one combined front. |
-| `finalists()` | Switching-tested candidates from all checkpoints, including failed tests. Empty if no tests ran. |
+| `rechecks()` | All adaptively checked designs, including failures. |
+| `finalists()` | Each switching-tested design once, including failed tests. |
+| `switching()` | Iterator of (screen ID, measurement dictionary) pairs by job and checkpoint. |
 | `candidate(key)` | One stored candidate by the exact ID from a report or a screen ID `method-seed:generation:row` (one-based generation, zero-based row). |
 
 ## Candidate
 
 `id` identifies the saved row. `coordinates` contains the unit vector,
-`parameters` its physical values and `metrics` the estimated objective values.
-`switching` is a tuple of CSV records by plant, empty for screen IDs.
-Use the finalist ID for switching data even if a screen row has the same
-coordinates.
+`parameters` its physical values and `metrics` the screen objectives.
+`screen` and `adaptive` are `Estimate` objects with `objectives`, `constraints`,
+`diagnostics`, `feasible` and `failures`. The latest adaptive recheck is
+`None` if none ran. The candidate's own `feasible`, `constraints` and
+`diagnostics` refer to the screen. `switching` is a tuple of measurements
+by checkpoint and plant, empty if untested. All stages use the screen ID.
 
 `candidate.amplifier(plant=0)` and `candidate.loop(plant=0)` reconstruct a
 model without simulating it. The index refers to `run.study.problem.plants`.

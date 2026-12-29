@@ -6,7 +6,7 @@ problem = Problem(
     [Objective("distortion_db", -40, 50), Objective("audio_gain_db", 65, 15)],
 )
 study = Study(problem, methods=["sobol", "nsga2"], seeds=[229, 230],
-              population=32, budgets=[32, 64, 128], verify=2)
+              population=32, budgets=[32, 64, 128], adaptive=2)
 
 if __name__ == "__main__":
     for row in study.run("runs/convergence").summary():

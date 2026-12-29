@@ -6,6 +6,7 @@ from pathlib import Path
 import moocore
 import numpy as np
 
+from socd._files import run_directory
 from socd.opt import DEFAULT_OPTIONS, Objective
 from socd.opt.benchmark import schedule
 from socd.opt.search import Front, Search
@@ -48,7 +49,7 @@ def search(job):
         return path.stem
     problem = problems(order)[name]
     common = study(order)
-    engine = Search(problem.space, 'nsga2', population=POPULATION, seed=seed, scales=problem.scales)
+    engine = Search(problem, 'nsga2', population=POPULATION, seed=seed)
     rows = []
     for _ in range(GENERATIONS):
         points = engine.ask()
@@ -77,10 +78,13 @@ def search(job):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('output', type=Path)
+    parser.add_argument('--out', dest='output', required=True, type=Path)
     parser.add_argument('--backend', choices=('cpu', 'cuda'), default='cpu')
+    parser.add_argument('--resume', action='store_true')
     args = parser.parse_args()
-    args.output.mkdir(exist_ok=True, parents=True)
+    run_directory(args.output, 'formulations', {'backend': args.backend, 'orders': ORDERS,
+                                               'population': POPULATION, 'generations': GENERATIONS,
+                                               'seeds': list(SEEDS)}, resume=args.resume)
     options = replace(DEFAULT_OPTIONS, backend=args.backend)
     jobs = [(order, seed, name, args.output, options)
             for seed in SEEDS for order in reversed(ORDERS) for name in problems(order)]

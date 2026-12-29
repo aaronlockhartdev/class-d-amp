@@ -49,10 +49,10 @@ one candidate can fail several.
 
 ```python
 import numpy as np
-from socd.opt import Space, evaluate
+from socd.opt import Problem, Space
 
 space = Space(6)
-result = evaluate(space, space.sobol(5, seed=229))
+result = Problem(space).evaluate(space.sobol(5, seed=229))
 for name, values in result.constraints.items():
     print(name, np.count_nonzero(~np.isfinite(values) | (values > 0)))
 print("resolution-only retries:", result.retry.sum())

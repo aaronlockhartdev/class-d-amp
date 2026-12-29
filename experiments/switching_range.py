@@ -9,6 +9,7 @@ from functools import partial
 from multiprocessing import get_context
 from pathlib import Path
 
+from socd._files import run_directory
 from socd.opt.benchmark import _csv
 
 from .robustness import DATA, identity
@@ -84,7 +85,7 @@ def results(rows, checks, grid):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--ohms', type=float, nargs='+')
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--archived', action='store_true', help='replay the saved 2/4/8 ohm comparison')
@@ -93,7 +94,7 @@ def main():
         parser.error('archived data uses 2, 4 and 8 ohms')
     ratings = args.ohms or (2., 4., 8.)
     root = args.directory
-    root.mkdir(parents=True, exist_ok=args.archived)
+    run_directory(root, 'switching-range', {'archived': args.archived, 'ohms': ratings})
     if args.archived:
         with (DATA/'range-shortlist.csv').open() as f:
             rows = list(csv.DictReader(f))

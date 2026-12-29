@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from scipy.linalg import expm
 
+from socd._files import output
 from socd.opt.benchmark import _csv
 from socd.sim import Amplifier, TransientStatus
 
@@ -107,7 +108,8 @@ def stress(task):
 
 if __name__ == '__main__':
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument('output', type=Path)
+    parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--force', action='store_true')
     parser.add_argument('--workers', type=int, default=4)
     args = parser.parse_args()
     rows = [dict(r, coordinates=json.loads(r['coordinates'])) for r in read(DATA/'local-refinement.csv')
@@ -115,12 +117,16 @@ if __name__ == '__main__':
     assert len(rows) == 3
     plants = panel()[:8] + tuple(holdout((4., 8.), seed=1434))
     tasks = [(row, i, plant) for row in rows for i, plant in enumerate(plants)]
-    with ProcessPoolExecutor(args.workers) as pool:
-        _csv(args.output, [r for batch in pool.map(probe, tasks) for r in batch])
+    with (output(args.out, force=args.force) as primary,
+          output(args.out.with_suffix('.stress.csv'), force=args.force) as stress_path,
+          output(args.out.with_suffix('.exchange.csv'), force=args.force) as exchange_path,
+          ProcessPoolExecutor(args.workers) as pool):
+        _csv(primary, [r for batch in pool.map(probe, tasks) for r in batch])
         lead = next(r for r in rows if r['parent'] == PARENTS[1])
         tasks = [(lead, i, p) for i, p in enumerate(holdout((4., 8.), seed=1435))]
-        _csv(args.output.with_suffix('.stress.csv'), [r for batch in pool.map(stress, tasks) for r in batch])
+        _csv(stress_path, [r for batch in pool.map(stress, tasks) for r in batch])
         winner = next(r for r in read(DATA/'exchange.csv') if r['parent'] == PARENTS[1] and r['arm'] == 'exchange')
         winner['coordinates'] = json.loads(winner['coordinates'])
         tasks = [(winner, i, p) for i, p in enumerate(panel()) if p.load_ohm is not None]
-        _csv(args.output.with_suffix('.exchange.csv'), [r for batch in pool.map(probe, tasks) for r in batch])
+        _csv(exchange_path, [r for batch in pool.map(probe, tasks) for r in batch])
+    print(f'Saved {args.out} and its stress and exchange tables')

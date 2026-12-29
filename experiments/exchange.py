@@ -11,6 +11,7 @@ import numpy as np
 from scipy.optimize import differential_evolution
 from scipy.stats import qmc
 
+from socd._files import run_directory
 from socd.opt import Plant, Speaker
 from socd.opt.benchmark import _csv
 
@@ -126,18 +127,18 @@ def run(search, tasks, path, workers):
             print(history[-1]['parent'], history[-1]['arm'], history[-1]['estimate_db'], flush=True)
 
 
-def arguments():
+def arguments(kind):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--backend', choices=('cpu', 'cuda'), default='cpu')
     args = parser.parse_args()
-    args.directory.mkdir(parents=True)
+    run_directory(args.directory, kind, {'backend': args.backend})
     return args
 
 
 if __name__ == '__main__':
-    args = arguments()
+    args = arguments('exchange')
     parents = {r['design']: r for r in read(DATA/'global-pilot.csv')}
     run(search, [(parents[n], arm, args.backend) for n in PARENTS for arm in ARMS],
         args.directory/'search.csv', args.workers)

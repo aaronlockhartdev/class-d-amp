@@ -5,9 +5,9 @@ from unittest.mock import patch
 import numpy as np
 
 from experiments.pilot import PILOT
-from socd.opt import DEFAULT_OPTIONS, Plant, Requirements, Space, evaluate
+from socd.opt import DEFAULT_OPTIONS, Plant, Problem, Requirements, Space
 from socd.opt.verify import switching
-from socd.sim import Loop
+from socd.sim import Amplifier, Loop
 
 
 class SearchSpaceTests(unittest.TestCase):
@@ -69,6 +69,12 @@ class SearchSpaceTests(unittest.TestCase):
         self.assertEqual(row["clip_positive"], "timeout")
         self.assertEqual(row["clip_negative"], "timeout")
 
+        with patch.object(Amplifier, "recovery", side_effect=ValueError("capture failed")):
+            failed = switching(space, PILOT, Plant(), Requirements())
+        self.assertEqual(failed["clip_negative"], "unresolved: capture failed")
+        for key in ("status", "thd_db", "imd_db"):
+            self.assertEqual(failed[key], row[key])
+
     def test_structure_and_coordinate_checks(self):
         for order in (2, 13):
             with self.assertRaises(ValueError):
@@ -84,12 +90,12 @@ class SearchSpaceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Plant(**plant)
         with self.assertRaises(ValueError):
-            evaluate(Space(3), [[.5, .5]], options=replace(DEFAULT_OPTIONS, stability=False))
+            Problem(Space(3)).evaluate([[.5, .5]], options=replace(DEFAULT_OPTIONS, stability=False))
 
     def test_single_batched_call_and_feasibility(self):
         points = [[.5, .5], [1., 0.], [0., 1.], [.3, .9]]
         with patch.object(Loop, "characterize", autospec=True, side_effect=Loop.characterize) as scan:
-            result = evaluate(Space(3), points)
+            result = Problem(Space(3)).evaluate(points)
             scan.assert_called_once()
         np.testing.assert_array_equal(result.feasible, [True, False, False, False])
         self.assertTrue(result.constraints["unconverged"][1])
@@ -99,12 +105,12 @@ class SearchSpaceTests(unittest.TestCase):
         self.assertAlmostEqual(result.diagnostics["idle_hz"][0], 517609., delta=1.)
         self.assertAlmostEqual(result.objectives["thd_db"][0], -83.315, delta=.02)
         self.assertAlmostEqual(result.objectives["imd_db"][0], -90.548, delta=.02)
-        self.assertLess(result.objectives["negative_audio_gain_db"][0], -30.)
+        self.assertGreater(result.objectives["audio_gain_db"][0], 30.)
 
     def test_normal_gain_objectives_reuse_wide_scan(self):
         space = Space(5)
         x = space.sobol(7, 229)[[10]]
-        result = evaluate(space, x)
+        result = Problem(space).evaluate(x)
         sweep = space.decode(x).characterize((.05, .95), include_duties=[.1, .9], target_frequency_hz=5e5,
                                              options=DEFAULT_OPTIONS, mode="screen").sweep
         gain = sweep.dc_gain[(sweep.duties >= .1) & (sweep.duties <= .9)]
@@ -112,12 +118,12 @@ class SearchSpaceTests(unittest.TestCase):
         self.assertAlmostEqual(result.objectives["gain_ripple_db"].item(), 20*np.log10(gain.max()/gain.min()))
         self.assertLess(result.objectives["gain_ripple_db"].item(), d["full_gain_ripple_db"].item())
         expected = d["min_full_audio_gain_db"].item() + 20*np.log10(gain.min()/sweep.dc_gain.min())
-        self.assertAlmostEqual(-result.objectives["negative_audio_gain_db"].item(), expected)
+        self.assertAlmostEqual(result.objectives["audio_gain_db"].item(), expected)
 
     def test_outer_instability_is_an_objective_not_a_veto(self):
         space = Space(5)
         points = space.sobol(7, 229)[10:11]
-        result = evaluate(space, points)
+        result = Problem(space).evaluate(points)
         d = result.diagnostics
         self.assertTrue(result.feasible.item())
         self.assertGreater(d["max_radius"].item(), 1.)
@@ -125,12 +131,12 @@ class SearchSpaceTests(unittest.TestCase):
         self.assertTrue(.05 < d["first_instability_duty"].item() < .1)
         depth = d["stable_modulation"].item()
         self.assertTrue(.8 <= depth < .9)
-        self.assertEqual(result.objectives["negative_stable_modulation"].item(), -depth)
+        self.assertEqual(result.objectives["stable_modulation"].item(), depth)
         self.assertAlmostEqual(d["stable_power_fraction"].item(), depth**2)
-        strict = evaluate(space, points, requirements=Requirements(stability_duty_range=(.05, .95)))
+        strict = Problem(space, requirements=Requirements(stability_duty_range=(.05, .95))).evaluate(points)
         self.assertTrue(strict.constraints["unstable"].item())
         self.assertFalse(strict.feasible.item())
-        corners = evaluate(space, points, plants=(Plant(), Plant(5.)))
+        corners = Problem(space, plants=(Plant(), Plant(5.))).evaluate(points)
         self.assertTrue(corners.feasible.item())
         self.assertGreater(corners.diagnostics["first_instability_duty"].item(), d["first_instability_duty"].item())
         self.assertAlmostEqual(corners.diagnostics["stable_modulation"].item(), .8)
@@ -139,7 +145,7 @@ class SearchSpaceTests(unittest.TestCase):
     def test_stricter_limits_are_not_misclassified_as_instability(self):
         req = Requirements(max_spectral_radius=.2, idle_frequency_range_hz=(520e3, 580e3),
                            switching_frequency_range_hz=(200e3, 600e3), min_threshold_clearance=.001)
-        result = evaluate(Space(3), [[.5, .5]], requirements=req)
+        result = Problem(Space(3), requirements=req).evaluate([[.5, .5]])
         self.assertTrue(result.stable.item())
         self.assertFalse(result.feasible.item())
         for key in ("radius_excess", "idle_low", "switching_low", "bad_crossing"):
@@ -159,15 +165,15 @@ class SearchSpaceTests(unittest.TestCase):
     def test_inconclusive_screen_is_retryable(self):
         space = Space(3, "mixed")
         points = [[.5912337, .1810991, .41938087, .09543416]]
-        first = evaluate(space, points)
+        first = Problem(space).evaluate(points)
         self.assertTrue(first.retry.item())
         self.assertFalse(first.feasible.item())
-        fine = evaluate(space, points, options=replace(DEFAULT_OPTIONS, harmonics=1500))
+        fine = Problem(space).evaluate(points, options=replace(DEFAULT_OPTIONS, harmonics=1500))
         self.assertTrue(fine.feasible.item())
         self.assertFalse(fine.retry.item())
 
     def test_competing_attractor_is_not_a_penalty(self):
-        result = evaluate(Space(5), [[.743392, .795902, .418744, .552360, .940597, .948346]])
+        result = Problem(Space(5)).evaluate([[.743392, .795902, .418744, .552360, .940597, .948346]])
         self.assertTrue(result.diagnostics["stable_competitor"].item())
         self.assertTrue(result.feasible.item())
 
@@ -175,11 +181,12 @@ class SearchSpaceTests(unittest.TestCase):
         points = [[.5, .5], [.1, .2]]
         space = Space(3)
         plants = (Plant(8.), Plant(3.))
-        a, b = [evaluate(space, points, plants=(p,)) for p in plants]
-        both = evaluate(space, points, plants=plants)
+        a, b = [Problem(space, plants=(p,)).evaluate(points) for p in plants]
+        both = Problem(space, plants=plants).evaluate(points)
         np.testing.assert_array_equal(a.feasible, [True, True])
         np.testing.assert_array_equal(both.feasible, [True, False])
         for key in a.objectives:
-            np.testing.assert_allclose(both.objectives[key], np.maximum(a.objectives[key], b.objectives[key]))
+            worst = np.minimum if key in ("audio_gain_db", "stable_modulation") else np.maximum
+            np.testing.assert_allclose(both.objectives[key], worst(a.objectives[key], b.objectives[key]))
         np.testing.assert_allclose(both.objectives["idle_spread_hz"],
                                    abs(a.diagnostics["idle_hz"] - b.diagnostics["idle_hz"]))

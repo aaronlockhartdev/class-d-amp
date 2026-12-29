@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from socd.opt import Architecture, Plant, evaluate
+from socd.opt import Architecture, Plant, Problem
 
 
 def frequency(x):
@@ -140,7 +140,7 @@ class ArchitectureTests(unittest.TestCase):
 
         space = Architecture("v-r-r+i-r-r")
         points = space.sobol(2, 111)
-        expected = evaluate(space, points)
+        expected = Problem(space).evaluate(points)
         # Both driven and feedback-only models build their pencil here.
         actual = Loop._set_systems
 
@@ -152,7 +152,7 @@ class ArchitectureTests(unittest.TestCase):
             actual(loop, systems, batch, delay)
 
         with patch.object(Loop, "_set_systems", fail_on_second):
-            result = evaluate(space, points)
+            result = Problem(space).evaluate(points)
         np.testing.assert_array_equal(result.constraints["unresolved_realization"], [False, True, False, False])
         self.assertFalse(result.feasible[1])
         self.assertFalse(result.stable[1])
@@ -165,7 +165,7 @@ class ArchitectureTests(unittest.TestCase):
         self.assertIn(0., ideal.decode([[.4]]).poles)
         self.assertTrue((leaky.decode([[.4, .4]]).poles.real < 0).all())
         # A PI alone falls below the frequency window, not the DC check.
-        result = evaluate(ideal, [[.4]])
+        result = Problem(ideal).evaluate([[.4]])
         self.assertFalse(result.constraints["missing_mode"].item())
         self.assertGreater(result.constraints["idle_low"].item(), 0)
 
@@ -190,7 +190,7 @@ class ArchitectureTests(unittest.TestCase):
         amp = space.amplifier(x)
         self.assertFalse(amp.loop.characterize(mode="screen").full_duty_coverage)
         for mode in ("screen", "adaptive"):
-            result = evaluate(space, [x], mode=mode)
+            result = Problem(space).evaluate([x], mode=mode)
             self.assertTrue(result.feasible.item())
             self.assertAlmostEqual(result.diagnostics["idle_hz"][0], 544800., delta=1.)
         sweep = amp.characterize(include_duties=[.35, .65]).sweep
@@ -222,7 +222,7 @@ class ArchitectureTests(unittest.TestCase):
         x = [.65163149, .27775891, .50771472, .33415739]
         point, = cascade.amplifier(x).solve(.3).points
         self.assertAlmostEqual(point.duty, .65)
-        self.assertTrue(evaluate(cascade, [x]).feasible.item())
+        self.assertTrue(Problem(cascade).evaluate([x]).feasible.item())
         # Two parallel ideal integrators have an unconstrained relative offset.
         parallel = Architecture("v-i-r+u-i-0")
         solution = parallel.amplifier([.45, .85]).solve(.3)
@@ -231,7 +231,7 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(family.free_directions.shape, (4, 1))
         self.assertAlmostEqual(family.spectral_radius, 1.)
         self.assertFalse(family.stable)
-        self.assertFalse(evaluate(parallel, [[.45, .85]]).feasible.item())
+        self.assertFalse(Problem(parallel).evaluate([[.45, .85]]).feasible.item())
 
     def test_leaky_integrator_uses_the_same_error_signal(self):
         s = Architecture("v-lr-rr")

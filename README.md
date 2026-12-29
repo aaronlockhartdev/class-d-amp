@@ -115,8 +115,10 @@ for candidate in run.finalists():
     print(candidate.id, candidate.parameters, candidate.metrics, candidate.switching)
 ```
 
-Screen and adaptive estimates are distinct from switching simulations. The
-[interactive explorer](examples/optimization/explorer.py) displays both.
+Screen and adaptive estimates are distinct from switching simulations. Use the
+[marimo workbench](docs/cli.md#interactive-experiments) to run a study, watch
+progress and inspect saved results. Launch it with `uv run --locked --extra
+workbench socd opt workbench`, optionally followed by a run directory.
 [Research experiments](experiments/README.md) remain standalone, not built-in commands.
 
 ## Plotting
@@ -135,7 +137,7 @@ Install `uv sync --locked --extra plot` for [Matplotlib views](docs/plotting.md)
 [Switching stability](docs/stability.md) · [Putzeys validation](docs/putzeys-validation.md)
 
 Run all CPU tests with `uv run --locked --extra opt --extra plot python -W error -m unittest discover -s tests`.
-Preview the documentation with `uv run --locked --group docs mkdocs serve`
-or build it with `uv run --locked --group docs mkdocs build --strict`.
+Preview the documentation with `uv run --locked --group docs zensical serve`
+or build it with `uv run --locked --group docs zensical build --strict`.
 The full CPU suite runs the Python examples from the README and docs.
 See the [optimizer API](docs/opt-api.md) and [documentation index](docs/index.md).

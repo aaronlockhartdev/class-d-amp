@@ -12,6 +12,7 @@ from time import perf_counter
 
 import numpy as np
 
+from socd._files import run_directory
 from socd.opt import Plant
 from socd.opt.benchmark import _csv
 from socd.opt.screen import DEFAULT_TESTS
@@ -102,7 +103,7 @@ def measure(task):
     return {k: result[k] for k in ('status', 'thd_db', 'imd_db', 'startup', 'clip_positive', 'clip_negative')}
 
 
-def validate(root, backend, workers):
+def validate(root, backend, workers, *, resume=False):
     plants = read(root/'plants.csv')
     expected = [(role, p) for role, group in zip(('train', 'unseen', 'stress'), envelope(), strict=True)
                 for p in group]
@@ -112,7 +113,7 @@ def validate(root, backend, workers):
     if len({r['design'] for r in rows}) != len(rows) or not rows:
         raise ValueError('missing or duplicate designs')
     out = root/'validation'
-    out.mkdir(exist_ok=True)
+    run_directory(out, 'validation', {'backend': backend}, resume=resume)
     if (out/'finalists.csv').exists() and read(out/'finalists.csv') != [
             {k: str(v) for k, v in r.items()} for r in rows]:
         raise ValueError('finalists changed')
@@ -195,6 +196,7 @@ if __name__ == '__main__':
     parser.add_argument('--backend', choices=('cpu', 'cuda'), default='cpu')
     parser.add_argument('--workers', type=int, default=SWITCHING_WORKERS,
                         help='CPU switching processes (default: reserve four threads for scans, at most 28)')
+    parser.add_argument('--resume', action='store_true')
     args = parser.parse_args()
-    validate(args.directory, args.backend, args.workers)
+    validate(args.directory, args.backend, args.workers, resume=args.resume)
     report(args.directory)

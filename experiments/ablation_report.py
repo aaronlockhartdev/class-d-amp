@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import rankdata
 
+from socd._files import output
 from socd.opt.search import Front
 
 from .convergence import study
@@ -106,7 +107,7 @@ def report(groups):
 
 def collect(directory):
     for source in ('pilot', 'late', 'holdout'):
-        for path in sorted((directory / source).glob('*.csv')):
+        for path in sorted((directory / source / 'measurements').glob('*.csv')):
             with path.open() as file:
                 for r in csv.DictReader(file):
                     yield {'source': source, **r}
@@ -115,7 +116,8 @@ def collect(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path, nargs='?', help='parent directory of pilot, late and holdout')
-    parser.add_argument('--save', type=Path, help='compress the collected results for offline analysis')
+    parser.add_argument('--force', action='store_true')
+    parser.add_argument('--out', type=Path, help='compress the collected results for offline analysis')
     args = parser.parse_args()
     if args.directory:
         rows = list(collect(args.directory))
@@ -130,15 +132,16 @@ def main():
     if len(groups) != 180:
         raise ValueError('expected 60 fresh, 60 late and 60 holdout groups')
     report(groups)
-    if args.save:
+    if args.out:
         columns = dict.fromkeys(k for r in rows for k in r)
-        with gzip.open(args.save, 'xt', newline='') as file:
+        with output(args.out, force=args.force) as temp, gzip.open(temp, 'wt', newline='') as file:
             writer = csv.DictWriter(file, fieldnames=columns)
             writer.writeheader()
             for row in rows:
                 # Discard timer noise; keep dB precision well beyond solver agreement.
                 writer.writerow({k: round(float(v), 2 if k.startswith('ms_') else 8) if '.' in v else v
                                  for k, v in row.items()})
+        print(f'Saved {args.out}')
 
 
 if __name__ == '__main__':

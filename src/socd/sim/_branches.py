@@ -42,6 +42,14 @@ def _runs(packed, track, grid):
     return runs
 
 
+def _sweep(data, codes, timing, duties, loop_index=None):
+    frequency, dc_input, gain, slope, clearance = data[:5]
+    state, hz, eigen, radius, decay = timing
+    return Sweep(frequency_hz=frequency, dc_input=dc_input, dc_gain=gain, edge_slope_per_period=slope,
+                 threshold_clearance=clearance, status=codes, stability_status=state, refined_frequency_hz=hz,
+                 multipliers=eigen, spectral_radius=radius, decay_time_s=decay, duties=duties, loop_index=loop_index)
+
+
 def branches(circuits, scan, settings, grids, include_invalid=False):
     result = []
     for i, packed in enumerate(scan.roots):
@@ -74,7 +82,7 @@ def branches(circuits, scan, settings, grids, include_invalid=False):
                     )
                     for out, extra in zip(values, timing, strict=True):
                         out[other] = extra[0]
-            result.append(Sweep(*row[1:6], codes[0], *values, row[0], i))
+            result.append(_sweep(row[1:], codes[0], values, row[0], i))
     return result
 
 
@@ -134,8 +142,10 @@ def selected_sweep(timing, indices, duties, data, codes, single):
     state[codes == SolveStatus.NO_DC_EQUILIBRIUM] = StabilityStatus.NO_DC_EQUILIBRIUM
     for values in (hz, eigen, radius, decay):
         values[missing] = np.nan
-    fields = (*data[:5], codes, state, hz, eigen, radius, decay, duties)
-    return Sweep(*(x[0] if single else x for x in fields))
+    timing = state, hz, eigen, radius, decay
+    if single:
+        return _sweep(data[:, 0], codes[0], (x[0] for x in timing), duties[0])
+    return _sweep(data, codes, timing, duties)
 
 
 def _linked_timing(circuits, runs, duties, data, codes):

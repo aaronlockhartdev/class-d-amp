@@ -4,14 +4,15 @@ import json
 import moocore
 import numpy as np
 
-from .search import Front, scales_for, scores
+from .search import Front, scores
+from .study import space_spec
 
 
 class Archive:
     """One fidelity and plant set. Do not mix nominal and worst-corner scores."""
 
-    def __init__(self, *, corners=False, scales=None):
-        self.scales = scales_for(corners) if scales is None else scales
+    def __init__(self, problem):
+        self.scales = problem.scales
         self.names = tuple(self.scales)
         self.fronts = {}
         self.elites = {}
@@ -19,14 +20,18 @@ class Archive:
     def update(self, space, points, result):
         if set(result.objectives) != set(self.names):
             raise ValueError("incompatible archive objectives")
-        f, cv = scores(result, self.names, self.scales)
+        f, cv = scores(result, self.scales)
         ok = cv == 0
         front = self.fronts.setdefault(space, Front(points[:0], f[:0]))
         front.update(points[ok], f[ok])
+        self.niches(space, points, result, f, cv)
+        return f, cv
+
+    def niches(self, space, points, result, f, cv):
         # Consider even globally dominated candidates: a quieter neighborhood may
         # be useful for refinement or recovery despite weaker nominal performance.
         d = result.diagnostics
-        for i in np.flatnonzero(ok):
+        for i in np.flatnonzero(cv == 0):
             key = (space, int(d["idle_hz"][i] // 25000), int(np.floor(d["stable_modulation"][i]*50 + 1e-10)),
                    bool(d["stable_competitor"][i]))
             quality = (np.prod(np.maximum(1.-f[i], 0.)), -np.sum(f[i]))
@@ -71,8 +76,10 @@ class Archive:
         costs = np.array([[space.order, *f] for (space, _), (f, _) in designs.items()])
         keep = moocore.is_nondominated(costs, keep_weakly=True)
         rows = []
+        specs = {space: json.dumps(space_spec(space)) for space in self.fronts}
         for ((space, x), (f, cell)), pareto in zip(designs.items(), keep, strict=True):
             rows.append({"order": space.order, "feedback": space.feedback, "pareto": bool(pareto),
+                         "architecture": specs[space],
                          "cell": json.dumps(cell) if cell else "", **dict(zip(self.names, f*(hi-lo)+lo, strict=True)),
                          "coordinates": json.dumps(x)})
         return rows

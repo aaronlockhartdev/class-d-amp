@@ -8,31 +8,20 @@ from pymoo.algorithms.moo.gde3 import GDE3
 from pymoo.algorithms.moo.moead import ParallelMOEAD
 from pymoo.algorithms.moo.nsga2 import NSGA2
 from pymoo.algorithms.moo.nsga3 import NSGA3
-from pymoo.core.problem import Problem
+from pymoo.core.problem import Problem as PymooProblem
 from pymoo.core.termination import NoTermination
 from pymoo.decomposition.tchebicheff import Tchebicheff
 from pymoo.operators.crossover.sbx import SBX
 from pymoo.operators.selection.tournament import TournamentSelection
 
-from .screen import Evaluation
+from .screen import DEFAULT_OBJECTIVES, IDLE_SPREAD, Evaluation, Problem
 from .study import METHODS
 
-# Shared physical scales, not per-run extrema. Smaller is better in every column.
-SCALES = {
-    "thd_db": (-130., -60.), "imd_db": (-135., -60.),
-    "negative_audio_gain_db": (-60., -15.), "gain_ripple_db": (0., 20.),
-    "negative_stable_modulation": (-1., -.7), "idle_spread_hz": (0., 200e3),
-}
 
-
-def scales_for(corners):
-    return dict(SCALES) if corners else {k: v for k, v in SCALES.items() if k != "idle_spread_hz"}
-
-
-def scores(result, names, scales=SCALES):
+def scores(result, scales):
     """Finite search inputs. Missing data must never create a feasible individual."""
-    lo, hi = np.array([scales[k] for k in names]).T
-    values = np.column_stack([result.objectives[k] for k in names])
+    lo, hi = np.array(list(scales.values())).T
+    values = np.column_stack([result.objectives[k] for k in scales])
     violations = np.column_stack(list(result.constraints.values()))
     cv = np.where(np.isfinite(violations), np.maximum(violations, 0), 1.).sum(axis=1)
     cv += ~np.isfinite(values).all(axis=1)
@@ -54,6 +43,7 @@ class Front:
         values = np.vstack((self.values, f))
         keep = moocore.is_nondominated(values)
         self.points, self.values = points[keep], values[keep]
+        return keep
 
     @property
     def hypervolume(self):
@@ -62,11 +52,12 @@ class Front:
         return moocore.hypervolume(inside, ref=np.ones(self.values.shape[1])) if len(inside) else 0.
 
     def shortlist(self, size):
-        """Start with the best individual volume, then spread over objective space."""
-        if size <= 0:
-            return self.points[:0]
-        if size >= len(self.points):
-            return self.points
+        return self.points[self.select(size)]
+
+    def select(self, size):
+        """Indices preserve screen identity through adaptive selection."""
+        if size <= 0 or size >= len(self.points):
+            return np.arange(min(max(size, 0), len(self.points)))
         priority = np.prod(np.maximum(1. - self.values, 0.), axis=1)
         distance = np.full(len(self.points), np.inf)
         chosen = []
@@ -76,7 +67,7 @@ class Front:
             distance = np.minimum(distance, np.linalg.norm(self.values - self.values[i], axis=1))
             priority = distance
             priority[chosen] = -1.
-        return self.points[chosen]
+        return np.asarray(chosen)
 
 
 def _tournament(pop, pairs, random_state, **kwargs):
@@ -90,7 +81,9 @@ def _tournament(pop, pairs, random_state, **kwargs):
 class Search:
     """One order/family/seed. Ask once, evaluate the full batch, then tell in row order."""
 
-    def __init__(self, space, method: str, *, population=64, seed=229, corners=False, scales=None):
+    def __init__(self, problem: Problem, method: str, *, population=64, seed=229):
+        self.problem = problem
+        space = problem.space
         if not space.dimension:
             raise ValueError("a search requires at least one variable parameter")
         if method not in METHODS:
@@ -99,7 +92,9 @@ class Search:
             raise ValueError("use a power-of-two population >= 16 and a nonnegative seed")
         self.space, self.method, self.seed = space, method, seed
         self.population = population
-        self.scales = scales_for(corners) if scales is None else scales
+        self.scales = problem.scales
+        self.physical = np.empty((0, len(self.scales)))
+        self.indices = np.empty(0, dtype=int)
         self.names = tuple(self.scales)
         n = len(self.names)
         self.front = Front(np.empty((0, space.dimension)), np.empty((0, n)))
@@ -121,7 +116,7 @@ class Search:
         else:
             cls = NSGA2 if method == "nsga2" else GDE3
             algorithm = cls(pop_size=population, sampling=self._net)
-        problem = Problem(n_var=space.dimension, n_obj=n, n_ieq_constr=int(method != "moead"), xl=0., xu=1.)
+        problem = PymooProblem(n_var=space.dimension, n_obj=n, n_ieq_constr=int(method != "moead"), xl=0., xu=1.)
         self._algorithm = algorithm.setup(problem, seed=seed, termination=NoTermination())
 
     def ask(self):
@@ -147,7 +142,7 @@ class Search:
             raise ValueError("tell requires the outstanding batch in its original order")
         if set(result.objectives) != set(self.names) or result.feasible.shape != (self.population,):
             raise ValueError("evaluation does not match the search population or corner count")
-        f, cv = scores(result, self.names, self.scales)
+        f, cv = scores(result, self.scales)
         if self.method in ("cmaes", "moead"):
             # Both optimizers lack native constraints. Map feasible coordinates into
             # (0,1); any violation is worse in every direction, even before first success.
@@ -161,15 +156,21 @@ class Search:
             self._batch.set("F", f, "G", cv[:, None])
         if self.method not in ("sobol", "cmaes"):
             self._algorithm.tell(infills=self._batch)
-        self.front.update(self._pending[cv == 0], f[cv == 0])
-        self.passed += int((cv == 0).sum())
+        rows = np.flatnonzero(cv == 0)
+        if len(rows):
+            keep = self.front.update(self._pending[rows], f[rows])
+            physical = np.column_stack([result.objectives[k][rows] for k in self.names])
+            self.physical = np.vstack((self.physical, physical))[keep]
+            self.indices = np.concatenate((self.indices, self.generation*self.population + rows))[keep]
+        self.passed += len(rows)
         self.generation += 1
         self._pending = None
+        return f, cv
 
     def _cma_update(self, x, bounded):
         # Equal budgets for balanced, distortion, gain and margin preferences.
         weights = np.ones((4, len(self.names)))
-        if self.names == tuple(scales_for("idle_spread_hz" in self.names)):
+        if self.problem.resolved_objectives in (DEFAULT_OBJECTIVES, (*DEFAULT_OBJECTIVES, IDLE_SPREAD)):
             weights[1, :2] = 4.
             weights[2, 2] = 8.
             weights[3, 3:5] = 4.

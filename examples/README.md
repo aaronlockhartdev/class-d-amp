@@ -19,16 +19,19 @@ source .venv/bin/activate
    `socd opt watch runs/lead` and resume with `socd opt resume runs/lead`.
 3. **Inspect a design.** List IDs with `socd opt pareto runs/lead` and run
    `python examples/optimization/inspect_run.py runs/lead` (optionally
-   `--id ID`) to reconstruct and reanalyze a candidate. For the interactive
-   read-only explorer:
+   `--id ID`) to reconstruct and reanalyze a candidate.
+
+## Conduct an experiment
 
 ```sh
-uv run --locked --extra opt --extra plot --with marimo marimo run examples/optimization/explorer.py
+uv run --locked --extra workbench socd opt workbench
+uv run --locked --extra workbench socd opt workbench runs/lead
 ```
 
-The explorer reads saved results; it never launches a search. Marimo isn't a
-library dependency. Only execute Python files you trust. See the [CLI guide](../docs/cli.md)
-for the file format and [experiments](../experiments/) for research rather than tutorials.
+Use **Configure** for a new search, **Monitor** for progress and resume, and
+**Analyze** to select designs and test a different load. Opening an existing
+run doesn't execute a search. Replacing it requires typing the run name and
+archives the previous study. See the [CLI guide](../docs/cli.md#interactive-experiments).
 
 ## Studies
 

@@ -22,7 +22,6 @@ from socd.opt import (
     RealZero,
     Requirements,
     Space,
-    evaluate,
 )
 from socd.opt.verify import switching
 from socd.sim import Loop
@@ -47,6 +46,14 @@ class ControllerTests(unittest.TestCase):
         for plant in [Plant(2), Plant(8)]:
             a, b = [s.amplifier(x[0], plant) for s in (short, typed)]
             np.testing.assert_array_equal(a.loop.zeros, b.loop.zeros)
+
+    def test_shorthand_does_not_reorder_linked_or_tapped_sections(self):
+        for spec in ("vi-rrr-rrr", "vi-cc-cc", "v-rrr-rrr@0:0"):
+            short = Architecture(spec)
+            typed = Architecture.from_paths(*short.paths, links=short.links)
+            self.assertEqual(short, typed)
+            x = short.sobol(3, 229)
+            np.testing.assert_array_equal(short.decode(x).response([20., 5e5]), typed.decode(x).response([20., 5e5]))
 
     def test_default_reference_drives_only_the_primary_voltage_path(self):
         short = Architecture("v-r-r+i-r-r")
@@ -146,10 +153,10 @@ class ProblemTests(unittest.TestCase):
         d = result.diagnostics
         self.assertTrue(result.feasible.item())
         np.testing.assert_allclose(result.objectives["distortion_db"], np.maximum(d["thd_db"]+100, d["imd_db"]+108))
-        np.testing.assert_allclose(result.objectives["audio_gain_db"], -d["negative_audio_gain_db"])
+        np.testing.assert_allclose(result.objectives["audio_gain_db"], d["audio_gain_db"])
         self.assertIn("gain_ripple_db", d)
         with self.assertRaises(ValueError):
-            evaluate(space=problem.space, points=x, requirements=problem.requirements)
+            Problem(problem.space, requirements=problem.requirements).evaluate(x)
         measured = switching(problem.space, x[0], Plant(), problem.requirements, measurements=tests)
         self.assertEqual(measured["status"], "ok")
         self.assertNotEqual(measured["thd_db"], switching(problem.space, x[0], Plant(), problem.requirements)["thd_db"])
@@ -164,13 +171,13 @@ class ProblemTests(unittest.TestCase):
                                                    zeros=[RealZero(Range(60e3, 210e3))]))
         problem = replace(study(3), space=space)
         result = problem.evaluate([[.5, .5]])
-        normalized, cv = scores(result, tuple(problem.scales), problem.scales)
+        normalized, cv = scores(result, problem.scales)
         self.assertFalse(cv[0])
         self.assertAlmostEqual(normalized[0, 1], (65-result.objectives["audio_gain_db"][0])/50)
         with TemporaryDirectory() as tmp:
             for method in METHODS:
                 directory = Path(tmp)/f"3-229-{method}"
-                kwargs = {"population": 16, "generations": 2, "seed": 229, "verify": 1, "simulate": 1}
+                kwargs = {"population": 16, "generations": 2, "seed": 229, "adaptive": 1, "switching": 1}
                 row = optimize(directory, problem, method, **kwargs)
                 self.assertGreater(row["hypervolume"], 0.)
                 self.assertEqual(row, optimize(directory, problem, method, **kwargs, resume=True))

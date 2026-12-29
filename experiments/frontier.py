@@ -9,6 +9,8 @@ from pathlib import Path
 import moocore
 import numpy as np
 
+from socd._files import output as artifact
+from socd._files import run_directory
 from socd.opt import DEFAULT_OPTIONS
 from socd.opt.benchmark import _csv
 from socd.opt.verify import switching
@@ -91,7 +93,8 @@ def plots(directory, rows, summary, refs):
     axes[0, 0].legend(fontsize=8, ncol=2)
     fig.suptitle('Best per metric across six searches per seed · dashed lines: reconstructed models')
     fig.supxlabel('Total order including the LC filter')
-    fig.savefig(directory / 'frontier.png', dpi=155)
+    with artifact(directory / 'frontier.png', force=True) as temp:
+        fig.savefig(temp, dpi=155)
     plt.close(fig)
 
     fig, (trade, stability, roots) = plt.subplots(1, 3, figsize=(13, 4.8), layout='constrained')
@@ -119,13 +122,14 @@ def plots(directory, rows, summary, refs):
         ax.grid(alpha=.15)
     trade.legend(title='Order', ncol=2, fontsize=8)
     fig.suptitle('Per-order Pareto fronts pooled across seeds · nominal 4 Ω load')
-    fig.savefig(directory / 'frontier-details.png', dpi=155)
+    with artifact(directory / 'frontier-details.png', force=True) as temp:
+        fig.savefig(temp, dpi=155)
     plt.close(fig)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--backend', choices=('cpu', 'cuda'), default='cpu')
     parser.add_argument('--workers', type=int)
     parser.add_argument('--resume', action='store_true')
@@ -136,7 +140,7 @@ def main():
     args = parser.parse_args()
     root = args.directory
     if args.archived:
-        root.mkdir(parents=True, exist_ok=True)
+        run_directory(root, 'frontier', {'archived': True})
         with gzip.open(DATA / 'frontier.csv.gz', 'rt') as file:
             rows = list(csv.DictReader(file))
         with (DATA / 'frontier-references.csv').open() as file:

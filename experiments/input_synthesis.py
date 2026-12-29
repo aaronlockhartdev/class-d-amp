@@ -9,10 +9,11 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import qmc
 
+from socd._files import run_directory
 from socd.opt import Architecture
 from socd.opt.benchmark import _csv
 from socd.opt.screen import DEFAULT_TESTS
-from socd.opt.verify import switching
+from socd.opt.verify import switching, tracking
 
 from .decomposition import FINAL, OPTIONS, architecture, circuits, panel, trial, winners
 from .local_refinement import problem
@@ -96,11 +97,8 @@ def fixed(task):
         # Fixed source voltage, no per-tone or per-plant sensitivity correction.
         thd = [bench.distortion(f, a, **args) for f, a in tests.thd]
         imd = [bench.imd(tests.imd_tones, (a, a), **args) for a in tests.imd_levels]
-        errors = [abs(r.amplitudes[0]/a-1) for r, (_, a) in zip(thd, tests.thd, strict=True)]
-        errors.extend(abs(r.amplitudes[:2]/a-1).max() for r, a in zip(imd, tests.imd_levels, strict=True))
-        idle = bench.branches[0].refined_frequency_hz.item()
-        locked = all(r.switching_frequency_hz > idle/2 and r.max_switching_gap_s < 5/idle for r in thd+imd)
-        row.update(tracking=locked and max(errors) <= .01, level_error=max(errors),
+        ok, metrics = tracking(bench.branches[0].refined_frequency_hz.item(), thd, imd, tests)
+        row.update(tracking=ok, level_error=metrics['carrier_error'],
                    thd_db=max(r.thd_db for r in thd), imd_db=max(r.imd_db for r in imd))
     except (ArithmeticError, ValueError, np.linalg.LinAlgError) as exc:
         row['failure'] = str(exc)
@@ -198,11 +196,11 @@ def summarize(root):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=8)
     args = parser.parse_args()
     root = args.directory
-    root.mkdir(parents=True)
+    run_directory(root, 'input-synthesis', {})
     with ProcessPoolExecutor(args.workers, mp_context=get_context('spawn')) as pool:
         frozen = list(pool.map(feedback, winners().items()))
         _csv(root/'feedback.csv', frozen)

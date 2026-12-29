@@ -38,7 +38,7 @@ def replay(args, pool, kind):
         for seed, name, order, method in JOBS:
             if (name, order) != (family, args.order):
                 continue
-            path = args.directory/f'{order}-{name}-{seed}-{method}'/f'{args.generation-1:06d}.npz'
+            path = args.directory/f'{order}-{name}-{seed}-{method}'/f'screen/{args.generation:06d}.npz'
             with np.load(path, allow_pickle=False) as data:
                 x = data['points']
             populations.append(x)

@@ -222,7 +222,9 @@ per row. Each result contains:
 - `points`: time-domain refined cycles ordered by `frequency_hz`. Each
   `OperatingPoint` has `duty`, `state` at the rising decision, `multipliers`,
   `spectral_radius`, `stability_status` and `stable`. Pass it directly as
-  `initial=point` on the same amplifier.
+  `initial=point` on the same amplifier. Its duty, frequency and spectral
+  radius are scalars. A `Sweep` has sample arrays and a `Transient` has
+  per-cycle arrays, even for a single sample or cycle.
 - `rails`: constant-output equilibria strictly on the commanded side of
   the comparator. These are states, not claims about stability.
 - `dc_compatible`: whether some bridge mean in [−1, 1] can satisfy all the
@@ -483,6 +485,18 @@ for different sample counts; mask by `np.isfinite(sweep.duties[i])`.
 
 Unavailable numerical outputs are NaN. For arrays use
 `SolveStatus(sweep.status[j]).name` or compare directly against enum members.
+
+### TransientStatus
+
+`Transient.status` is a single status. `Recovery.status` has one entry per
+scenario with a leading circuit axis for batches. Test `recovery.recovered`
+for confirmation of the target orbit.
+
+| Status | Meaning |
+| --- | --- |
+| `OK` | Window completed or recovery confirmed early. The output need not have switched. |
+| `UNRESOLVED` | A transition or integration step could not be resolved. |
+| `EVENT_LIMIT` | The event budget ran out. |
 
 ### SolveStatus
 

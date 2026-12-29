@@ -4,7 +4,7 @@ import csv
 import gzip
 import json
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 from functools import cache
 from itertools import groupby, product
 from multiprocessing import get_context
@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from socd._files import run_directory
 from socd.opt import DEFAULT_OPTIONS, Plant
 from socd.opt.benchmark import _csv
 from socd.opt.verify import switching
@@ -127,13 +128,18 @@ def summarize(rows, checks, plants, *, include_prior=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--backend', default='cpu', choices=('cpu', 'cuda'))
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--archived', action='store_true', help='report from the saved measurements only')
+    parser.add_argument('--resume', action='store_true')
     args = parser.parse_args()
-    args.directory.mkdir(exist_ok=True, parents=True)
     rows = candidates()
+    run_directory(args.directory, 'robustness', {
+        'backend': args.backend, 'archived': args.archived, 'options': asdict(OPTIONS),
+        'candidates': [(identity(r), r['coordinates']) for r in rows],
+        'stages': {stage: [p.config() for p in plants] for stage, plants in stages()},
+    }, resume=args.resume)
     archive = {}
     if args.archived:
         with gzip.open(DATA / 'robustness.csv.gz', 'rt') as file:

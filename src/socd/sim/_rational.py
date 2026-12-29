@@ -3,6 +3,7 @@
 Each row holds roots, optional infinite padding, then a real multiplier.
 """
 import numpy as np
+from numba import njit
 
 
 def factors(roots, gain):
@@ -28,6 +29,17 @@ def system_rows(systems):
     for i, (z, p, k) in enumerate(factors):
         num[i, :len(z)], num[i, -1], den[i, :-1] = z, k, p
     return num, den
+
+
+@njit(cache=True)
+def feedthrough(num, den):
+    """Only equal finite root counts leave a nonzero high-frequency limit."""
+    return num[-1].real if np.isfinite(num[:-1]).sum() == np.isfinite(den[:-1]).sum() else 0.
+
+
+@njit(cache=True)
+def feedthroughs(num, den):
+    return np.array([feedthrough(num[i], den[i]) for i in range(len(num))])
 
 
 def roots(row):

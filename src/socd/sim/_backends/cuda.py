@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
+from .._rational import feedthroughs
 from ..results import SolveStatus
 from .cpu import frequency_metrics, stability_arrays
 from .cpu.harmonics import _root_status
@@ -27,8 +28,7 @@ def _module(points):
 
 def _blocks(circuits, grids, landmarks, duties, budget, settings):
     nums, dens, delays = circuits[:3]
-    same_degree = np.isfinite(nums).sum(axis=1) == np.isfinite(dens).sum(axis=1)
-    direct = np.where(same_degree, -nums[:, -1].real, 0.)
+    direct = -feedthroughs(nums, dens)
 
     limit = int(settings.cuda_workspace_mib) << 20
     max_rows = settings.cuda_batch_size or delays.size

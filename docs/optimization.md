@@ -43,7 +43,7 @@ For a persistent search, install the `opt` extra and supply the problem to a
 ```python
 from socd.opt import Study
 
-study = Study(problem, population=32, budgets=[128], verify=4, simulate=1)
+study = Study(problem, population=32, budgets=[128], adaptive=4, switching=1)
 ```
 
 Run `study.run("runs/lead-corners")` in a new directory. The
@@ -71,7 +71,7 @@ Run `study.run("runs/lead-corners")` in a new directory. The
   current and bridge paths remain feedback only. An origin pole defaults to
   its own sensor error for DC balance; a non-voltage first path otherwise
   defaults to comparator injection. No reference gains are searched.
-  For state links or taps the typed form keeps pairs first, then reals, in
+  For state links or taps both forms keep pairs first, then reals, in
   declaration order within each group, so crossing frequencies don't swap links.
 - `Architecture.transfer(controller)` interprets the same factors as **all**
   of the feedback dynamics. Only the plant delay applies. There is no LC or
@@ -157,19 +157,19 @@ Coordinates in [0, 1] are consumed left to right, block by block:
    is scaled by the section's angular frequency and the block output scale
    applies to the whole block. These weights are realization-specific.
 
-Single nonintegrating voltage paths keep their factored roots during screening.
-Integrating, parallel and shared-state paths use the physical state equations, checked
+Single voltage paths without error injection keep their factored roots during screening.
+Error-driven, parallel and shared-state paths use the physical state equations, checked
 against their factored response at 12 frequencies; unresolved rows fail
 `unresolved_realization` rather than stopping the population. Switching
 verification checks the generalized realization again at 128 frequencies.
 These checks cannot rule out every ill-conditioned design.
 
 ```python
-from socd.opt import Architecture, evaluate
+from socd.opt import Architecture, Problem
 
 space = Architecture("v-r-r+i-r-r")
 points = space.sobol(7, seed=229)
-print(space.order, space.dimension, evaluate(space, points).feasible.sum())
+print(space.order, space.dimension, Problem(space).evaluate(points).feasible.sum())
 ```
 
 ### Error integrators
@@ -178,10 +178,10 @@ print(space.order, space.dimension, evaluate(space, points).feasible.sum())
 it means an ideal integrator. Use `l` for a leaky pole. For example:
 
 ```bash
-uv run --locked --extra opt python -m socd.opt.benchmark driven \
+uv run --locked --extra opt python -m socd.opt.benchmark --out runs/experiments/driven \
   --architecture v-ir-rr --architecture v-lr-rr --architecture v-iir-rrr \
   --architecture v-r-r+v-i-0 --methods moead --population 64 --generations 5 \
-  --seeds 229 --refine 2 --verify 4 --switching 1 \
+  --seeds 229 --adaptive 4 --switching 1 \
   --corner '{"load_ohm":3}' --corner '{"load_ohm":6}'
 ```
 
@@ -194,11 +194,11 @@ For example, `v-r-r+i-r-r` feeds the reference only to the voltage path,
 while `v-r-r+v-i-0` drives both voltage paths with the same error.
 
 ```python
-from socd.opt import Architecture, evaluate
+from socd.opt import Architecture, Problem
 
 space = Architecture("v-ir-rr")
 point = [.73926814, .40395066, .56412666]  # real pole, two zeros
-assert evaluate(space, [point]).feasible.item()
+assert Problem(space).evaluate([point]).feasible.item()
 amp = space.amplifier(point)
 orbit, = amp.solve(.3).points
 assert abs(orbit.duty - .65) < 1e-9
@@ -221,7 +221,7 @@ amplifier: order, uncontrollable and unobservable dimensions, DC nullity
 and free offsets. No state is discarded. Use `amp.loop.minimality()` to
 check just the bridge-to-comparator path.
 
-In a single-seed CUDA run of the example, 109/320 single-integrator,
+In a historical single-seed CUDA run with nominal search and two local populations, 109/320 single-integrator,
 129/320 leaky and 110/320 double-integrator candidates passed nominally.
 Each had four adaptive passes. The selected finalist from each stayed on
 target during switching-level tone checks at 3, 4 and 6 Ω. Only the first
@@ -247,7 +247,7 @@ assert network.links == ((0, 0), (0, 1), (1, 0), (1, 1))
 
 - Controller states are numbered from zero, excluding the two LC states.
   Blocks follow the string order. Within a block, conjugate pairs precede
-  real poles; each group is sorted by increasing magnitude. Each second-order
+  real poles; each group keeps declaration order so links cannot swap when frequencies cross. Each second-order
   section stores the state followed by its scaled derivative. Links apply
   to these realization coordinates, not to the original root labels.
 - One coordinate per link follows the existing path parameters. The rate
@@ -288,11 +288,11 @@ ordinary-pole structures across all orders, add `--ordinary-only` or pass
 `plants=` and the numerical resolution or backend with `options=`.
 
 ```python
-from socd.opt import Requirements, Space, evaluate
+from socd.opt import Problem, Requirements, Space
 
 space = Space(5)
 limits = Requirements(max_spectral_radius=.98, switching_frequency_range_hz=(120e3, 700e3))
-result = evaluate(space, space.sobol(5, seed=229), requirements=limits)
+result = Problem(space, requirements=limits).evaluate(space.sobol(5, seed=229))
 print(result.feasible.sum())
 ```
 
@@ -329,17 +329,17 @@ outside it won't be found. The summary counts overlap:
   A missing or unconverged branch there still prevents scoring the full range.
 
 `Evaluation.constraints` uses finite values ≤ 0 for passing constraints
-(`False` for flags). Without custom objectives, minimize these columns:
+(`False` for flags). The default objectives are:
 
 - Worst estimated bridge THD at 1 and 6 kHz, peak modulations 0.25 and 0.5;
   harmonics up to fifth within 22 kHz.
 - Worst estimated bridge IMD at 19 + 20 kHz, 0.15 and 0.20 peak **per tone**;
   products through third order within 22 kHz.
-- Negative minimum audio loop gain and DC gain ripple over the required
+- Maximize minimum `audio_gain_db` and minimize `gain_ripple_db` over the required
   **stability** interval (normally 10–90%), both in dB. The full-range values
   remain in `min_full_audio_gain_db` and `full_gain_ripple_db`. The audio band
   must remain below half the switching rate throughout characterization.
-- `negative_stable_modulation`: maximize the symmetric modulation depth around
+- `stable_modulation`: maximize the symmetric modulation depth around
   idle, stopping at the last stable sample before a gap or non-stable sample
   on either side. This uses physical stability, not the optional tighter ceiling.
 
@@ -360,22 +360,24 @@ from different candidates. A dash means no passing candidate. These are
 
 ```python
 from dataclasses import replace
-from socd.opt import DEFAULT_OPTIONS, Plant, Space, evaluate
+from socd.opt import DEFAULT_OPTIONS, Plant, Problem, Space
 
 space = Space(5, "mixed")
 points = space.sobol(power=7, seed=229)
-first = evaluate(space, points)
+first = Problem(space).evaluate(points)
 if first.retry.any():
-    retry = evaluate(space, points[first.retry], options=replace(DEFAULT_OPTIONS, harmonics=1000))
+    retry = Problem(space).evaluate(points[first.retry], options=replace(DEFAULT_OPTIONS, harmonics=1000))
     print("new passes", retry.feasible.sum())
 if first.feasible.any():
     corners = (Plant(), Plant(load_ohm=3.), Plant(capacitance_f=714e-9))
-    check = evaluate(space, points[first.feasible], plants=corners, mode="adaptive")
+    check = Problem(space, plants=corners).evaluate(points[first.feasible], mode="adaptive")
     print("pass all corners", check.feasible.sum())
 ```
 
 Multiple plants use the same coordinates. The first plant supplies `idle_hz`;
 other diagnostics take the worst case or flag any observed competitor. All
-corners must pass. Objectives take the worst value across corners and add
-`idle_spread_hz` (maximum minus minimum idle frequency) as a sensitivity metric.
+corners must pass. Audio metrics, stable modulation and stable power use loaded plants only.
+Open circuits contribute to constraints, frequency and stability limits, and mode
+diagnostics. The default multi-plant objectives add `idle_spread_hz` (maximum
+minus minimum idle frequency across loaded plants) as a sensitivity metric.
 A failed corner's NaNs are never averaged away.

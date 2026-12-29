@@ -14,6 +14,7 @@ import moocore
 import numpy as np
 from scipy.stats import spearmanr
 
+from socd._files import output
 from socd.opt import DEFAULT_OPTIONS, Architecture, Space
 from socd.opt.search import Search
 from socd.opt.verify import switching
@@ -51,7 +52,7 @@ def check(task):
 
 def search(name, method, seed, estimator, options, pool):
     p = problem(name)
-    algorithm = Search(p.space, method, seed=seed, population=64, scales=p.scales)
+    algorithm = Search(p, method, seed=seed, population=64)
     for _ in range(12):
         x = algorithm.ask()
         evaluation = static_score(p, x, options) if estimator == "static" else p.evaluate(x, options=options)
@@ -148,7 +149,8 @@ def collect(saved, options, pool):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('csv', type=Path, nargs='?')
+    parser.add_argument('--out', type=Path)
+    parser.add_argument('--force', action='store_true')
     parser.add_argument('--backend', choices=('cpu', 'cuda'), default='cpu')
     parser.add_argument('--workers', type=int, default=1)
     mode = parser.add_mutually_exclusive_group()
@@ -156,14 +158,15 @@ def main():
     mode.add_argument('--retest', type=Path, help='check saved finalists at 3 and 6 ohms with different tones')
     args = parser.parse_args()
     if args.run or args.retest:
-        if args.csv is None:
+        if args.out is None:
             parser.error('specify a new CSV path for the results')
         saved = None
         if args.retest:
             with args.retest.open() as original:
                 saved = list(csv.DictReader(original))
         options = replace(DEFAULT_OPTIONS, backend=args.backend)
-        with ProcessPoolExecutor(args.workers, mp_context=get_context('spawn')) as pool, args.csv.open('x') as file:
+        with (output(args.out, force=args.force) as temp, temp.open('w', newline='') as file,
+              ProcessPoolExecutor(args.workers, mp_context=get_context('spawn')) as pool):
             writer = None
             for row in collect(saved, options, pool):
                 if writer is None:
@@ -171,8 +174,9 @@ def main():
                     writer.writeheader()
                 writer.writerow(row)
                 file.flush()
-    if args.csv:
-        with args.csv.open() as file:
+        print(f'Saved {args.out}')
+    if args.out:
+        with args.out.open() as file:
             report(list(csv.DictReader(file)))
     else:
         with gzip.open(Path(__file__).with_name('data') / 'slew.csv.gz', 'rt') as file:

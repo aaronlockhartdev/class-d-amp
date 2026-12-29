@@ -28,7 +28,7 @@ problem = Problem(
     [Objective("distortion_db", -40, 50), Objective("audio_gain_db", 65, 15)],
 )
 study = Study(problem, methods=["sobol", "nsga2"], seeds=[229],
-              population=16, budgets=[32, 64], verify=2, simulate=1)
+              population=16, budgets=[32, 64], adaptive=2, switching=1)
 assert study.evaluations == 128
 ```
 
@@ -75,13 +75,13 @@ isn't enough to choose an algorithm. And the last column only checks
 whether the spectrum is usable. Even a design marked `ok` can miss the
 distortion targets.
 
-For a visual comparison, launch the optional read-only explorer:
+For a visual comparison, open this run in the [marimo workbench](cli.md#interactive-experiments):
 
 ```sh
-uv run --locked --extra opt --extra plot --with marimo marimo run examples/optimization/explorer.py
+uv run --locked --extra workbench socd opt workbench runs/lead
 ```
 
-Select `sobol-229:4:0` in the table. Moving left reduces estimated distortion;
+Open **Analyze** and select `sobol-229:4:0` in the table. Moving left reduces estimated distortion;
 moving up increases gain. The two methods have separate Pareto fronts.
 The screenshot below shows an earlier run, before the slew correction.
 
@@ -90,18 +90,16 @@ The screenshot below shows an earlier run, before the slew correction.
 ## 4. Check the same design in the simulator
 
 Return to the activated environment and start `python`. The selected design has a pole near 534 kHz and a zero near 149 kHz.
-The switching report uses a different ID because it records the row in
-the adaptive recheck. Match coordinates before comparing results.
+The same ID follows the original screen row through adaptive and switching tests.
 
 ```python
 from socd.opt import Run
 
 run = Run.open("runs/lead")
-screen = run.candidate("sobol-229:4:0")
-checked = run.candidate("sobol-229:adaptive-4-2:0")
-assert screen.coordinates == checked.coordinates
-print(checked.parameters, checked.metrics)
-print(checked.switching[0])  # first plant, CSV fields are strings
+checked = run.candidate("sobol-229:4:0")
+assert checked.feasible and checked.adaptive.feasible
+print(checked.parameters, checked.screen.objectives, checked.adaptive.objectives)
+print(checked.switching[0])  # first plant, numeric fields are numbers
 
 amp = checked.amplifier()
 result = amp.characterize((.1, .9))

@@ -64,7 +64,7 @@ def main():
     options = replace(DEFAULT_OPTIONS, backend=args.backend)
     for order in args.order:
         for generation in args.generation:
-            path = args.directory / f'{order}-231-nsga2' / f'{generation-1:06}.npz'
+            path = args.directory / f'{order}-231-nsga2' / f'screen/{generation:06}.npz'
             replay(path, study(order), options, args.repeats, args.finalists)
 
 

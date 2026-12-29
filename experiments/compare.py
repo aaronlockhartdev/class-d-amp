@@ -1,4 +1,5 @@
 """Compare the seeded Sobol screen with the reference models."""
+import argparse
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,11 +15,12 @@ from experiments.reference_loops import (
     philips_ucd,
     reconstructed,
 )
-from socd.opt import DEFAULT_OPTIONS, Requirements, Space, evaluate
+from socd._files import output as artifact
+from socd._files import run_directory
+from socd.opt import DEFAULT_OPTIONS, Problem, Requirements, Space
 
 # Reproduce the original all-duty stability comparison.
 BASELINE = Requirements(stability_duty_range=(.05, .95))
-OUT = Path(__file__).with_name("plots")
 FREQ = np.r_[np.geomspace(20, 20_000, 2001), np.geomspace(20_000, 1e6, 1001)[1:]]
 AUDIO = FREQ <= 20_000
 COLORS = ("#0058ab", "#cb5100", "#833399", "#00866c", "#343647", "#a87600", "#778596")
@@ -30,13 +32,14 @@ def population(family):
     for order in range(3, 13):
         space = Space(order, family)
         x = space.sobol(7, seed=229)
-        result = evaluate(space, x, requirements=BASELINE)
-        ok, gain = result.feasible, -result.objectives["negative_audio_gain_db"]
+        problem = Problem(space, requirements=BASELINE)
+        result = problem.evaluate(x)
+        ok, gain = result.feasible, result.objectives["audio_gain_db"]
         retry = result.retry
         if retry.any():
-            fine = evaluate(space, x[retry], requirements=BASELINE, options=replace(DEFAULT_OPTIONS, harmonics=1000))
+            fine = problem.evaluate(x[retry], options=replace(DEFAULT_OPTIONS, harmonics=1000))
             ok[retry] = fine.feasible
-            gain[retry] = -fine.objectives["negative_audio_gain_db"]
+            gain[retry] = fine.objectives["audio_gain_db"]
         if not ok.any():
             continue
         responses.append(space.decode(x[ok]).response(FREQ))
@@ -79,15 +82,16 @@ def figure(title, subtitle):
     return fig, axes
 
 
-def finish(fig, name, note):
+def finish(out, fig, name, note):
     fig.legend(*fig.axes[0].get_legend_handles_labels(), ncol=4, loc="upper left", frameon=False,
                bbox_to_anchor=(.08, .895), columnspacing=1.8, handlelength=3)
     fig.text(.09, .018, note, color="#425b71", fontsize=9)
-    fig.savefig(OUT / f"{name}.png", dpi=150)
+    with artifact(out / f"{name}.png", force=True) as temp:
+        fig.savefig(temp, dpi=150)
     plt.close(fig)
 
 
-def by_order(populations, references):
+def by_order(out, populations, references):
     fig, ax = plt.subplots(figsize=(11, 5.8))
     fig.subplots_adjust(left=.09, right=.80, top=.78, bottom=.17)
     fig.text(.09, .91, "Minimum loop gain by total order", fontsize=19, weight="bold", color="#142b44")
@@ -110,11 +114,15 @@ def by_order(populations, references):
     ax.legend(frameon=False, loc="lower left", ncol=2)
     fig.text(.09, .035, "20 Hz–20 kHz, 5–95% duty. 128 draws per group, not optimized limits. Ncore fit is unstable at the duty extremes.",
              color="#425b71", fontsize=9)
-    fig.savefig(OUT / "by-order.png", dpi=150)
+    with artifact(out / "by-order.png", force=True) as temp:
+        fig.savefig(temp, dpi=150)
     plt.close(fig)
 
 def main():
-    OUT.mkdir(exist_ok=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, default=Path('runs/experiments/compare'))
+    args = parser.parse_args()
+    out = run_directory(args.out, 'compare', {})
     populations = [population(family) for family in ("voltage", "mixed")]
     num, den = figure2(4.)
     models = [p[0] for p in populations] + [
@@ -161,9 +169,10 @@ def main():
     audio.set_xticks([20, 100, 1e3, 5e3, 1e4, 2e4], ["20", "100", "1k", "5k", "10k", "20k"])
     vs_duty.set(xlim=(5, 95), xlabel="Duty cycle (%)", ylabel="Minimum, 20 Hz–20 kHz (dB)")
     vs_duty.set_xticks([5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95])
-    by_order(populations, references)
-    finish(bode, "feedback", "Bridge to comparator, including delay but excluding inversion. The dotted line marks 20 kHz. Dashed curves are reference models.")
-    finish(gains, "loop-gain", "Circles: digitized model curves, not hardware data. Crosses: unstable Ncore-fit samples. Reference models retain their own plants and delays.")
+    by_order(out, populations, references)
+    finish(out, bode, "feedback", "Bridge to comparator, including delay but excluding inversion. The dotted line marks 20 kHz. Dashed curves are reference models.")
+    finish(out, gains, "loop-gain", "Circles: digitized model curves, not hardware data. Crosses: unstable Ncore-fit samples. Reference models retain their own plants and delays.")
+    print(f"Saved {out}")
 
 
 if __name__ == "__main__":

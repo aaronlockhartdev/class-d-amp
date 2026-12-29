@@ -1,6 +1,7 @@
 """Recheck diverse finalists and their nearest rejected alternatives, without rerunning search."""
 import argparse
 import csv
+import json
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
@@ -9,6 +10,8 @@ from pathlib import Path
 import moocore
 import numpy as np
 
+from socd._files import output as artifact
+from socd._files import run_directory
 from socd.opt import DEFAULT_OPTIONS
 from socd.opt.benchmark import _csv
 from socd.opt.search import Front
@@ -47,7 +50,7 @@ def select(values, count):
 def sample(directory, problem):
     batches = []
     for g in range(256):
-        with np.load(directory / f"{g:06d}.npz", allow_pickle=False) as data:
+        with np.load(directory / f"screen/{g+1:06d}.npz", allow_pickle=False) as data:
             x = data['points']
             f = np.column_stack([data[f'objectives/{k}'] for k in problem.scales])
             valid = np.isfinite(f).all(axis=1)
@@ -181,7 +184,8 @@ def plot_reversal(groups, path):
         ax.grid(alpha=.2)
     axes[0].set_ylabel('Distortion above target (dB) · lower is better')
     axes[0].legend(frameon=False)
-    fig.savefig(path, dpi=160)
+    with artifact(path, force=True) as temp:
+        fig.savefig(temp, dpi=160)
     plt.close(fig)
 
 
@@ -204,16 +208,23 @@ def report(output, plot=False):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--runs', type=Path, help='completed convergence study; omit to analyze saved pairs')
-    p.add_argument('output', type=Path)
+    p.add_argument('--out', dest='output', required=True, type=Path)
     p.add_argument('--workers', type=int, default=1)
     p.add_argument('--backend', choices=('cpu', 'cuda'), default='cpu')
     p.add_argument('--plot', action='store_true')
+    p.add_argument('--resume', action='store_true')
     args = p.parse_args()
     if args.runs is None:
+        if args.resume:
+            p.error('--resume requires --runs')
         return report(args.output, args.plot)
     rows = []
     options = replace(DEFAULT_OPTIONS, harmonics=1500, cuda_workspace_mib=1024, backend=args.backend)
-    args.output.mkdir(parents=True, exist_ok=True)
+    source = args.runs / 'manifest.json'
+    if not source.is_file() or json.loads(source.read_text()).get('kind') != 'convergence':
+        p.error('--runs must point to a convergence run')
+    run_directory(args.output, 'ranking', {'source': str(args.runs.resolve()), 'backend': args.backend,
+                                          'manifest': json.loads(source.read_text())}, resume=args.resume)
     with ProcessPoolExecutor(args.workers, mp_context=mp.get_context('spawn')) as pool:
         for seed in range(229, 234):
             for order in (10, 6, 3):

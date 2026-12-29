@@ -73,6 +73,9 @@ class Space:
             params.update(current=current, bridge=bridge)
         return params
 
+    def screen_batch(self, points, plant):
+        return self.decode(points, plant), None
+
     def decode(self, points, plant=NOMINAL):
         """Build a batched Loop for rows in the closed unit cube."""
         sections, current, bridge = self._sections(points)

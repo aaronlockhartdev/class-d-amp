@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from socd._files import run_directory
 from socd.opt.benchmark import _csv
 from socd.opt.screen import DEFAULT_TESTS
 
@@ -130,7 +131,7 @@ def summarize(root):
 
 
 def run(root, workers):
-    root.mkdir(parents=True)
+    run_directory(root, 'distributed-input', {})
     plants = tuple(holdout((4., 8.), seed=1440))
     frozen = [(family, x, routes(family, x)) for family, x in winners().items()]
     _csv(root/'weights.csv', [{'family': f, 'route': name, 'weights': json.dumps(w.tolist())}
@@ -148,7 +149,7 @@ def run(root, workers):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=8)
     args = parser.parse_args()
     run(args.directory, args.workers)

@@ -24,7 +24,7 @@ problem = Problem(
     [Objective("distortion_db", -40, 50), Objective("idle_spread_hz", 0, 200e3)],
     plants=[Plant(load_ohm=r) for r in (4, 3, 6)],
 )
-study = Study(problem, population=16, budgets=[64], verify=2)
+study = Study(problem, population=16, budgets=[64], adaptive=2)
 
 if __name__ == "__main__":
     print(study.run("runs/load_sensitivity").summary())

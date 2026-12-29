@@ -7,9 +7,9 @@ These runs used the [benchmark runner](benchmark.md), not the two-objective
 ## Pilot results
 
 ```bash
-uv run --locked --extra opt --extra cuda python -m socd.opt.benchmark pilot \
+uv run --locked --extra opt --extra cuda python -m socd.opt.benchmark --out runs/experiments/pilot \
   --orders 5 10 --feedback voltage mixed --seeds 229 230 231 \
-  --population 64 --generations 10 --backend cuda --verify 6
+  --population 64 --generations 10 --backend cuda --adaptive 6
 ```
 
 Run summaries (`experiments/pilot.csv`) for 46,080 screens and 420 adaptive rechecks on an
@@ -36,11 +36,11 @@ shortlist member) is worth reproducing separately:
 
 ```python
 from dataclasses import replace
-from socd.opt import DEFAULT_OPTIONS, Space, evaluate
+from socd.opt import DEFAULT_OPTIONS, Problem, Space
 
 from experiments.pilot import PILOT
 
-check = evaluate(Space(10), [PILOT], mode="adaptive", options=replace(DEFAULT_OPTIONS, harmonics=2000))
+check = Problem(Space(10)).evaluate([PILOT], mode="adaptive", options=replace(DEFAULT_OPTIONS, harmonics=2000))
 print(check.feasible, check.objectives)
 ```
 

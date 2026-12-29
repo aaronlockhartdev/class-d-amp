@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from socd._files import run_directory
 from socd.opt import DEFAULT_OPTIONS, Plant, Requirements, Speaker, speaker_loads
 from socd.opt.benchmark import _csv
 from socd.opt.search import Search, scores
@@ -63,14 +64,13 @@ def search(job, *, limits=LIMITS):
     lo, hi = np.maximum(0, center-radius), np.minimum(1, center+radius)
     result = {'order': n, 'family': family, 'seed': seed, 'parent': row['candidate']}
     for stage in range(2):
-        algo = Search(problem.space, 'nsga2', population=16, seed=int(seed)+stage, scales=problem.scales)
+        algo = Search(problem, 'nsga2', population=16, seed=int(seed)+stage)
         best = np.inf
         for _ in range(6):
             x = algo.ask()
             points = lo + x*(hi-lo)
             ev = problem.evaluate(points, options=SCREEN)
-            algo.tell(x, ev)
-            _, cost = scores(ev, list(problem.scales), problem.scales)
+            _, cost = algo.tell(x, ev)
             if cost.min() < best:
                 best, probe = cost.min(), points[cost.argmin()]
         result[f'passed{stage}'] = algo.passed
@@ -82,7 +82,7 @@ def search(job, *, limits=LIMITS):
             violations = []
             for plant in challenges:
                 check = replace(problem, plants=(plant,)).evaluate(trial, options=SCREEN)
-                _, cv = scores(check, list(problem.scales), problem.scales)
+                _, cv = scores(check, problem.scales)
                 violations.append(cv.max())
             result['added'] = int(np.argmax(violations)) if max(violations) > 0 else -1
             if result['added'] >= 0:
@@ -187,7 +187,7 @@ def report(root, phase, rows, checks, plants):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--ohms', type=float, nargs='+', help='target ratings (default: 2 4 8)')
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--archived', action='store_true', help='replay the default study without simulation')
@@ -195,11 +195,10 @@ def main():
     if args.archived and args.ohms:
         parser.error('archived data uses 2, 4 and 8 ohms')
     root = args.directory
+    run_directory(root, 'speakers', {'archived': args.archived, 'ohms': args.ohms or (2., 4., 8.)})
     if not args.archived:
-        root.mkdir(parents=True)
         run(root, args.ohms or (2., 4., 8.), args.workers)
         return
-    root.mkdir(exist_ok=True, parents=True)
     ratings = (2., 4., 8.)
     train, extra = envelope(ratings)
     with (DATA/'speaker-shortlist.csv').open() as f:

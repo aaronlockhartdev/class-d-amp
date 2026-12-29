@@ -1,6 +1,5 @@
 import json
 import unittest
-from dataclasses import asdict
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -12,10 +11,9 @@ from socd.opt import (
     Problem,
     Space,
     Speaker,
-    evaluate,
     speaker_loads,
 )
-from socd.opt.study import _problem
+from socd.opt.study import _problem, problem_spec
 
 
 class LoadTests(unittest.TestCase):
@@ -28,7 +26,7 @@ class LoadTests(unittest.TestCase):
             self.assertIsNone(plants[-1].load_ohm)
             self.assertTrue(all(p.delay_s == 120e-9 for p in plants))
             problem = Problem(Space(3), [Objective('thd_db', -130, -60)], plants=plants)
-            self.assertEqual(_problem(json.loads(json.dumps(asdict(problem)))), problem)
+            self.assertEqual(_problem(json.loads(json.dumps(problem_spec(problem)))), problem)
             more = speaker_loads(ratings, verification=True, plant=Plant(delay_s=120e-9))
             self.assertEqual(len(more), len(set(more)))
             self.assertTrue(set(plants) < set(more))
@@ -79,11 +77,21 @@ class LoadTests(unittest.TestCase):
                     assert_allclose(arch.decode(x, plant).response(f)[0],
                                     arch.amplifier(x[0], plant).loop.response(f), rtol=1e-8)
 
+    def test_open_circuit_instability_is_not_loaded_modulation_loss(self):
+        space = Space(6)
+        x = space.sobol(7, 229)[113:114]
+        result = Problem(space, plants=(Plant(), Plant(None))).evaluate(x)
+        self.assertTrue(result.feasible.item())
+        self.assertGreater(result.diagnostics["max_radius"].item(), 1.)
+        self.assertAlmostEqual(result.objectives["stable_modulation"].item(), .9)
+        self.assertIs(result.diagnostics["stable_modulation"], result.objectives["stable_modulation"])
+        self.assertAlmostEqual(result.diagnostics["stable_power_fraction"].item(), .81)
+
     def test_open_circuit_is_a_constraint_not_an_objective(self):
         space = Space(3)
         x = [[.5, .5], [.2, .4]]
-        alone = evaluate(space, x)
-        combined = evaluate(space, x, plants=(Plant(), Plant(None)))
+        alone = Problem(space).evaluate(x)
+        combined = Problem(space, plants=(Plant(), Plant(None))).evaluate(x)
         for name, values in alone.objectives.items():
             assert_allclose(combined.objectives[name], values)
         assert_allclose(combined.objectives['idle_spread_hz'], 0.)
@@ -91,4 +99,4 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(combined.feasible.tolist(), [True, False])
         self.assertGreater(combined.constraints['idle_low'][1], 0.)
         with self.assertRaisesRegex(ValueError, 'nominal'):
-            evaluate(space, x, plants=(Plant(None),))
+            Problem(space, plants=(Plant(None),)).evaluate(x)

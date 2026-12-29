@@ -1,6 +1,5 @@
 """Pipeline the global pilot, selecting switching loads before exhaustive confirmation."""
 import argparse
-import json
 import os
 from dataclasses import asdict
 from functools import partial
@@ -16,9 +15,10 @@ if __name__ == '__main__':
 
 import numpy as np
 
+from socd._files import run_directory, save_json
 from socd.opt import Resources
 from socd.opt.benchmark import _csv
-from socd.opt.study import SCORING, _save
+from socd.opt.study import SCORING
 
 from .global_pilot import GENERATIONS, JOBS, POPULATION, envelope, prepare
 from .pilot_fidelity import score, shortlist
@@ -116,15 +116,11 @@ def run(root, resources, *, resume=False, count=2, exhaustive=False, analysis_pr
     train, unseen, stress = envelope()
     plants = train + unseen + stress
     out = root/'execution'
-    out.mkdir(exist_ok=resume)
     config = {'version': 1, 'scoring': SCORING, 'options': asdict(OPTIONS), 'backend': backend,
               'count': count, 'exhaustive': exhaustive}
     if wide:
         config.update(jobs=jobs, population=population, generations=generations, recovery=True)
-    manifest = out/'config.json'
-    if manifest.exists() and json.loads(manifest.read_text()) != json.loads(json.dumps(config)):
-        raise ValueError('incompatible verification plan')
-    _save(manifest, config)
+    run_directory(out, 'execution', config, resume=resume)
     searches, summary = {}, {}
     start = perf_counter()
 
@@ -151,13 +147,13 @@ def run(root, resources, *, resume=False, count=2, exhaustive=False, analysis_pr
     if wide:
         recovered = [r for r in summary.values() if r['result'] == 'verified' and all(r[s] for s in RECOVERY)]
         stats.update(recovered=len(recovered), recovered_targets=sum(float(r['excess_db']) <= 0 for r in recovered))
-    _save(out/'timing.json', stats)
+    save_json(out/'timing.json', stats)
     print(stats, flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--cpu-workers', type=int, default=min(28, os.process_cpu_count() or 1))
     parser.add_argument('--gpu-streams', type=int, default=0, help='nonblocking CUDA streams (0: CPU only)')
     parser.add_argument('--analysis-processes', action='store_true',

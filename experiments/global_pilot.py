@@ -8,6 +8,7 @@ from itertools import product
 from pathlib import Path
 from time import perf_counter
 
+from socd._files import run_directory
 from socd.opt import Plant
 from socd.opt.benchmark import _csv, optimize, schedule, worker_count
 
@@ -34,7 +35,8 @@ def envelope():
 
 
 def prepare(root, backend, resume, *, population=POPULATION, generations=GENERATIONS):
-    root.mkdir(parents=True, exist_ok=resume)
+    run_directory(root, 'global-pilot', {'backend': backend, 'population': population,
+                                         'generations': generations}, resume=resume)
     train, unseen, stress = envelope()
     plants = [{'role': role, 'plant': json.dumps(p.config())}
               for role, group in zip(('train', 'unseen', 'stress'), (train, unseen, stress), strict=True)
@@ -64,7 +66,7 @@ def _search(job, *, root, train, options, resume, population, generations):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--backend', choices=('cpu', 'cuda'), default='cpu')
     parser.add_argument('--workers', type=int)
     parser.add_argument('--resume', action='store_true')

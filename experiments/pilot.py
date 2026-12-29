@@ -5,7 +5,7 @@ from itertools import product
 import numpy as np
 
 from socd.opt.loads import NOMINAL, Plant
-from socd.opt.screen import DEFAULT_OPTIONS, Requirements, evaluate
+from socd.opt.screen import DEFAULT_OPTIONS, Problem, Requirements
 from socd.opt.space import Space
 from socd.opt.verify import switching
 
@@ -32,7 +32,8 @@ def main():
     points = {"original": PILOT, "trim": trim, **{str(i): local[i] for i in (186, 231, 17)}}
     writer = None
     for plant in plants:
-        check = evaluate(space, list(points.values()), plants=[plant], mode="adaptive", options=options, requirements=limits)
+        problem = Problem(space, requirements=limits, plants=[plant])
+        check = problem.evaluate(list(points.values()), mode="adaptive", options=options)
         for i, (name, x) in enumerate(points.items()):
             row = {"design": name, **plant.config(), "feasible": check.feasible[i],
                    "violations": " ".join(k for k, v in check.constraints.items() if not v[i] <= 0),

@@ -2,6 +2,7 @@
 import argparse
 import csv
 import gzip
+import json
 import multiprocessing as mp
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -11,6 +12,8 @@ from time import perf_counter
 
 import numpy as np
 
+from socd._files import output as artifact
+from socd._files import run_directory
 from socd.opt import DEFAULT_OPTIONS
 from socd.opt.benchmark import _csv
 
@@ -37,11 +40,12 @@ def extract(runs, output, *, holdout=False):
         points = []
         for r in picked:
             generation, row = divmod(int(r['index']), 128)
-            with np.load(runs / name / f'{generation:06d}.npz') as data:
+            with np.load(runs / name / f'screen/{generation+1:06d}.npz') as data:
                 assert data['objectives/distortion_db'][row] == float(r['screen_db'])
                 points.append(data['points'][row])
-        np.savez(output / f'{name}.npz', points=points, holdout=holdout,
-                 expected=[float(r['measured_db']) for r in picked])
+        with artifact(output / f'{name}.npz') as temp:
+            np.savez(temp, points=points, holdout=holdout,
+                     expected=[float(r['measured_db']) for r in picked])
 
 
 def measure(job, *, plan=None):
@@ -110,26 +114,32 @@ def run(path, pool, backend):
                 # 16 cycles moved the worst score by up to 0.044 dB.
                 np.testing.assert_allclose(max(row[f'{t}_16'] for t in TONES), row['expected'], atol=.05)
             rows.append(row)
-    _csv(path.with_suffix('.csv'), rows)
+    _csv(path.parent / 'measurements' / path.with_suffix('.csv').name, rows)
     print(path.stem, len(rows), flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
+    parser.add_argument('--resume', action='store_true')
     parser.add_argument('--extract', type=Path, help='extract late finalists from original convergence runs and exit')
     parser.add_argument('--holdout', action='store_true', help='use remaining ranking rows and just the 2/8/2 tests')
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--backend', choices=('cpu', 'cuda'), default='cpu')
     args = parser.parse_args()
     if args.extract:
-        args.directory.mkdir(parents=True, exist_ok=False)
+        run_directory(args.directory, 'stimuli-input', {'source': str(args.extract.resolve()),
+                                                        'holdout': args.holdout})
         return extract(args.extract, args.directory, holdout=args.holdout)
     if args.holdout:
         parser.error('--holdout applies to --extract; the measurement plan is saved with the points')
+    manifest = args.directory / 'manifest.json'
+    if not manifest.is_file() or json.loads(manifest.read_text()).get('kind') not in ('stimuli-input', 'formulations'):
+        parser.error('expected an extraction or formulations run')
+    run_directory(args.directory / 'measurements', 'stimuli', {'backend': args.backend}, resume=args.resume)
     with ProcessPoolExecutor(args.workers, mp_context=mp.get_context('spawn')) as pool:
         for path in sorted(args.directory.glob('*.npz')):
-            if not path.with_suffix('.csv').exists():
+            if not (args.directory / 'measurements' / path.with_suffix('.csv').name).exists():
                 run(path, pool, args.backend)
 
 

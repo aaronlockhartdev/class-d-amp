@@ -1,7 +1,7 @@
 site_name: socd
 site_description: Simulation and optimization of self-oscillating Class-D amplifiers
 theme:
-  name: material
+  variant: classic
   font: false
   features:
     - navigation.sections

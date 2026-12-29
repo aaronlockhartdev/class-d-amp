@@ -6,6 +6,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
+from socd._files import output
 from socd.opt.benchmark import _csv
 
 from .global_pilot import envelope
@@ -54,12 +55,14 @@ def capture(row):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('output', type=Path)
+    parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--force', action='store_true')
     parser.add_argument('--workers', type=int, default=4)
     args = parser.parse_args()
     rows = read(Path(__file__).parent/'data/global-pilot.csv')
-    with ProcessPoolExecutor(args.workers) as pool:
+    with output(args.out, force=args.force) as temp, ProcessPoolExecutor(args.workers) as pool:
         results = list(pool.map(probe, rows))
-    _csv(args.output, results)
+        _csv(temp, results)
+    print(f'Saved {args.out}')
     for key in ('normal', 'wide', 'coarse'):
         print(key, Counter((r[key] > 0, r['clips']) for r in results if r['tracking'] == 'ok'))

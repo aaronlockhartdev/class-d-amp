@@ -5,6 +5,8 @@ import numpy as np
 from numba import get_num_threads, njit
 from scipy.interpolate import CubicSpline
 
+from ._rational import feedthrough, feedthroughs
+
 
 @njit(inline='always')
 def _product(row, s, out):
@@ -25,7 +27,7 @@ def _moments(num, den, delay, frequencies, weights, u, v, start, stop):
     # V uses dA_n/dm. Real part = edge mean, imaginary part = half difference.
     a, b, g = (np.empty(7, np.complex128), np.empty(7, np.complex128), np.empty(7, np.complex128))
     for i in range(start, stop):
-        direct = num[i,-1].real if np.isfinite(num[i]).sum() == np.isfinite(den[i]).sum() else 0.
+        direct = feedthrough(num[i], den[i])
         lag = np.ones(7)
         for k in range(1, 7):
             lag[k] = lag[k-1]*(-delay[i]/k)
@@ -124,7 +126,7 @@ def _grid(num, den, delay, duties, frequencies, count):
                     + (6*a*dl+4*l*da)*u[4,2] + 12*l*a*v[4,2]
                     + 15*a*a*(v[5,2]+l*u[5,3]) + 10*a*da*u[5,2] + 15*a**3*u[6,3])
     # Restore the linear -D*m(t-delay) term removed from the carrier sums.
-    direct = np.where(np.isfinite(num).sum(1) == np.isfinite(den).sum(1), num[:, -1].real, 0.)
+    direct = feedthroughs(num, den)
     k1 += (direct*delay)[:, None]
     k2 -= (direct*delay**2/2)[:, None]
     k4 += (direct*delay**3/6)[:, None]

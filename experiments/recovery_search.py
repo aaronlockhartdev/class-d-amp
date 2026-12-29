@@ -50,7 +50,7 @@ def search(task):
 
 
 if __name__ == '__main__':
-    args = arguments()
+    args = arguments('recovery-search')
     parents = {r['design']: r for r in read(DATA/'global-pilot.csv')}
     run(search, [(parents[n], arm, args.backend) for n in STARTS for arm in ARMS],
         args.directory/'search.csv', args.workers)

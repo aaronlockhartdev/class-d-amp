@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from socd._files import run_directory
 from socd.opt import (
     DEFAULT_OPTIONS,
     Measurements,
@@ -15,7 +16,7 @@ from socd.opt import (
     Requirements,
     Space,
 )
-from socd.opt.benchmark import _csv, optimize, schedule, worker_count
+from socd.opt.benchmark import Trial, _csv, _inline, schedule, worker_count
 
 METHODS = ("sobol", "nsga2", "moead", "cmaes")
 BUDGETS = (512, 2048, 8192, 32768)
@@ -37,10 +38,10 @@ def study(order):
 
 
 def _switching(directory, generation):
-    (path,) = directory.glob(f"switching-{generation}-*-1.csv")
+    path = directory / "switching" / f"{int(generation):06d}.csv"
     with path.open() as file:
         (row,) = csv.DictReader(file)
-    return row, directory / f"adaptive-{generation}-{path.stem.split('-')[2]}.npz"
+    return row, directory / "adaptive" / f"{int(generation):06d}.npz"
 
 
 def report(directory, summary, problem):
@@ -109,7 +110,7 @@ def finalists(directory, rows):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("directory", type=Path)
+    p.add_argument("--out", dest="directory", required=True, type=Path)
     p.add_argument("--backend", choices=("cuda", "cpu"), default="cpu")
     p.add_argument("--workers", type=int, help="concurrent searches (CUDA: 4, CPU: 1)")
     p.add_argument("--budget", type=int, choices=BUDGETS, default=BUDGETS[-1])
@@ -119,7 +120,8 @@ def main():
     workers = worker_count(p, args)
     options = replace(DEFAULT_OPTIONS, backend=args.backend)
     if not args.report_only:
-        args.directory.mkdir(parents=True, exist_ok=args.resume)
+        run_directory(args.directory, 'convergence', {'backend': args.backend, 'methods': METHODS,
+                                                     'budgets': BUDGETS}, resume=args.resume)
     table = args.directory / "convergence.csv"
     rows = []
     if table.exists():
@@ -129,6 +131,7 @@ def main():
     if args.report_only and not rows:
         p.error("no completed runs in convergence.csv")
     done = {(int(r["evaluations"]), int(r["order"]), int(r["seed"]), r["method"]) for r in rows}
+    trials = {}
     for budget in BUDGETS:
         if args.report_only or budget > args.budget:
             break
@@ -141,9 +144,12 @@ def main():
             order, seed, method = job
             problem = study(order)
             directory = args.directory / f"{order}-{seed}-{method}"
-            result = optimize(directory, problem, method, seed=seed, population=128,
-                              generations=budget//128, options=options, resume=directory.exists(),
-                              verify=6, simulate=1)
+            if job not in trials:
+                trials[job] = Trial(directory, problem, method, seed=seed, population=128, options=options,
+                                    resume=directory.exists())
+            result, checks = trials[job].analyze(budget//128, 6, 1)
+            if checks is not None:
+                result["on_target"] = _inline(checks)
             return report(directory, result, problem)
 
         for result in schedule(search, jobs, workers):

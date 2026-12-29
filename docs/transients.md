@@ -44,7 +44,8 @@ nonzero mean drive. See [DC balance](api.md#solvestatus). Periodic starts use
 the computed state and comparator voltage, not this formula.
 
 - `initial="rest"` starts the filter at zero with an empty delay queue.
-  `initial_bridge=1` or `-1` selects the initial bridge level. The threshold
+  `initial_bridge=1` or `-1` selects the initial bridge level **only at rest**.
+  Saved states and solved cycles supply their own bridge level. The threshold
   defaults to zero. If feedback starts exactly at the threshold, the first
   nonzero derivative determines which way it departs. A decision at zero is possible.
 - `initial=point` on an amplifier starts on a cycle from [a fixed-input solve](api.md#fixed-input-solve-prototype).

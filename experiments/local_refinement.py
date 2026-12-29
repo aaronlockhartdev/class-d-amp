@@ -10,6 +10,7 @@ import numpy as np
 from scipy.optimize import differential_evolution, minimize
 from scipy.stats import qmc
 
+from socd._files import run_directory
 from socd.opt.benchmark import _csv
 
 from .convergence import study
@@ -152,11 +153,11 @@ def audit(pool, parents, results, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--promote', action='store_true', help='also train on three limiting pilot loads')
     args = parser.parse_args()
-    args.directory.mkdir(parents=True)
+    run_directory(args.directory, 'local-refinement', {'promote': args.promote})
     parents = {r['design']: r for r in read(Path(__file__).parent/'data/global-pilot.csv')}
     tasks = [(parents[name], m, args.promote) for m in METHODS for name in PARENTS]
     with ProcessPoolExecutor(args.workers) as pool:

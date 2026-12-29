@@ -5,7 +5,9 @@ import numpy as np
 
 from socd.sim import SolverOptions, StabilityStatus
 
-from .loads import NOMINAL
+from .architecture import Architecture
+from .loads import NOMINAL, Plant
+from .space import Space
 
 # Cover low-frequency competing modes without scanning every subharmonic down to DC.
 DEFAULT_OPTIONS = SolverOptions(frequency_range_hz=(1e4, 1e6), cuda_workspace_mib=512)
@@ -143,31 +145,73 @@ class Objective:
     reference: float
 
     def __post_init__(self):
+        if not isinstance(self.metric, str):
+            raise TypeError("metric must be a name")
         if not self.metric or self.best == self.reference or not np.isfinite([self.best, self.reference]).all():
             raise ValueError("an objective needs a metric and two distinct finite scale endpoints")
 
 
+DEFAULT_OBJECTIVES = (
+    Objective("thd_db", -130., -60.), Objective("imd_db", -135., -60.),
+    Objective("audio_gain_db", 60., 15.), Objective("gain_ripple_db", 0., 20.),
+    Objective("stable_modulation", 1., .7),
+)
+IDLE_SPREAD = Objective("idle_spread_hz", 0., 200e3)
+_METRICS = {o.metric for o in DEFAULT_OBJECTIVES} | {
+    "distortion_db", "stable_power_fraction", "peak_dc_nonlinearity", "min_full_audio_gain_db",
+    "full_gain_ripple_db", "normal_max_radius", "first_instability_duty", "idle_hz", "min_hz",
+    "max_hz", "max_radius", "min_slope", "min_clearance", "competitor", "stable_competitor",
+}
+
+
 @dataclass(frozen=True)
 class Problem:
-    space: object
-    objectives: tuple[Objective, ...]
+    space: Architecture | Space
+    objectives: tuple[Objective, ...] | None = None
     requirements: Requirements = _DEFAULT_REQUIREMENTS
     measurements: Measurements = DEFAULT_TESTS
     plants: tuple = (NOMINAL,)
 
     def __post_init__(self):
-        object.__setattr__(self, "objectives", tuple(self.objectives))
+        if not isinstance(self.space, (Architecture, Space)):
+            raise TypeError("supply an Architecture or Space")
+        if not isinstance(self.requirements, Requirements) or not isinstance(self.measurements, Measurements):
+            raise TypeError("supply Requirements and Measurements")
         object.__setattr__(self, "plants", tuple(self.plants))
-        if not self.plants or not self.objectives or len(self.scales) != len(self.objectives):
-            raise ValueError("need plants and distinct objectives")
+        if not self.plants or not all(isinstance(p, Plant) for p in self.plants):
+            raise ValueError("supply at least one Plant")
+        if self.plants[0].load_ohm is None:
+            raise ValueError("the nominal plant must be loaded")
+        if self.objectives is not None:
+            object.__setattr__(self, "objectives", tuple(self.objectives))
+        if not all(isinstance(o, Objective) for o in self.resolved_objectives):
+            raise TypeError("supply Objective instances")
+        if not self.resolved_objectives or len(self.scales) != len(self.resolved_objectives):
+            raise ValueError("need distinct objectives")
+        available = _METRICS | ({IDLE_SPREAD.metric} if len(self.plants) > 1 else set())
+        if unknown := self.scales.keys() - available:
+            raise ValueError(f"unknown or unavailable objective: {sorted(unknown)}; choose from {sorted(available)}")
+        low, high = self.requirements.characterization_duty_range
+        tests = self.measurements
+        peak = max(max(a for _, a in tests.thd), 2 * max(tests.imd_levels))
+        if peak > min(1 - 2*low, 2*high - 1) + 1e-15:
+            raise ValueError("characterization_duty_range must cover the measurement amplitudes")
+
+    @property
+    def resolved_objectives(self):
+        if self.objectives is None:
+            return DEFAULT_OBJECTIVES + ((IDLE_SPREAD,) if len(self.plants) > 1 else ())
+        return self.objectives
 
     @property
     def scales(self):
-        return {o.metric: (o.best, o.reference) for o in self.objectives}
+        return {o.metric: (o.best, o.reference) for o in self.resolved_objectives}
 
     def evaluate(self, points, *, mode="screen", options=DEFAULT_OPTIONS):
-        return evaluate(self.space, points, plants=self.plants, requirements=self.requirements,
-                        measurements=self.measurements, objectives=self.objectives, mode=mode, options=options)
+        metrics, constraints = _corners(self, points, mode, options)
+        metrics["stable_power_fraction"] = metrics["stable_modulation"]**2
+        metrics["distortion_db"] = self.measurements.distortion(metrics["thd_db"], metrics["imd_db"])
+        return Evaluation({key: metrics[key] for key in self.scales}, constraints, metrics)
 
 
 def _performance(result, normal, tests):
@@ -186,8 +230,12 @@ def _performance(result, normal, tests):
     return {
         "thd_db": np.maximum.reduce(thd),
         "imd_db": np.maximum.reduce(imd),
-        "negative_audio_gain_db": -gain,
+        "audio_gain_db": gain,
         "gain_ripple_db": ripple,
+        "min_full_audio_gain_db": result.min_audio_loop_gain_db,
+        "full_gain_ripple_db": result.dc_gain_ripple_db,
+        "peak_dc_nonlinearity": result.peak_dc_nonlinearity,
+        "stable_modulation": _stable_depth(sw),
     }
 
 
@@ -225,19 +273,11 @@ def _evaluate(loop, mode, options, req, tests, *, speaker=False):
     sw = result.sweep
     left, right = req.stability_duty_range
     normal = (sw.duties >= left) & (sw.duties <= right)
-    objectives = _performance(result, normal, tests) if tests is not None else {}
     unstable = np.isin(sw.stability_status, (StabilityStatus.UNSTABLE, StabilityStatus.MARGINAL))
     radius = np.max(np.where(normal, sw.spectral_radius, -np.inf), axis=1)
-    depth = _stable_depth(sw)
-    objectives["negative_stable_modulation"] = -depth
     constraints = _constraints(result, req, normal, unstable, radius)
     diagnostics = {
-        "min_full_audio_gain_db": result.min_audio_loop_gain_db,
-        "full_gain_ripple_db": result.dc_gain_ripple_db,
-        "peak_dc_nonlinearity": result.peak_dc_nonlinearity,
         "normal_max_radius": radius,
-        "stable_modulation": depth,
-        "stable_power_fraction": depth**2,
         "first_instability_duty": _nearest_idle(np.where(unstable, sw.duties, np.nan)),
         "idle_hz": result.idle_frequency_hz,
         "min_hz": result.min_frequency_hz,
@@ -248,70 +288,48 @@ def _evaluate(loop, mode, options, req, tests, *, speaker=False):
         "competitor": result.has_competitor,
         "stable_competitor": result.has_stable_competitor,
     }
-    return Evaluation(objectives, constraints, diagnostics)
+    if tests is not None:
+        diagnostics.update(_performance(result, normal, tests))
+    return diagnostics, constraints
 
 
-def evaluate(space, points, *, plants=(NOMINAL,), requirements: Requirements = _DEFAULT_REQUIREMENTS,
-             mode="screen", options=DEFAULT_OPTIONS, measurements=DEFAULT_TESTS, objectives=None):
-    """Scan each corner once, then project the shared measurements onto the search objectives."""
-    low, high = requirements.characterization_duty_range
-    peak = max(max(a for _, a in measurements.thd), 2 * max(measurements.imd_levels))
-    if peak > min(1 - 2*low, 2*high - 1) + 1e-15:
-        raise ValueError("characterization_duty_range must cover the measurement amplitudes")
-    result = _corners(space, points, plants, requirements, mode, options, measurements)
-    if objectives is None:
-        return result
-    metrics = result.diagnostics | result.objectives
-    metrics["distortion_db"] = measurements.distortion(metrics["thd_db"], metrics["imd_db"])
-    metrics["audio_gain_db"] = -metrics["negative_audio_gain_db"]
-    if any(o.metric not in metrics for o in objectives):
-        raise ValueError("objective unavailable for these measurements or plants")
-    return Evaluation({o.metric: metrics[o.metric] for o in objectives}, result.constraints, metrics)
-
-
-def _corners(space, points, plants, requirements, mode, options, tests):
+def _corners(problem, points, mode, options):
     """One batched scan per plant. Never average away a failed corner or a NaN."""
-    if not options.stability or not plants:
+    plants, space = problem.plants, problem.space
+    if not options.stability:
         raise ValueError("screening requires stability and at least one plant")
-    rows = []
-    if plants[0].load_ohm is None:
-        raise ValueError("the nominal plant must be loaded")
+    rows, limits = [], []
     loaded = []
     for plant in plants:
         # Open circuit is a stability/operating-limit check, never an audio objective.
-        measurements = tests if plant.load_ohm is not None else None
+        measurements = problem.measurements if plant.load_ohm is not None else None
         opts = options
         if measurements is None:
             # The lossless LC pole is singular. Track only the branch above resonance.
             low, high = options.frequency_range_hz
             resonance = 1/(2*np.pi*np.sqrt(plant.inductance_h*plant.capacitance_f))
             opts = replace(options, frequency_range_hz=(max(low, resonance*(1+1e-8)), high))
-        failed = None
-        if hasattr(space, "screen_batch"):
-            loop, failed = space.screen_batch(points, plant)
-        else:
-            loop = space.decode(points, plant)
-        result = _evaluate(loop, mode, opts, requirements, measurements, speaker=plant.speaker is not None)
+        loop, failed = space.screen_batch(points, plant)
+        metrics, constraints = _evaluate(loop, mode, opts, problem.requirements, measurements,
+                                         speaker=plant.speaker is not None)
         if failed is not None:
-            result.constraints["unresolved_realization"] = failed
-        rows.append(result)
+            constraints["unresolved_realization"] = failed
+        limits.append(constraints)
+        rows.append(metrics)
         if measurements is not None:
-            loaded.append(result)
+            loaded.append(metrics)
     if len(rows) == 1:
-        return rows[0]
-    nominal = rows[0]
-    objectives = {k: np.maximum.reduce([r.objectives[k] for r in loaded]) for k in nominal.objectives}
-    objectives["idle_spread_hz"] = np.ptp([r.diagnostics["idle_hz"] for r in loaded], axis=0)
-    constraints = {k: np.maximum.reduce([r.constraints[k] for r in rows]) for k in nominal.constraints}
-    diagnostics = {}
-    for key in nominal.diagnostics:
-        values = [r.diagnostics[key] for r in rows]
+        return rows[0], limits[0]
+    constraints = {k: np.maximum.reduce([r[k] for r in limits]) for k in limits[0]}
+    metrics = {"idle_spread_hz": np.ptp([r["idle_hz"] for r in loaded], axis=0)}
+    for key in rows[0]:
+        # Open circuits omit the loaded performance metrics, never a failing value.
+        values = [r[key] for r in rows if key in r]
         if key == "idle_hz":
-            diagnostics[key] = values[0]
+            metrics[key] = values[0]
         elif key == "first_instability_duty":
-            diagnostics[key] = _nearest_idle(np.column_stack(values))
+            metrics[key] = _nearest_idle(np.column_stack(values))
         else:
-            lower_is_worse = key.startswith("min_") or key in ("stable_modulation", "stable_power_fraction")
-            operation = np.minimum if lower_is_worse else np.maximum
-            diagnostics[key] = operation.reduce(values)
-    return Evaluation(objectives, constraints, diagnostics)
+            lower_is_worse = key.startswith("min_") or key in ("audio_gain_db", "stable_modulation")
+            metrics[key] = (np.minimum if lower_is_worse else np.maximum).reduce(values)
+    return metrics, constraints

@@ -2,6 +2,7 @@
 import numpy as np
 from numba import get_num_threads, njit, prange
 
+from ..._rational import feedthrough
 from ..._rational import roots as finite_roots
 from ...results import SolveStatus
 from ...settings import _track
@@ -167,7 +168,7 @@ def _batch(nums, dens, delays, grid, fine, landmarks, offsets, harmonics, rtol, 
 def _prepare(num, den, delay, grid, landmarks, harmonics, rtol, workspace=None, build=True):
     if landmarks.size:
         grid = np.unique(np.concatenate((grid, landmarks)))
-    direct = -num[-1].real if np.isfinite(num[:-1]).sum() == np.isfinite(den[:-1]).sum() else 0.
+    direct = -feedthrough(num, den)
     harmonic_s = 2j * np.pi * np.arange(1, harmonics + 1)
     # The bracket scan needs only the imaginary part, laid out by harmonic.
     if workspace is None:

@@ -10,6 +10,8 @@ from math import pi
 from multiprocessing import get_context
 from pathlib import Path
 
+from socd._files import output as artifact
+from socd._files import run_directory
 from socd.opt import Plant, speaker_loads
 from socd.opt.benchmark import _csv
 
@@ -138,18 +140,19 @@ def plot(path, table):
     axes[0].set_ylabel('Switching THD (dB) · lower is better')
     axes[1].legend(loc='center left', bbox_to_anchor=(1, .5), fontsize=8, title='Starting design')
     fig.suptitle('Best worst-case THD per matched search · gaps indicate no qualifying finalist')
-    fig.savefig(path, dpi=160)
+    with artifact(path, force=True) as temp:
+        fig.savefig(temp, dpi=160)
     plt.close(fig)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
+    parser.add_argument('--out', dest='directory', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=1)
     parser.add_argument('--archived', action='store_true', help='replay the saved experiment')
     parser.add_argument('--plot', action='store_true')
     args = parser.parse_args()
-    args.directory.mkdir(parents=True, exist_ok=args.archived)
+    run_directory(args.directory, 'impedance', {'archived': args.archived})
     if args.archived:
         with (DATA/'impedance-shortlist.csv').open() as file:
             rows = list(csv.DictReader(file))

@@ -16,7 +16,10 @@ if __name__ == "__main__":
         if not candidates:
             parser.error("no feasible designs saved")
         selected = candidates[0]  # An example, not a ranking.
-    print(selected.id, selected.parameters, selected.metrics)
+    print(selected.id, selected.parameters)
+    print("Screen:", selected.metrics, "failures:", selected.screen.failures)
+    if selected.adaptive:
+        print("Adaptive:", selected.adaptive.objectives, "failures:", selected.adaptive.failures)
     for measurement in selected.switching:
         print(measurement)
     limits = run.study.problem.requirements

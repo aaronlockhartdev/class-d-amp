@@ -19,7 +19,7 @@ problem = Problem(
     objectives=[Objective("distortion_db", -40., 50.), Objective("audio_gain_db", 65., 15.)],
 )
 study = Study(problem, methods=["sobol", "nsga2"], seeds=[229], population=16,
-              budgets=[32, 64], verify=2, simulate=1)
+              budgets=[32, 64], adaptive=2, switching=1)
 
 if __name__ == "__main__":
     print(study.run("runs/lead").summary())
