@@ -9,12 +9,41 @@ from pathlib import Path
 import numpy as np
 
 if find_spec('pymoo'):
-    from experiments import frontier, robust_search, robustness
+    from experiments import frontier, robust_search, robustness, speakers
     from experiments.representations import FAMILIES, ORDERS, SEEDS, space, verified
 
 
 @unittest.skipUnless(find_spec('pymoo'), 'requires the opt extra')
 class RepresentationTests(unittest.TestCase):
+    def test_speaker_search_keeps_a_blind_set(self):
+        for ratings in ((6.,), (4., 8.), (2., 4., 8.)):
+            train, extra = speakers.envelope(ratings)
+            blind = tuple(speakers.holdout(ratings))
+            self.assertEqual({p.load_ohm for p in train + extra + blind if p.speaker}, set(ratings))
+            self.assertEqual(len(set(train + extra + blind)), len(train + extra + blind))
+        grid = train + extra
+        self.assertEqual((len(grid), len(blind)), (96, 48))
+        with (speakers.DATA/'speaker-shortlist.csv').open() as f:
+            designs = [r for r in csv.DictReader(f) if r['phase'] == 'refit']
+        with gzip.open(speakers.DATA/'speaker-checks.csv.gz', 'rt') as f:
+            checks = [r for r in csv.DictReader(f) if r['phase'] == 'refit']
+        fit = [r for r in checks if int(r['plant']) < len(grid)]
+        results = list(speakers.summarize(designs, fit, grid))
+        self.assertEqual(len(results), 8)
+        self.assertTrue(all(not r['failed'] for r in results))
+        self.assertEqual(sum(r['thd_db'] <= -110 and r['imd_db'] <= -115 for r in results), 2)
+        results = list(speakers.summarize(designs, checks, grid + blind))
+        self.assertTrue(all(r['failed'] and np.isnan(r['thd_db']) for r in results))
+        rejected = [r for r in checks if r['failed']]
+        self.assertEqual(len(rejected), 28)
+        for r in rejected:
+            p = (grid + blind)[int(r['plant'])]
+            self.assertTrue(p.load_ohm == 2 and p.parallel_rc)
+            self.assertEqual(r['failed'], 'idle')
+            self.assertGreater(float(r['idle_hz']), 600e3)
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            list(speakers.summarize(designs, checks[:-1], grid + blind))
+
     def test_equal_order_and_frequency_mapping(self):
         for n in ORDERS:
             for family in FAMILIES:

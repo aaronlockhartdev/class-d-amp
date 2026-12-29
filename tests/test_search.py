@@ -123,14 +123,14 @@ class AlgorithmTests(unittest.TestCase):
 
     def test_switching_requires_adaptive_passes_and_all_corners(self):
         kwargs = {"space": Space(3), "method": "sobol", "population": 16, "generations": 1, "seed": 229,
-                  "requirements": Requirements(), "plants": (Plant(), Plant(8.)), "verify": 3, "simulate": 1}
+                  "requirements": Requirements(), "plants": (Plant(), Plant(None), Plant(8.)), "verify": 3, "simulate": 1}
         with TemporaryDirectory() as tmp, patch("socd.opt.benchmark.switching") as check:
             folder = Path(tmp) / "run"
             check.side_effect = [{"status": "ok"}, {"status": "off_target"}]
             summary = run(folder, **kwargs)
             self.assertEqual(summary["simulated"], 1)
             self.assertEqual(summary["on_target"], 0)
-            self.assertEqual([call.args[2] for call in check.call_args_list], list(kwargs["plants"]))
+            self.assertEqual([call.args[2] for call in check.call_args_list], [Plant(), Plant(8.)])
             self.assertEqual(summary, run(folder, **kwargs, resume=True))
             self.assertEqual(check.call_count, 2)
             with self.assertRaises(ValueError):

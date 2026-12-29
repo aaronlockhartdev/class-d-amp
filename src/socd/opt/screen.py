@@ -1,11 +1,11 @@
 """Batched nominal feedback objectives, independent of the search algorithm."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from socd.sim import SolverOptions, StabilityStatus
 
-from .space import NOMINAL
+from .loads import NOMINAL
 
 # Cover low-frequency competing modes without scanning every subharmonic down to DC.
 DEFAULT_OPTIONS = SolverOptions(frequency_range_hz=(1e4, 1e6), cuda_workspace_mib=512)
@@ -213,17 +213,19 @@ def _constraints(result, req, normal, unstable, radius):
     return constraints
 
 
-def _evaluate(loop, mode, options, req, tests):
+def _evaluate(loop, mode, options, req, tests, *, speaker=False):
     lo, hi = req.idle_frequency_range_hz
     result = loop.characterize(
         req.characterization_duty_range, include_duties=req.stability_duty_range,
         audio_band_hz=req.audio_band_hz, target_frequency_hz=req.target_frequency_hz or (lo+hi)/2,
         mode=mode, options=options, include_branches=mode != "screen",
+        # Slow mechanical modes trigger dense subdivision near the unit circle.
+        max_evaluations=2048 if speaker else 500,
     )
     sw = result.sweep
     left, right = req.stability_duty_range
     normal = (sw.duties >= left) & (sw.duties <= right)
-    objectives = _performance(result, normal, tests)
+    objectives = _performance(result, normal, tests) if tests is not None else {}
     unstable = np.isin(sw.stability_status, (StabilityStatus.UNSTABLE, StabilityStatus.MARGINAL))
     radius = np.max(np.where(normal, sw.spectral_radius, -np.inf), axis=1)
     depth = _stable_depth(sw)
@@ -272,19 +274,34 @@ def _corners(space, points, plants, requirements, mode, options, tests):
     if not options.stability or not plants:
         raise ValueError("screening requires stability and at least one plant")
     rows = []
+    if plants[0].load_ohm is None:
+        raise ValueError("the nominal plant must be loaded")
+    loaded = []
     for plant in plants:
+        # Open circuit is a stability/operating-limit check, never an audio objective.
+        measurements = tests if plant.load_ohm is not None else None
+        opts = options
+        if measurements is None:
+            # The lossless LC pole is singular. Track only the branch above resonance.
+            low, high = options.frequency_range_hz
+            resonance = 1/(2*np.pi*np.sqrt(plant.inductance_h*plant.capacitance_f))
+            opts = replace(options, frequency_range_hz=(max(low, resonance*(1+1e-8)), high))
+        failed = None
         if hasattr(space, "screen_batch"):
             loop, failed = space.screen_batch(points, plant)
-            result = _evaluate(loop, mode, options, requirements, tests)
-            result.constraints["unresolved_realization"] = failed
         else:
-            result = _evaluate(space.decode(points, plant), mode, options, requirements, tests)
+            loop = space.decode(points, plant)
+        result = _evaluate(loop, mode, opts, requirements, measurements, speaker=plant.speaker is not None)
+        if failed is not None:
+            result.constraints["unresolved_realization"] = failed
         rows.append(result)
+        if measurements is not None:
+            loaded.append(result)
     if len(rows) == 1:
         return rows[0]
     nominal = rows[0]
-    objectives = {k: np.maximum.reduce([r.objectives[k] for r in rows]) for k in nominal.objectives}
-    objectives["idle_spread_hz"] = np.ptp([r.diagnostics["idle_hz"] for r in rows], axis=0)
+    objectives = {k: np.maximum.reduce([r.objectives[k] for r in loaded]) for k in nominal.objectives}
+    objectives["idle_spread_hz"] = np.ptp([r.diagnostics["idle_hz"] for r in loaded], axis=0)
     constraints = {k: np.maximum.reduce([r.constraints[k] for r in rows]) for k in nominal.constraints}
     diagnostics = {}
     for key in nominal.diagnostics:

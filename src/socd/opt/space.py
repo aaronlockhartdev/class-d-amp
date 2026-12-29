@@ -8,20 +8,7 @@ from scipy.stats import qmc
 
 from socd.sim import Amplifier, Loop
 
-
-@dataclass(frozen=True)
-class Plant:
-    load_ohm: float = 4.
-    inductance_h: float = 30e-6
-    capacitance_f: float = 680e-9
-    delay_s: float = 150e-9
-
-    def __post_init__(self):
-        values = np.array([self.load_ohm, self.inductance_h, self.capacitance_f, self.delay_s])
-        if not np.isfinite(values).all() or np.any(values[:3] <= 0) or self.delay_s < 0:
-            raise ValueError("expected positive R, L, C and nonnegative delay")
-
-NOMINAL = Plant()
+from .loads import NOMINAL
 
 
 def _coordinates(points, dimension):
@@ -117,29 +104,20 @@ def _roots(w, q):
 
 
 def _voltage(plant, sections):
-    lc = plant.inductance_h * plant.capacitance_f
-    poles = list(np.roots([lc, plant.inductance_h / plant.load_ohm, 1.]))
-    zeros, gain = [], 1/lc
+    zeros, poles, gain = plant.voltage_factors()
     for wp, wz, qp, qz in sections:
         poles.extend(_roots(wp, qp))
         zeros.extend(_roots(wz, qz))
         gain = gain * (wp/wz)**(1 if qp is None else 2)
-    return Loop.from_zpk(np.column_stack(zeros), np.column_stack(np.broadcast_arrays(*poles)), gain, plant.delay_s)
+    return Loop.from_zpk(np.column_stack(np.broadcast_arrays(*zeros)),
+                         np.column_stack(np.broadcast_arrays(*poles)), gain, plant.delay_s)
 
 
-def _plant(plant, size, order):
-    a = np.zeros((size, order, order))
-    b = np.zeros((size, order))
-    a[:, 0, 1] = -1/plant.inductance_h
-    a[:, 1, 0] = 1/plant.capacitance_f
-    a[:, 1, 1] = -1/(plant.load_ohm*plant.capacitance_f)
-    b[:, 0] = 1/plant.inductance_h
-    return a, b
 
 
 def _matrices(plant, sections, order, current, bridge):
     # One physical LC. Feed v_C + current*i_L + bridge*u through the same controller.
-    a, b = _plant(plant, len(current), order)
+    a, b = plant.matrices(len(current), order)
     c = np.zeros_like(b)
     c[:, 0], c[:, 1], d = current, 1., bridge
     i = 2

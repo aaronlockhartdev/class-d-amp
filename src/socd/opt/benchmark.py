@@ -12,6 +12,7 @@ import numpy as np
 
 from .architecture import Architecture
 from .archive import Archive
+from .loads import NOMINAL, Plant
 from .screen import (
     DEFAULT_OPTIONS,
     DEFAULT_TESTS,
@@ -21,7 +22,7 @@ from .screen import (
     evaluate,
 )
 from .search import METHODS, SCALES, Front, Search, scores
-from .space import NOMINAL, Plant, Space
+from .space import Space
 from .study import SCORING
 from .verify import switching
 
@@ -60,7 +61,7 @@ _switching_lock = Lock()
 
 
 def _switching(path, space, x, chosen, plants, requirements, options, measurements):
-    jobs = [(i, j) for i in chosen for j in range(len(plants))]
+    jobs = [(i, j) for i in chosen for j, plant in enumerate(plants) if plant.load_ohm is not None]
     if path.exists():
         with path.open(newline="") as file:
             rows = list(csv.DictReader(file))
@@ -207,7 +208,7 @@ def run(directory, space, method, *, population, generations, seed, requirements
                          "requirements": asdict(requirements), "options": asdict(options), "scales": scales or SCALES,
                          "scoring": SCORING, "measurements": asdict(measurements),
                          "custom_objectives": scales is not None,
-                         "plants": [asdict(p) for p in plants],
+                         "plants": [p.config() for p in plants],
                          **({"reference": "sensor-error-v2"} if isinstance(space, Architecture)
                             and space.error_feedback else {}),
                          **({"refine": refine, "radius": radius} if refine else {})}, indent=2)

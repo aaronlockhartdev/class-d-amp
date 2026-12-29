@@ -46,7 +46,7 @@ def identity(row):
 
 
 def condition(row):
-    return Plant(**{k: float(row[k]) for k in vars(Plant())})
+    return Plant(**{k: float(row[k]) for k in Plant().config()})
 
 
 def stages():
@@ -79,7 +79,7 @@ def assess(rows, plants, backend):
             diag = result.diagnostics
             for i, row in enumerate(group):
                 failed = ';'.join(k for k, values in result.constraints.items() if not values[i] <= 0)
-                rec = {**{k: row[k] for k in KEY}, **vars(plant), 'failed': failed,
+                rec = {**{k: row[k] for k in KEY}, **plant.config(), 'failed': failed,
                        'idle_hz': diag['idle_hz'][i], 'radius': diag['normal_max_radius'][i],
                        'stable_depth': diag['stable_modulation'][i], 'gain_db': diag['audio_gain_db'][i],
                        'estimate_db': diag['distortion_db'][i], 'status': 'rejected',

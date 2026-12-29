@@ -305,6 +305,77 @@ NUMBA_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 \
   uv run --locked --extra opt python -m experiments.robust_search runs/retuned --workers 12
 ```
 
+## Retuning for loudspeaker loads
+
+The resistive winner was **not** stable on the speaker grid. The frozen order-11
+benchmark failed 53 of 96 local stability checks, including open circuit. Its
+largest sampled spectral radius was 1.61. This is different from missing a
+switching-frequency limit with an otherwise stable mode.
+
+```sh
+# Rebuild the tables from the saved default run; no simulation.
+uv run --locked --extra opt python -m experiments.speakers runs/speaker-report --archived
+# Rerun, or change --ohms to e.g. 4 8 or a single 6. Use a new directory.
+NUMBA_NUM_THREADS=2 VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  uv run --locked --extra opt python -m experiments.speakers runs/speakers --ohms 2 4 8 --workers 6
+```
+
+`--ohms` sets **nominal ratings**, not the minimum or maximum of an impedance
+curve. See [Speaker loads](../docs/opt-api.md#speaker-loads) for the passive
+model. These synthetic loads are not calibrated to a driver. The extra load
+states affect stability, not controller order. The mechanical modes decay
+slowly: a stable driver can give a radius near 0.99985. We require every
+sampled mode of the selected orbit to be stable rather than applying the
+resistive study's 0.98 cutoff. We also restrict this study to 10–90% duty and
+search for the wanted mode near 500 kHz in the 60 kHz–1 MHz band. This does
+not rule out lower-frequency competitors.
+
+We started from the first pick in each of six order-6/8 neighborhoods from
+`data/robust-shortlist.csv`. Each search used two six-generation NSGA-II stages
+of 16 candidates, initially within ±0.06 of the parent (±0.20 for the lead
+pole). The first stage optimized the same two worst-case objectives as before,
+using 16 conditions: three resistors, six drivers, two RC shunts, an open
+circuit, and four resistive LC/delay corners. The open circuit checks stability
+and operating limits only. Every fifth extra condition challenged up to two
+front members (or the least-infeasible point); the second stage added the worst
+violated condition, if any, and searched a half-width neighborhood from scratch.
+
+We checked the new finalists on 96 conditions, using 81 requested duty points,
+1,000 base harmonics and switching simulation on the loaded conditions that
+passed. For drivers we used 16 coherent periods because short windows picked up
+low-frequency ringing, and allowed 30 ms for startup. These checks do not test
+current limits, thermal safety or protection hardware.
+
+| Search | Checked | Passed original 96 | Also met both distortion targets there | Passed all 144 |
+|---|---:|---:|---:|---:|
+| Initial | 10 | 1 | 0 | Not tested |
+| Refit | 8 | 8 | 2 | 0 |
+
+For the refit we promoted four combined driver and component corners and a
+2 Ω RC shunt to training and repeated the search around candidate 0 from each
+initial neighborhood. **The original grid is no longer a holdout.** We reserved
+48 new cases (seed 1423): 12 drivers and four crossover loads per rating, each
+with its own filter and delay variation. All 28 rejections on these new cases
+were 2 Ω RC loads above the 600 kHz idle ceiling. None showed local instability.
+
+The two order-8 leaky designs met both targets on the 96-condition grid:
+
+| Refit pick | Min audio loop gain | Worst THD | Worst IMD | Max idle on new cases |
+|---|---:|---:|---:|---:|
+| 8-leaky-944-0 | 63.12 dB | −111.93 dB | −116.75 dB | 606.94 kHz |
+| 8-leaky-944-1 | 60.40 dB | −113.12 dB | −118.24 dB | 606.24 kHz |
+
+Each passed 142/144 conditions. Denser adaptive rechecks at the two rejected
+loads (indices 108 and 110) confirmed the excess idle frequency and radii below
+0.99. We did not relax the limit or feed those two cases back into training.
+All 2,095 successful loaded switching checks, including the benchmark, started
+correctly. Neither clipping polarity recovered by the 3 ms test deadline.
+
+`data/speaker-shortlist.csv` and `data/speaker-checks.csv.gz` index candidates
+by phase, order, family, seed and pick. Each phase renumbers its picks. The
+report lists failing plant indices instead of computing a worst case from a
+partial set. `safety` denotes a passed open-circuit check, not a safety claim.
+
 ## Convergence on a fixed plant
 
 ```sh

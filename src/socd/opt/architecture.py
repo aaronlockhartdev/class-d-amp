@@ -8,7 +8,7 @@ from socd.sim import Loop
 
 from ._shorthand import parse
 from .controller import Controller, _Pair, degree, layout, physical
-from .space import NOMINAL, _amplifier, _coordinates, _plant, _roots
+from .space import NOMINAL, _amplifier, _coordinates, _roots
 
 
 def _factors(spec, coords, size, *, sort=True):
@@ -225,11 +225,12 @@ class Architecture:
             z, kz = _factors(path.zeros, coords, len(x))
             gain = kp/kz * next(coords)
             if not self.bare:
-                lc = plant.inductance_h * plant.capacitance_f
-                p.extend(np.roots([lc, plant.inductance_h / plant.load_ohm, 1.]))
-                gain /= lc
-            return Loop.from_zpk(np.column_stack(z) if z else [], np.column_stack(np.broadcast_arrays(*p)),
-                                 gain, plant.delay_s)
+                zeros, poles, scale = plant.voltage_factors()
+                p.extend(poles)
+                z.extend(zeros)
+                gain *= scale
+            return Loop.from_zpk(np.column_stack(np.broadcast_arrays(*z)) if z else [],
+                                 np.column_stack(np.broadcast_arrays(*p)), gain, plant.delay_s)
         matrices, _ = self._matrices(x, plant)
         return Loop(*matrices, plant.delay_s)
 
@@ -249,7 +250,7 @@ class Architecture:
             a = np.zeros((len(x), self.order, self.order))
             b = np.zeros((len(x), self.order))
         else:
-            a, b = _plant(plant, len(x), self.order)
+            a, b = plant.matrices(len(x), self.order)
         c, d = np.zeros_like(b), np.zeros(len(x))
         br, dr = np.zeros_like(b), np.zeros_like(d)
         coords = self._coordinates(x)

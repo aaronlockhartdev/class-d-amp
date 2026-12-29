@@ -16,8 +16,9 @@ from .controller import (
     RealZero,
     degree,
 )
+from .loads import Plant
 from .screen import DEFAULT_OPTIONS, Measurements, Objective, Problem, Requirements
-from .space import Plant, Space
+from .space import Space
 
 METHODS = ("sobol", "nsga2", "nsga3", "moead", "gde3", "cmaes")
 SCORING = "slew-64-min-500us"

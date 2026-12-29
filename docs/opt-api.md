@@ -76,7 +76,7 @@ coordinate mappings. The following methods use unit coordinates in [0, 1]:
 binds the design variables to a nonempty list of distinct objective metrics
 and at least one plant. The first plant is nominal.
 
-- `Plant(load_ohm=4., inductance_h=30e-6, capacitance_f=680e-9, delay_s=150e-9)`.
+- `Plant(load_ohm=4., inductance_h=30e-6, capacitance_f=680e-9, delay_s=150e-9, speaker=None, parallel_rc=None)`.
   Each instance represents one complete load, filter and delay combination.
 - `Requirements(...)` sets [hard constraints and analysis ranges](optimization.md#requirements).
 - `Measurements(...)` sets `thd` pairs of (Hz, peak modulation), `imd_tones`
@@ -98,6 +98,45 @@ of 512 MiB. Pass [SolverOptions](api.md#numerical-options) with stability enable
 The lower-level `evaluate(space, points, *, plants, requirements, mode, options,
 measurements, objectives)` accepts the same defaults. Omitting `objectives`
 returns the [benchmark metrics](optimization.md#what-passes) before projection.
+
+### Speaker loads
+
+`speaker_loads(nominal_ohms=(2., 4., 8.), *, verification=False, plant=Plant(), include_open=True)`
+returns a tuple of `Plant` objects. Pass one rating or a sequence of distinct positive
+ratings. The first is the nominal resistor. `plant` supplies L, C and delay.
+The larger deterministic verification set includes the training set; use set
+difference for unseen loads. With the default ratings the sets have 12 and 88 members.
+
+```python
+from socd.opt import Objective, Problem, Requirements, Space, speaker_loads
+
+ratings = (4., 8.)  # or e.g. 6. for a single nominal impedance
+training = speaker_loads(ratings)
+held_out = [p for p in speaker_loads(ratings, verification=True) if p not in training]
+problem = Problem(Space(6), [Objective('distortion_db', -40, 50),
+                             Objective('audio_gain_db', 65, 15)],
+                  requirements=Requirements(characterization_duty_range=(.1, .9)),
+                  plants=training)
+assert training[0].load_ohm == 4. and held_out
+```
+
+- A plain `Plant(r)` is a resistor. `Plant(r, speaker=Speaker(coil_h, resonance_hz,
+  q, dc_ratio=.8, peak_ratio=5., loss_ohm=None))` treats `r` as the driver rating.
+  The impedance is `Re + (s Le || Rloss) + (Rm || s Lm || 1/(s Cm))` with
+  `Re = r*dc_ratio`, `Rm = r*peak_ratio - Re`, `Lm = Rm/(ω₀ q)` and
+  `Cm = q/(ω₀ Rm)`. Omitting `loss_ohm` gives an ideal coil. The peak ratio
+  excludes the coil contribution. These synthetic curves exercise the switching
+  band as well as audio; they are not measured speaker impedances.
+- `parallel_rc=(ohms, farads)` adds a series RC branch across the load. `Plant(None)`
+  is an open circuit and must follow a loaded plant. It checks operating limits and
+  local stability above the undamped LC resonance, but contributes neither audio
+  objectives nor switching measurements. This is not an electrical safety test.
+- Driver and shunt states participate in the return map without increasing design
+  order. Slow mechanical modes can have radii above 0.999. `max_spectral_radius`
+  applies to **all** modes; the default 1 still rejects marginal and unstable modes.
+  Adaptive driver checks allow up to 2,048 duty evaluations. For driver loads,
+  optimizer verification uses 16 coherent periods and allows 30 ms for startup
+  to distinguish slow settling from a failed start. Clip tests still end at 3 ms.
 
 ### Evaluation
 

@@ -17,7 +17,8 @@ def switching(space, point, plant, requirements, options=DEFAULT_OPTIONS, *, mea
     row.update(order=space.order, uncontrollable=None, unobservable=None, dc_nullity=None, free_offsets=None)
     try:
         amp = space.amplifier(point, plant)
-        row.update(amp.minimality()._asdict())
+        # External load states participate in the dynamics, not the design order.
+        row.update(amp.minimality()._asdict(), order=space.order)
         bench = amp.at_idle(target_frequency_hz=target, options=options)
         idle, = bench.branches
         row["idle_hz"] = idle.refined_frequency_hz.item()
@@ -25,7 +26,9 @@ def switching(space, point, plant, requirements, options=DEFAULT_OPTIONS, *, mea
         clip = [[(0., 0.), (.5e-3, sign*2.), (1e-3, 0.)] for sign in (1, -1)]
         tests = [("rest", ["startup"], [0.]), ("target", ["clip_positive", "clip_negative"], clip)]
         for initial, names, schedules in tests:
-            check = amp.recovery(idle, schedules, initial=initial, duration=.003, options=options)
+            # Slow driver modes can take several milliseconds to settle from rest.
+            duration = .03 if plant.speaker and initial == "rest" else .003
+            check = amp.recovery(idle, schedules, initial=initial, duration=duration, options=options)
             for i, name in enumerate(names):
                 if check.status[i] == TransientStatus.OK:
                     row[name] = "recovered" if check.recovered[i] else "timeout"
@@ -38,6 +41,9 @@ def switching(space, point, plant, requirements, options=DEFAULT_OPTIONS, *, mea
         if not np.all(np.isfinite(gain) & (gain > 0)):
             return row
         measure = {"bandwidth_hz": measurements.bandwidth_hz}
+        if plant.speaker:
+            # Reduce spectral leakage from the driver's low-frequency ring-down.
+            measure["cycles"] = 16
         thd = [bench.distortion(f, a/gain[i], **measure) for i, (f, a) in enumerate(measurements.thd)]
         imd = [bench.imd(measurements.imd_tones, a/gain[-2:], **measure) for a in measurements.imd_levels]
         errors = [abs(r.amplitudes[0]/a - 1) for r, (_, a) in zip(thd, measurements.thd, strict=True)]

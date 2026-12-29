@@ -4,8 +4,9 @@ from itertools import product
 
 import numpy as np
 
+from socd.opt.loads import NOMINAL, Plant
 from socd.opt.screen import DEFAULT_OPTIONS, Requirements, evaluate
-from socd.opt.space import NOMINAL, Plant, Space
+from socd.opt.space import Space
 from socd.opt.verify import switching
 
 # First adaptive MOEA/D shortlist member, seed 231, 64 x 10 nominal search.
@@ -33,7 +34,7 @@ def main():
     for plant in plants:
         check = evaluate(space, list(points.values()), plants=[plant], mode="adaptive", options=options, requirements=limits)
         for i, (name, x) in enumerate(points.items()):
-            row = {"design": name, **vars(plant), "feasible": check.feasible[i],
+            row = {"design": name, **plant.config(), "feasible": check.feasible[i],
                    "violations": " ".join(k for k, v in check.constraints.items() if not v[i] <= 0),
                    **{f"estimate_{k}": v[i] for k, v in check.objectives.items()},
                    "radius": check.diagnostics["normal_max_radius"][i],
