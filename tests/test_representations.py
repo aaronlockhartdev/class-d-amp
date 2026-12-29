@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 if find_spec('pymoo'):
+    from experiments import frontier
     from experiments.representations import FAMILIES, ORDERS, SEEDS, space, verified
 
 
@@ -28,6 +29,36 @@ class RepresentationTests(unittest.TestCase):
                 else:
                     np.testing.assert_array_equal(lin_values[name], log_values[name])
             self.assertFalse(np.allclose(log.decode(x).poles, linear.decode(x).poles))
+
+    def test_frontier_includes_the_lc_pair_at_every_order(self):
+        for order in frontier.ORDERS:
+            for family in frontier.FAMILIES:
+                model = space(order, family)
+                self.assertEqual(model.order, order)
+                loop = model.decode(np.full((1, model.dimension), .5))
+                self.assertEqual(loop.poles.shape, (1, order))
+
+    def test_frontier_excludes_failed_rows_and_retains_empty_seeds(self):
+        base = {'order': 5, 'seed': SEEDS[0], 'status': 'ok', 'clip_positive': 'timeout', 'clip_negative': 'timeout',
+                'thd_db': -115., 'imd_db': -120., 'measured_db': -5., 'gain_db': 60.}
+        trade = dict(base, thd_db=-114., measured_db=-4., gain_db=62.)
+        rows = [base, trade, dict(base, gain_db=58.), dict(base, measured_db=-10., status='off_target')]
+        self.assertEqual(frontier.front(rows), [base, trade])
+        summary = frontier.summarize(rows)
+        self.assertEqual(len(summary), len(frontier.ORDERS)*len(SEEDS))
+        only, = [r for r in summary if r['verified_hv']]
+        self.assertEqual((only['accepted'], only['best_excess_db'], only['gain_db']), (3, -5., 62.))
+        self.assertEqual(only['recovered'], 0)
+
+    def test_frontier_reuses_the_pilot(self):
+        def scores(path):
+            with gzip.open(frontier.DATA / path, 'rt') as file:
+                return {(r['order'], r['family'], r['seed'], r['candidate']): (r['status'], r['measured_db'], r['coordinates'])
+                        for r in csv.DictReader(file) if int(r['order']) in ORDERS and r['family'] in frontier.FAMILIES}
+
+        original = scores('representation-finalists.csv.gz')
+        self.assertTrue(original)
+        self.assertEqual(scores('frontier.csv.gz'), original)
 
     def test_verified_fronts_from_saved_shortlists(self):
         data = Path(__file__).parents[1] / 'experiments' / 'data'

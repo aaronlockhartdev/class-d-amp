@@ -106,6 +106,87 @@ but **none recovered from either clip polarity within the test window**.
 Recovery was recorded, not optimized. These are ideal switching simulations
 at one load, not hardware predictions, a robustness study or performance limits.
 
+## Performance versus total order, 3–12
+
+**Order 5 was the first to meet both distortion targets, and did so in all
+five seeds.** At the same budget, higher order sometimes bought much more
+performance, but the improvement wasn't monotonic. Order 10 produced the
+best individual result and order 11 the best median score. All four designs
+on the pooled distortion/gain front came from **one** order-10 run (broad
+bounds, seed 943). That run is not representative of order 10.
+
+[frontier.py](frontier.py) repeats the protocol above on the fixed LC plant.
+For each order and seed, pool six searches: constrained, independent log,
+broad, ideal, leaky and separate current. That's 3,072 evaluations per seed,
+not a six-way split of 512. The study reuses the 90 matching searches from
+orders 3, 6 and 10. For odd orders above three, the integrator and separate
+current families replace one complex pair with two real sections to keep a
+lead section at the same total order. These are different searches, not a
+nested sequence of controller classes.
+
+[300 searches](data/frontier-searches.csv) → 153,600 evaluations → 63,872
+screen passes → [1,035 shortlisted designs](data/frontier.csv.gz) → 1,018
+adaptive passes → 1,010 valid switching measurements. Fifty searches contributed
+no verified point. Every order/seed combination had at least one valid design.
+
+For each seed, take the lowest measured worst-case excess across its six
+searches. Negative means both targets were exceeded. The last two columns
+belong to the **same design** as the best excess, not separate maxima.
+
+| Order | Seeds meeting both | Median excess (dB) | Best excess (dB) | Best family / seed / index | Gain floor (dB) | Stable depth |
+|---:|---:|---:|---:|---|---:|---:|
+| 3 | 0/5 | +16.59 | +16.53 | current / 945 / 0 | 31.75 | 90.0% |
+| 4 | 0/5 | +10.51 | +10.46 | leaky / 944 / 0 | 36.19 | 90.0% |
+| 5 | 5/5 | −16.33 | −19.26 | independent / 943 / 0 | 57.30 | 83.4% |
+| 6 | 5/5 | −16.50 | −22.24 | leaky / 944 / 2 | 61.78 | 81.6% |
+| 7 | 5/5 | −14.83 | −17.60 | constrained / 942 / 0 | 54.58 | 90.0% |
+| 8 | 5/5 | −9.51 | −34.66 | leaky / 945 / 1 | 80.73 | 83.3% |
+| 9 | 5/5 | −20.80 | −27.79 | constrained / 944 / 1 | 64.14 | 80.8% |
+| 10 | 5/5 | −6.81 | −35.97 | broad / 943 / 3 | 86.21 | 81.8% |
+| 11 | 4/5 | −24.85 | −31.40 | ideal / 941 / 4 | 67.20 | 86.7% |
+| 12 | 5/5 | −11.70 | −15.66 | constrained / 943 / 0 | 55.17 | 85.0% |
+
+![Seed medians and individual seed results](plots/frontier.png)
+
+The figure takes each metric's best separately. Dashed lines are [reference
+reconstructions](data/frontier-references.csv) with their own filters, delays
+and idle frequencies, using the same six stimuli and gain convention. They
+are not bench measurements. Rechecking the ten table leaders with 3,000
+harmonics, 161 initial duty samples over 10–90%, 192 waveform points, 4,096
+audio samples and 16 periods per stimulus changed THD and IMD by less than
+0.001 dB and gain floors by less than 0.003 dB. The measurements normalize
+output amplitudes per tone, so they do not establish a flat audio response.
+
+![Per-order fronts, stability and pole-zero locations](plots/frontier-details.png)
+
+Stable depth is sampled outward from idle, capped at 90% by the tested duty
+range. Radius is the worst over 10–90% duty. Each complex pair appears once
+in the right panel. A complex pole pair with natural frequency 15–25 kHz
+appeared in 38 of the 39 order-5-to-12 front members, compared with 174 of
+418 designs at those orders that missed the distortion targets. This is a
+pattern in these shortlisted designs, not a requirement for good performance.
+
+**Recovery was the common failure.** All 285 designs meeting both targets
+started in the intended mode; none returned to it within 2 ms of release
+from either polarity of overload. We detected a stable competitor in 278 of
+those designs. A timeout alone doesn't identify the final mode. Only six
+also reached ≥55 dB gain, ≤0.95 normal radius and ≥88% stable depth. The
+lowest order was six: `ideal` / 945 / 0 gave −124.44 dB THD, −128.63 dB IMD,
+59.84 dB gain, radius 0.864 and 88.7% depth. This is a useful starting point
+for load and component sweeps, not a protected amplifier.
+
+The absolute error of the estimated excess had median 0.0023 dB and 95th
+percentile 0.039 dB. One order-7 broad design was off by **92 dB** (estimated
++138.94 vs simulated +46.87); it missed the targets by either measure. Its
+simulated scores held at 16 and 32 periods. Don't infer a uniform error bound.
+
+```sh
+# Regenerate seeds.csv and plots from the archive without simulating.
+uv run --locked --extra opt --extra plot python -m experiments.frontier runs/figures --archived --plot
+# Repeat all searches, or copy the representation run tree and add --resume.
+uv run --locked --extra opt --extra plot --extra cuda python -m experiments.frontier runs/frontier --backend cuda --plot
+```
+
 ## Convergence on a fixed plant
 
 ```sh

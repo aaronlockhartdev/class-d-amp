@@ -42,17 +42,21 @@ class LinearFrequency(Architecture):
 
 
 def space(order, family):
-    if order not in ORDERS or family not in FAMILIES:
+    if order not in range(3, 13) or family not in FAMILIES:
         raise ValueError('unknown order or representation')
     if family == 'constrained':
         return Space(order)
     broad = family in ('broad', 'transfer')
     poles = [RealPole(Range(1e3, 4e6) if broad else Range(220e3, 660e3))]
     zeros = [RealZero(Range(1e3, 4e6) if broad else Range(60e3, 210e3))]
-    for _ in range((order-3)//2):
+    # Keep a real section for the integrator or the separate current path beside the lead.
+    pairs = (order-3)//2
+    if family in ('ideal', 'leaky', 'current') and order > 3 and order % 2:
+        pairs -= 1
+    for _ in range(pairs):
         poles.append(ComplexPolePair(Range(1e3, 4e6) if broad else Range(10e3, 2e6), Range(.51, 8)))
         zeros.append(ComplexZeroPair(Range(1e3, 4e6) if broad else Range(5e3, 4e6), Range(.51, 16)))
-    if order > 3:
+    for _ in range(order - 3 - 2*pairs):
         poles.append(RealPole(Range(1e3, 4e6) if broad else Range(10e3, 2e6)))
         zeros.append(RealZero(Range(1e3, 4e6) if broad else Range(5e3, 4e6)))
     if family == 'transfer':
@@ -100,6 +104,7 @@ def finalists(root, row):
             yield dict(order=n, family=family, seed=seed, candidate=i, status=status, failed=failed,
                        measured_db=measured, estimate_db=data['objectives/distortion_db'][i],
                        gain_db=data['objectives/audio_gain_db'][i], radius=data['diagnostics/normal_max_radius'][i],
+                       stable_depth=data['diagnostics/stable_modulation'][i],
                        competitor=int(data['diagnostics/stable_competitor'][i]),
                        **{k: check.get(k, '') for k in ('thd_db', 'imd_db', 'idle_hz', 'startup',
                                                         'clip_positive', 'clip_negative')},
@@ -123,10 +128,10 @@ def verified(order, rows):
     }
 
 
-def report(root):
+def report(root, orders=ORDERS, families=FAMILIES):
     with (root / 'searches.csv').open() as file:
         rows = list(csv.DictReader(file))
-    expected = {(n, f, s) for n in ORDERS for f in FAMILIES for s in SEEDS}
+    expected = {(n, f, s) for n in orders for f in families for s in SEEDS}
     if len(rows) != len(expected) or {(int(r['order']), r['family'], int(r['seed'])) for r in rows} != expected:
         raise ValueError('incomplete representation study')
     points = []
@@ -143,7 +148,7 @@ def report(root):
     return rows, points
 
 
-def search(parser, args):
+def search(parser, args, orders=ORDERS, families=FAMILIES):
     workers = worker_count(parser, args)
     args.directory.mkdir(parents=True, exist_ok=args.resume)
     options = replace(DEFAULT_OPTIONS, backend=args.backend)
@@ -156,7 +161,7 @@ def search(parser, args):
                           verify=VERIFY, simulate=VERIFY, options=options, resume=args.resume)
         return dict(family=family, dimensions=problem.space.dimension, **result)
 
-    jobs = [(n, f, s) for s in SEEDS for n in ORDERS for f in FAMILIES]
+    jobs = [(n, f, s) for s in SEEDS for n in orders for f in families]
     rows = []
     for result in schedule(run, jobs, workers):
         rows.append(result)
