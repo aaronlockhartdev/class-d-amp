@@ -9,7 +9,13 @@ from pathlib import Path
 import numpy as np
 
 if find_spec('pymoo'):
-    from experiments import frontier, robust_search, robustness, speakers
+    from experiments import (
+        frontier,
+        robust_search,
+        robustness,
+        speakers,
+        switching_range,
+    )
     from experiments.representations import FAMILIES, ORDERS, SEEDS, space, verified
 
 
@@ -43,6 +49,34 @@ class RepresentationTests(unittest.TestCase):
             self.assertGreater(float(r['idle_hz']), 600e3)
         with self.assertRaisesRegex(ValueError, 'incomplete'):
             list(speakers.summarize(designs, checks[:-1], grid + blind))
+
+    def test_range_comparison_separates_training_from_new_loads(self):
+        for ratings in ((6.,), (4., 8.), (2., 4., 8.)):
+            train, probes, grid, fresh = switching_range.conditions(ratings)
+            self.assertEqual(len(grid), len(set(grid)))
+            self.assertFalse(set(train) & set(probes))
+            self.assertFalse(set(train + probes) & set(fresh))
+        self.assertEqual((len(train), len(grid)), (25, 192))
+        self.assertTrue(set(grid[108:112]) <= set(train))
+        for limits in switching_range.BANDS.values():
+            target = limits.target_frequency_hz or np.mean(limits.idle_frequency_range_hz)
+            self.assertEqual(target, 500e3)
+
+    def test_idle_limits_rescore_identical_switching_checks(self):
+        with (speakers.DATA/'range-shortlist.csv').open() as f:
+            rows = list(csv.DictReader(f))
+        with gzip.open(speakers.DATA/'range-checks.csv.gz', 'rt') as f:
+            checks = list(csv.DictReader(f))
+        grid = switching_range.conditions((2., 4., 8.))[2]
+        report = list(switching_range.results(rows, checks, grid))
+        self.assertEqual(len(report), 30)
+        self.assertEqual(sum(r['startup_timeouts'] for r in report), 89)
+        for group, expected in [('frozen', (0, 8, 8, 2)), ('ceiling', (0, 10, 10, 1)), ('wide', (0, 0, 12, 4))]:
+            picks = [r for r in report if r['phase'] == group]
+            counts = [sum(r[f'passes_{band}'] for r in picks) for band in switching_range.BANDS]
+            self.assertEqual((*counts, sum(r['meets_targets'] for r in picks)), expected)
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            list(switching_range.results(rows, checks[:-1], grid))
 
     def test_equal_order_and_frequency_mapping(self):
         for n in ORDERS:

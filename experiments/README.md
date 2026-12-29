@@ -376,6 +376,64 @@ by phase, order, family, seed and pick. Each phase renumbers its picks. The
 report lists failing plant indices instead of computing a worst case from a
 partial set. `safety` denotes a passed open-circuit check, not a safety claim.
 
+## How much idle-frequency headroom do the crossover loads need?
+
+We promoted the four 2 Ω RC cases (108–111) from the previous holdout into
+training. We repeated the search from the same six initial picks, using 25
+training conditions, the same 16 probes, population size, seeds, local bounds
+and two-stage search as the refit above. Only the **idle** limit changed. The
+mode-selection target stayed at 500 kHz; the requested duty interval stayed
+at 10–90%. This is not a lower bound on switching frequency near clipping.
+
+| Allowed idle (kHz) | Stage 1 passes / 576 | Stage 2 passes / 576 | Shortlisted |
+|---|---:|---:|---:|
+| 400–600 | 0 | 0 | 0 |
+| 400–625 | 160 | 311 | 10 |
+| 350–650 | 409 | 463 | 12 |
+
+These are local search results, not a proof that the original limits are
+infeasible. Stage 2 adapts to stage 1, so the populations can differ. To
+isolate the effect of relaxing a limit without changing any controller, we
+also included all eight frozen refit picks from the previous experiment.
+
+Each pick faced the original 144 conditions plus 48 fresh conditions (seed
+1424), never used to train or select. We ran the switching checks under the
+widest limit, then applied all three limits to the same idle frequencies. A
+missing or failed check cannot give a passing score.
+
+| Source of picks | Pass 400–600 | Pass 400–625 | Pass 350–650 | Meet THD and IMD under widest limit |
+|---|---:|---:|---:|---:|
+| Frozen refit | 0/8 | 8/8 | 8/8 | 2/8 |
+| Search 400–625 | 0/10 | 10/10 | 10/10 | 1/10 |
+| Search 350–650 | 0/12 | 0/12 | 12/12 | 4/12 |
+
+All 30 designs stayed above 400 kHz at idle. In every case the minimum was
+at driver condition 94, and the maximum at crossover condition 110. A 610 kHz
+ceiling alone admits both frozen designs meeting the −110 dB THD / −115 dB
+IMD targets. A 625 kHz ceiling leaves more headroom. The wider search found
+better distortion at the cost of higher idle frequency; we did not model
+switching losses. Examples below use worst-case gain and distortion over all
+191 loaded plants; the idle range includes open circuit.
+
+| Phase and pick | Idle kHz | Gain floor dB | THD dB | IMD dB | Startup timeouts |
+|---|---:|---:|---:|---:|---:|
+| Frozen 8-leaky-944-1 | 400.7–606.2 | 59.18 | −113.12 | −118.24 | 0 |
+| Ceiling 8-leaky-944-0 | 403.8–613.6 | 58.72 | −111.03 | −117.06 | 0 |
+| Wide 8-ideal-945-0 | 429.5–640.8 | 61.47 | −116.23 | −119.84 | 0 |
+| Wide 8-leaky-944-0 | 444.3–644.6 | 65.27 | −116.06 | −119.37 | 8 |
+
+Pass counts cover the sampled 10–90% stability and operating checks, not
+recovery. Of 5,730 loaded tests, 89 missed the startup deadline. Replaying
+those starts from rest with a 15 ms deadline confirmed the intended mode
+in 3.04–9.51 ms. Neither clip polarity recovered within 3 ms on any loaded
+test. The stored results retain the original timeouts.
+
+```sh
+uv run --locked --extra opt python -m experiments.switching_range runs/range-report --archived
+NUMBA_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  uv run --locked --extra opt python -m experiments.switching_range runs/range --ohms 2 4 8 --workers 8
+```
+
 ## Convergence on a fixed plant
 
 ```sh

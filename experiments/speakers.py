@@ -40,9 +40,9 @@ def envelope(ratings):
     return train, tuple(extra)
 
 
-def holdout(ratings):
+def holdout(ratings, *, seed=1423):
     """New driver curves and shunt corners, never used to generate constraints."""
-    rng = np.random.default_rng(1423)
+    rng = np.random.default_rng(seed)
     for r in ratings:
         for i in range(16):
             l, c, d = rng.uniform([27e-6, 646e-9, 142.5e-9], [33e-6, 714e-9, 157.5e-9])
@@ -53,10 +53,10 @@ def holdout(ratings):
                 yield Plant(r, l, c, d, parallel_rc=(3*r, 1/(2*np.pi*3*r*rng.uniform(1e3, 20e3))))
 
 
-def search(job):
+def search(job, *, limits=LIMITS):
     row, train, challenges = job
     n, family, seed, _ = identity(row)
-    problem = replace(study(int(n)), space=space(int(n), family), plants=train, requirements=LIMITS)
+    problem = replace(study(int(n)), space=space(int(n), family), plants=train, requirements=limits)
     center = np.array(json.loads(row['coordinates']))
     radius = np.full(len(center), .06)
     radius[0] = .2
@@ -92,7 +92,7 @@ def search(job):
     return result, [dict(result, candidate=i, coordinates=json.dumps(p.tolist())) for i, p in enumerate(front)]
 
 
-def verify(job):
+def verify(job, *, limits=LIMITS):
     row, index, plant = job
     n = int(row['order'])
     model = space(n, row['family'])
@@ -107,7 +107,7 @@ def verify(job):
         failed.append('unresolved')
     if not result.sweep.stable.all():
         failed.append('not_stable')
-    if not LIMITS.idle_frequency_range_hz[0] <= idle <= LIMITS.idle_frequency_range_hz[1]:
+    if not limits.idle_frequency_range_hz[0] <= idle <= limits.idle_frequency_range_hz[1]:
         failed.append('idle')
     record = {k: row[k] for k in ('order', 'family', 'seed', 'candidate')}
     record.update(plant=index, idle_hz=idle, radius=result.max_spectral_radius,
@@ -115,7 +115,7 @@ def verify(job):
                   status='rejected' if failed else 'safety', thd_db=np.nan, imd_db=np.nan,
                   startup='', clip_positive='', clip_negative='')
     if not failed and plant.load_ohm is not None:
-        check = switching(model, point, plant, LIMITS, options)
+        check = switching(model, point, plant, limits, options)
         for key in ('status', 'thd_db', 'imd_db', 'startup', 'clip_positive', 'clip_negative'):
             record[key] = check[key]
     return record
