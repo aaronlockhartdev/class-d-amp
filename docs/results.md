@@ -48,11 +48,10 @@ example, pick the lowest distortion among designs above a minimum gain.
 If the filter leaves no designs, report that rather than relaxing it silently.
 
 Here are the two fronts from the [lead-controller search](first-search.md).
-At a gain floor of 31 dB, the far-left NSGA-II point misses the requirement.
-The highlighted Sobol candidate clears it and has the lowest estimated
-distortion among the remaining designs.
+At a gain floor of 31 dB, all ten candidates qualify. The Sobol candidate
+at 31.48 dB has the lowest estimated distortion.
 
-![Two Pareto fronts with a 31 dB gain floor and the selected Sobol candidate at 31.20 dB](images/pareto.png)
+![Two Pareto fronts with a 31 dB gain floor and the selected Sobol candidate](images/pareto.png)
 
 ```python
 from socd.opt import Run
@@ -61,7 +60,7 @@ front = Run.open("runs/lead").pareto()
 choices = [c for c in front if c.metrics["audio_gain_db"] >= 31]
 if choices:
     selected = min(choices, key=lambda c: c.metrics["distortion_db"])
-    print(selected.id)  # sobol-229:3:4
+    print(selected.id)  # sobol-229:4:0
 else:
     print("No candidate met the 31 dB floor")
 ```
@@ -80,14 +79,13 @@ For default measurements, `distortion_db` is the larger of
 a positive value means at least one target was missed. For example,
 −112 dB THD and −111 dB IMD give **+4 dB**, set by IMD.
 
-Screen and adaptive scores both use the configured estimator: static by
-default, or the [slew correction](distortion.md#slew-correction). In
+Screen and adaptive scores both use the [slew correction](distortion.md#slew-correction). In
 `run.finalists()`, read each candidate's `switching` rows separately
 from `metrics`. Check `status` before comparing the worst simulated THD and
 IMD over all plants. An off-target spectrum cannot establish a low
 distortion score. Check `startup`, `clip_positive` and `clip_negative`
 separately: staying on mode during the tone tests does not imply recovery.
 
-The [deep-null example](distortion.md) shows why the order of two designs
-can reverse after switching verification. Neither score includes all
+The [deep-null example](distortion.md) shows how much the older static
+estimate could miss. Neither current calculation includes all
 hardware losses, parasitics or noise.

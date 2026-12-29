@@ -1,6 +1,8 @@
 """Slow modulation of a centered PWM pulse, through third order in audio rate."""
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
-from numba import njit
+from numba import get_num_threads, njit
 from scipy.interpolate import CubicSpline
 
 
@@ -17,17 +19,18 @@ def _product(row, s, out):
         out[0] *= s-root
 
 
-@njit(cache=True, error_model='numpy')
-def _moments(num, den, delay, duties, frequencies, count):
+@njit(cache=True, error_model='numpy', nogil=True)
+def _moments(num, den, delay, frequencies, weights, u, v, start, stop):
     # U[j,k] = edge projection of H^(j)(inω)/j! * (in)^k * A_n.
     # V uses dA_n/dm. Real part = edge mean, imaginary part = half difference.
-    u = np.zeros((len(num), len(duties), 7, 4), np.complex128)
-    v = np.zeros_like(u)
     a, b, g = (np.empty(7, np.complex128), np.empty(7, np.complex128), np.empty(7, np.complex128))
-    for i in range(len(num)):
+    for i in range(start, stop):
         direct = num[i,-1].real if np.isfinite(num[i]).sum() == np.isfinite(den[i]).sum() else 0.
-        for h, duty in enumerate(duties):
-            for n in range(1, count):
+        lag = np.ones(7)
+        for k in range(1, 7):
+            lag[k] = lag[k-1]*(-delay[i]/k)
+        for h in range(weights.shape[0]):
+            for n in range(1, weights.shape[1]+1):
                 s = 2j*np.pi*frequencies[i,h]*n
                 _product(num[i], s, a)
                 _product(den[i], s, b)
@@ -44,22 +47,20 @@ def _moments(num, den, delay, duties, frequencies, count):
                 phase = np.exp(-delay[i]*s)
                 for j in range(7):
                     g[j] = a[j]
-                    term = 1.
                     for k in range(1, j+1):
-                        term *= -delay[i]/k
-                        g[j] += term*a[j-k]
+                        g[j] += lag[k]*a[j-k]
                     g[j] *= phase
-                sn, cs = np.sin(np.pi*n*duty), np.cos(np.pi*n*duty)
-                t = min(1., 2 - 2*n/count)
-                taper = t**3*(10 - 15*t + 6*t*t)
-                amplitude, derivative = 4*sn/(np.pi*n), 2*cs
-                for j in range(7):
-                    for k in range(min(3, j)+1):
-                        edge = taper*(cs*g[j].real + 1j*sn*g[j].imag)
-                        u[i, h, j, k] += amplitude*edge
-                        v[i, h, j, k] += derivative*edge
-                        g[j] *= 1j*n
-    return u.transpose(2, 3, 0, 1), v.transpose(2, 3, 0, 1)
+                # Only four diagonals of each moment table enter the expansion.
+                ur, ui, vr, vi = weights[h,n-1]
+                factor = 1. + 0j
+                for k in range(4):
+                    for j in range(k, k+4):
+                        z = g[j]*factor
+                        if k > 0:
+                            u[i,h,j,k] += complex(ur*z.real, ui*z.imag)
+                        if k < 3:
+                            v[i,h,j,k] += complex(vr*z.real, vi*z.imag)
+                    factor *= 1j*n
 
 
 def _grid(num, den, delay, duties, frequencies, count):
@@ -67,7 +68,27 @@ def _grid(num, den, delay, duties, frequencies, count):
     # Complementing the duty negates the pulse amplitude's mean projection,
     # but preserves the edge difference. Its derivative has opposite parity.
     half = len(duties)//2 if np.allclose(duties + duties[::-1], 1., rtol=0., atol=1e-15) else 0
-    u, v = _moments(num, den, delay, duties[half:], frequencies[:, half:], count)
+    n = np.arange(1, count)
+    angle = np.pi*n*duties[half:, None]
+    sn, cs = np.sin(angle), np.cos(angle)
+    t = np.minimum(1., 2 - 2*n/count)
+    taper = t**3*(10 - 15*t + 6*t*t)
+    amp, deriv = 4*sn*taper/(np.pi*n), 2*cs*taper
+    weights = np.stack((amp*cs, amp*sn, deriv*cs, deriv*sn), axis=-1)
+    u = np.zeros((len(num), len(sn), 7, 4), np.complex128)
+    v = np.zeros_like(u)
+    args = num, den, delay, frequencies[:, half:], weights, u, v
+    # Release the GIL over disjoint rows, without entering Numba's non-reentrant workqueue.
+    workers = min(8, get_num_threads(), max(1, len(num)//16))
+    if workers == 1:
+        _moments(*args, 0, len(num))
+    else:
+        with ThreadPoolExecutor(workers) as pool:
+            jobs = [pool.submit(_moments, *args, i*len(num)//workers, (i+1)*len(num)//workers)
+                    for i in range(workers)]
+            for job in jobs:
+                job.result()
+    u, v = u.transpose(2, 3, 0, 1), v.transpose(2, 3, 0, 1)
     if half:
         u = np.concatenate((-u[..., -half:][..., ::-1].conj(), u), axis=-1)
         v = np.concatenate((v[..., -half:][..., ::-1].conj(), v), axis=-1)

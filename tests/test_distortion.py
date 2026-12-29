@@ -32,6 +32,33 @@ class DistortionTests(unittest.TestCase):
             repeated = bench.distortion(6000, drive, cycles=2)
             np.testing.assert_allclose(short.amplitudes, repeated.amplitudes, atol=1e-13)
 
+    def test_coherent_periods_follow_the_common_frequency(self):
+        bench = self.amp.at_idle(target_frequency_hz=500e3)
+        for method, f, peak, periods in (
+            (bench.distortion, 4000, .1, 4),
+            (bench.distortion, 6000, .1, 8),
+            (bench.imd, (19000, 20000), (.1, .1), 4),
+        ):
+            with self.subTest(f=f):
+                auto = method(f, peak)
+                fixed = method(f, peak, cycles=periods)
+                np.testing.assert_array_equal(auto.amplitudes, fixed.amplitudes)
+                self.assertEqual(auto.switching_frequency_hz, fixed.switching_frequency_hz)
+
+    def test_projected_population_matches_direct_fft(self):
+        # Exercise threaded carrier sums and shared projections, including unequal tones.
+        n, d, delay = reconstructed(NCORE)
+        factors = np.linspace(.99, 1.01, 32)
+        args = {'mode': 'screen', 'target_frequency_hz': 500e3}
+        batch = fixture_loop(n, d, delay*factors).characterize((.1, .9), **args)
+        self.assertTrue(batch.converged.all())
+        for name, stim in (("estimate_imd", ((17000, 19000), (.2, .25))),
+                           ("estimate_distortion", (6000, .5))):
+            actual = getattr(batch, name)(*stim).amplitudes
+            for row in (0, 15, 31):
+                single = fixture_loop(n, d, delay*factors[row]).characterize((.1, .9), **args)
+                expected = getattr(single, name)(*stim).amplitudes
+                np.testing.assert_allclose(actual[row], expected, rtol=1e-8, atol=1e-15)
 
     def test_known_quadratic_and_cubic_products(self):
         # Hermite interpolation recovers this polynomial exactly. Set G=0, k=1
@@ -42,7 +69,9 @@ class DistortionTests(unittest.TestCase):
         curve = replace(sweep, dc_input=m + q*m**2 + c*m**3, dc_gain=1/(1 + 2*q*m + 3*c*m**2))
         summary = replace(self.summary, sweep=curve, _feedback=(np.array([[0.]]), np.array([[1.]]), [0]))
         a, b = .3, .1
-        with patch.object(Loop, '_scan', side_effect=AssertionError('unexpected scan')):
+        # This synthetic memoryless curve has no carrier dynamics.
+        with (patch.object(Loop, '_scan', side_effect=AssertionError('unexpected scan')),
+              patch('socd.sim._slew.coefficients', return_value=np.zeros((1, m.size, 6)))):
             result = summary.estimate_imd((19000, 20000), (a, b))
         self.assertIsInstance(result, Intermodulation)
         np.testing.assert_array_equal(result.frequency_hz, [19000, 20000, 1000, 18000, 21000, 39000, 58000, 59000])
@@ -86,18 +115,16 @@ class DistortionTests(unittest.TestCase):
         with self.assertRaisesRegex(ArithmeticError, 'observed switching rate'):
             self.amp.imd(pair, drive, bandwidth_hz=22000, target_frequency_hz=target, ramp_s=1e-6)
 
-    def test_static_null_does_not_survive_switching(self):
+    def test_slew_recovers_deep_null(self):
         amp = direct_input(AES_FIRST)
         pair = (19000, 20000)
         summary = amp.loop.characterize((.2, .8))
         estimate = summary.estimate_imd(pair, (.15, .15), bandwidth_hz=22000)
-        corrected = summary.estimate_imd(pair, (.15, .15), bandwidth_hz=22000, model="slew")
         drive = .15 / abs(amp.response(pair))
         db = [amp.imd(pair, drive, cycles=n, bandwidth_hz=22000).imd_db for n in (4, 8)]
-        self.assertLess(estimate.imd_db, -160)
         self.assertAlmostEqual(db[0], db[1], delta=.02)
         self.assertAlmostEqual(db[1], -122.23, delta=.1)
-        self.assertAlmostEqual(corrected.imd_db, db[1], delta=.02)
+        self.assertAlmostEqual(estimate.imd_db, db[1], delta=.02)
 
     def test_low_and_high_tone_sidebands(self):
         # 60 and 7000 Hz have a common period of 50 ms, not 1/60 s.
@@ -120,25 +147,22 @@ class DistortionTests(unittest.TestCase):
             if mode == "adaptive":
                 self.assertTrue(np.isnan(check.sweep.duties).any())
             for name, args in (("estimate_distortion", (6000., .5)), ("estimate_imd", ((19e3, 20e3), (.2, .2)))):
-                for model in ("static", "slew"):
-                    actual = getattr(check, name)(*args, model=model)
-                    for row, factor in enumerate(factors):
-                        one = fixture_loop(n, d, delay*factor).characterize((.1, .9), mode=mode, target_frequency_hz=500e3)
-                        expected = getattr(one, name)(*args, model=model)
-                        np.testing.assert_allclose(actual.amplitudes[row], expected.amplitudes, rtol=1e-8, atol=1e-15)
+                actual = getattr(check, name)(*args)
+                for row, factor in enumerate(factors):
+                    one = fixture_loop(n, d, delay*factor).characterize((.1, .9), mode=mode, target_frequency_hz=500e3)
+                    expected = getattr(one, name)(*args)
+                    np.testing.assert_allclose(actual.amplitudes[row], expected.amplitudes, rtol=1e-8, atol=1e-15)
+
     def test_invalid_rows_are_not_silent_successes(self):
         batch = fixture_loop([[1], [0]], [1, 1.5e-6, .5e-12], 300e-9)
         sweep = batch.characterize((.2, .8))
-        for model in ("static", "slew"):
-            result = sweep.estimate_imd((19000, 20000), (.2, .2), model=model)
-            self.assertEqual(result.amplitudes.shape, (2, 8))
-            self.assertTrue(np.isfinite(result.imd_db[0]))
-            self.assertTrue(np.isnan(result.imd_db[1]))
+        result = sweep.estimate_imd((19000, 20000), (.2, .2))
+        self.assertEqual(result.amplitudes.shape, (2, 8))
+        self.assertTrue(np.isfinite(result.imd_db[0]))
+        self.assertTrue(np.isnan(result.imd_db[1]))
 
     def test_invalid_stimuli_and_colliding_lines(self):
         f, v = (19000, 20000), (.2, .2)
-        with self.assertRaisesRegex(ValueError, "model"):
-            self.summary.estimate_imd(f, v, model="unknown")
         for pair in [(1, 2), (2, 3), (1, np.sqrt(2)), (0, 1000), (2, 2), f[::-1], (1,), (1, np.nan)]:
             with self.subTest(pair=pair), self.assertRaises(ValueError):
                 self.amp.imd(pair, v)

@@ -8,6 +8,7 @@ from dataclasses import replace
 from itertools import product
 from multiprocessing import get_context
 from pathlib import Path
+from unittest.mock import patch
 
 import moocore
 import numpy as np
@@ -16,6 +17,7 @@ from scipy.stats import spearmanr
 from socd.opt import DEFAULT_OPTIONS, Architecture, Space
 from socd.opt.search import Search
 from socd.opt.verify import switching
+from socd.sim import Characteristics
 
 from .convergence import study
 
@@ -27,9 +29,17 @@ SPACES = {
 }
 
 
-def problem(name, estimator):
-    base = study(6)
-    return replace(base, space=SPACES[name], measurements=replace(base.measurements, estimator=estimator))
+def problem(name):
+    return replace(study(6), space=SPACES[name])
+
+
+def static_score(p, x, options):
+    # Historical control only: suppress all rate-dependent terms for this isolated experiment.
+    def zero_rates(result):
+        return np.zeros((*np.atleast_2d(result.sweep.duties).shape, 6))
+
+    with patch.object(Characteristics, "_slew", property(zero_rates)):
+        return p.evaluate(x, options=options)
 
 
 def check(task):
@@ -38,19 +48,19 @@ def check(task):
 
 
 def search(name, method, seed, estimator, options, pool):
-    p = problem(name, estimator)
+    p = problem(name)
     algorithm = Search(p.space, method, seed=seed, population=64, scales=p.scales)
     for _ in range(12):
         x = algorithm.ask()
-        algorithm.tell(x, p.evaluate(x, options=options))
+        evaluation = static_score(p, x, options) if estimator == "static" else p.evaluate(x, options=options)
+        algorithm.tell(x, evaluation)
     return verify(p, algorithm.front.shortlist(12), options, pool)
 
 
 def verify(p, x, options, pool):
     if not len(x):
         return []
-    static = replace(p, measurements=replace(p.measurements, estimator="static")).evaluate(x, options=options)
-    p = replace(p, measurements=replace(p.measurements, estimator="slew"))
+    static = static_score(p, x, options)
     slew = p.evaluate(x, options=options)
     fine = p.evaluate(x, mode='adaptive', options=replace(
         options, harmonics=1500, cuda_workspace_mib=1024))
@@ -123,7 +133,7 @@ def collect(saved, options, pool):
             else:
                 x = [np.fromstring(r["coordinates"], sep=" ") for r in saved
                      if all(r[k] == str(v) for k, v in key.items())]
-                base = problem(name, estimator)
+                base = problem(name)
                 tests = replace(base.measurements, thd=((3e3, .65), (7e3, .65)),
                                 imd_tones=(17e3, 19e3), imd_levels=(.3,))
                 plant = replace(base.plants[0], load_ohm=load)

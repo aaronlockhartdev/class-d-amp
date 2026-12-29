@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .study import Study
+from .study import SCORING, Study
 
 
 def _rows(path):
@@ -81,6 +81,8 @@ class Run:
 
         workers = self.study._workers(workers)
         with (self.path / "study.json").open() as file:
+            if json.load(file).get("scoring") != SCORING:
+                raise ValueError("older scoring policy: start a new run instead of resuming")
             try:
                 fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:

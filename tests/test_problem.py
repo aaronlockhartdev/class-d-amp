@@ -111,12 +111,10 @@ class ControllerTests(unittest.TestCase):
 
 class ProblemTests(unittest.TestCase):
     def test_slew_score_against_switching(self):
-        with self.assertRaisesRegex(ValueError, "estimator"):
-            Measurements(estimator="unknown")
         for spec, x in (("v-r-r+u-r-r", [.74265, .60709, .67420, .57068, .60584]),
                         ("v-ir-rr", [.73636, .52757, .48454])):
             with self.subTest(spec=spec):
-                tests = Measurements(estimator="slew")
+                tests = Measurements()
                 problem = Problem(Architecture(spec), [Objective("distortion_db", -40, 50)], measurements=tests)
                 score = problem.evaluate([x]).objectives["distortion_db"].item()
                 obs = switching(problem.space, x, Plant(), problem.requirements)
@@ -174,7 +172,7 @@ class ProblemTests(unittest.TestCase):
                     for member in csv.DictReader(stream):
                         self.assertAlmostEqual(float(member["value.pole"]), 220e3*3**float(member["x0"]))
                 with self.assertRaisesRegex(ValueError, "checkpoint"):
-                    other = replace(problem, measurements=Measurements(estimator="slew"))
+                    other = replace(problem, measurements=Measurements(thd_target_db=-100.))
                     optimize(directory, other, method, **kwargs, resume=True)
                 changed = replace(problem, measurements=Measurements(thd_target_db=-120.))
                 with self.assertRaisesRegex(ValueError, "checkpoint"):

@@ -185,18 +185,18 @@ class Characteristics:
         return coefficients(self)
 
     def estimate_distortion(self, frequency_hz: float, amplitude: float, *, harmonics: int = 5,
-                            bandwidth_hz: float | None = None, model: str = "static") -> "Distortion":
-        """Bridge THD from the DC curve or its slew correction, without another scan."""
+                            bandwidth_hz: float | None = None) -> "Distortion":
+        """Slew-corrected bridge THD without another scan."""
         from ._distortion import estimate, single
 
-        return estimate(self, single(frequency_hz, amplitude, harmonics, bandwidth_hz), model)
+        return estimate(self, single(frequency_hz, amplitude, harmonics, bandwidth_hz))
 
     def estimate_imd(self, frequency_hz: ArrayLike, amplitude: ArrayLike, *, order: int = 3,
-                     bandwidth_hz: float | None = None, model: str = "static") -> "Intermodulation":
+                     bandwidth_hz: float | None = None) -> "Intermodulation":
         """Estimate two-tone bridge IMD for a pair of prescribed peak modulations."""
         from ._distortion import estimate, pair
 
-        return estimate(self, pair(frequency_hz, amplitude, order, bandwidth_hz), model)
+        return estimate(self, pair(frequency_hz, amplitude, order, bandwidth_hz))
 
 
 @dataclass(frozen=True)

@@ -114,11 +114,8 @@ class Measurements:
     bandwidth_hz: float = 22e3
     thd_target_db: float = -110.
     imd_target_db: float = -115.
-    estimator: str = "static"
 
     def __post_init__(self):
-        if self.estimator not in ("static", "slew"):
-            raise ValueError("estimator must be 'static' or 'slew'")
         for name, ndim in (("thd", 2), ("imd_tones", 1), ("imd_levels", 1)):
             a = np.asarray(getattr(self, name))
             if (a.ndim != ndim or not a.size or a.dtype.kind not in "fiu"
@@ -175,7 +172,7 @@ class Problem:
 
 def _performance(result, normal, tests):
     sw = result.sweep
-    kwargs = {"bandwidth_hz": tests.bandwidth_hz, "model": tests.estimator}
+    kwargs = {"bandwidth_hz": tests.bandwidth_hz}
     thd = [result.estimate_distortion(f, m, **kwargs).thd_db for f, m in tests.thd]
     imd = [result.estimate_imd(tests.imd_tones, (a, a), **kwargs).imd_db
            for a in tests.imd_levels]

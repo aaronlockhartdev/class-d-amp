@@ -1,4 +1,5 @@
 import io
+import json
 import runpy
 import unittest
 from contextlib import redirect_stdout
@@ -126,6 +127,16 @@ class StudyTests(unittest.TestCase):
                 study.run(path)
             with self.assertRaises(ValueError):
                 run.candidate("../bad:1:0")
+
+    def test_legacy_scores_are_read_only(self):
+        with TemporaryDirectory() as tmp:
+            plan = asdict(Study(Problem(Space(3), [Objective("audio_gain_db", 65., 15.)])))
+            plan["problem"]["measurements"]["estimator"] = "static"
+            (Path(tmp) / "study.json").write_text(json.dumps({"version": 1, **plan}))
+            run = Run.open(tmp)
+            self.assertEqual(run.status()["evaluations"], 0)
+            with self.assertRaisesRegex(ValueError, "scoring"):
+                run.resume()
 
     def test_cli_and_retrieval(self):
         with TemporaryDirectory() as tmp:

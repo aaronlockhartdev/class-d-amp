@@ -20,7 +20,7 @@ class AblationTests(unittest.TestCase):
             points = data['points'][mask]
             measured = data['db'][mask, 3:].max(axis=1)
         scores = predict(p, points).max(axis=2)
-        np.testing.assert_allclose(scores[:, 0], p.evaluate(points).objectives['distortion_db'], atol=1e-7)
+        np.testing.assert_allclose(scores[:, 4], p.evaluate(points).objectives['distortion_db'], atol=1e-7)
         self.assertGreater(abs(scores[:, 0] - measured).max(), 30)
         np.testing.assert_allclose(scores[:, 3], measured, atol=1.5)
         np.testing.assert_allclose(scores[:, 4], measured, atol=.1)

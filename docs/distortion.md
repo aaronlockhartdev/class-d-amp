@@ -47,7 +47,7 @@ f = (19000, 20000)
 levels = np.array([.2, .2])
 estimate = summary.estimate_imd(f, levels, bandwidth_hz=22000)
 measured = bench.imd(f, levels / abs(bench.response(f)), bandwidth_hz=22000)
-print(estimate.imd_db, measured.imd_db)  # about -51.41 and -51.20 dB
+print(estimate.imd_db, measured.imd_db)  # about -51.55 and -51.20 dB
 print(measured.frequency_hz)           # [19000, 20000, 1000, 18000, 21000]
 print(measured.products)               # [[-1, 1], [2, -1], [-1, 2]]
 print(measured.amplitudes[2:])         # peaks at the three mixed frequencies
@@ -81,12 +81,13 @@ when the product list, levels, bandwidth and normalization agree.
 
 `estimate_distortion` and `estimate_imd` reuse the selected sweep. No new
 harmonic scan or transient runs. For modulation `m = 2*duty - 1`, interpolate
-the DC input curve `F(m)` with cubic Hermite slopes `1/dc_gain`. Set
-`k = F'(0)` and evaluate `F(m) - k*m` over one period of the requested sine
-or sum of sines. For each product, divide its Fourier peak by the magnitude
-of `G(s) exp(-s delay) + k`, where G is the feedback path before delay.
-This is a first-order estimate: distortion products do not feed back into
-the modulation waveform. It assumes the selected mode persists.
+the DC input curve `F(m)` with cubic Hermite slopes `1/dc_gain`.
+Set `k = F'(0)`. The estimator adds a slew correction to the DC curve
+and removes the part linear in the stimulus. For each product, divide
+the residual Fourier peak by the magnitude of
+`G(s) exp(-s delay) + k + K1(0)s + K2(0)s² + K4(0)s³`, where G is the
+feedback path before delay. Distortion products do not feed back into
+the modulation waveform. The estimate assumes the selected mode persists.
 
 The duty range must cover ± the sum of the amplitudes. Failed convergence,
 nonpositive gain, or a retained line at or above half the minimum switching
@@ -99,17 +100,6 @@ thd_db = np.stack([summary.estimate_distortion(1000, a).thd_db for a in levels],
 ```
 
 ### Slew correction
-
-Set `model="slew"` when comparing designs, especially when the static
-estimate predicts unusually deep distortion nulls. The default remains
-`"static"` so earlier searches are reproducible. For an optimization
-problem, select the same model with `Measurements(estimator="slew")`.
-
-```python
-corrected = summary.estimate_imd((19000, 20000), (.2, .2),
-                                 bandwidth_hz=22000, model="slew")
-print(corrected.imd_db, measured.imd_db)
-```
 
 The switching frequency and ripple envelope change over the audio period.
 For each sampled duty the estimate expands the comparator offset about the
@@ -144,7 +134,7 @@ move to the denominator with `k`, so they don't generate spurious products.
 This is still a slow-modulation approximation. It requires at least four
 duty samples and a nonsingular edge condition; unusable rows return NaN.
 Use switching simulation near branch changes, delayed-edge coincidences,
-sharp resonances, or clipping. Neither estimator models capture of a
+sharp resonances, or clipping. The estimator cannot predict capture of a
 different oscillation mode. Check the actual output port and carrier
 levels before comparing a prediction with a simulation.
 
@@ -158,10 +148,13 @@ onset (`ramp_s=.001`) and a settling interval (`settle_s=.001`) precede
 the measurement. Both must be positive. Abrupt onset, slew overload and
 clipping recovery are separate robustness tests.
 
-The window spans `cycles` whole **common periods**, at least two. The
-single-tone default is eight; the two-tone default is two. For 19/20 kHz
-that's 2 ms; for 60 Hz / 7 kHz it's 100 ms because the common base is
-20 Hz. Frequencies must share a period within 10,000 high-tone cycles
+The window spans whole **common periods**. By default (`cycles=None`),
+the simulator and optimizer use four periods for a base frequency up to
+4 kHz, eight above it. This gives 4 ms at 1 kHz and 1.33 ms at 6 kHz.
+The base is 1 kHz for 19/20 kHz IMD (4 ms) and 20 Hz for 60 Hz / 7 kHz
+(200 ms). Pass an integer `cycles >= 2` to override the window, for
+example to check convergence. The optimizer keeps every configured stimulus.
+Frequencies must share a period within 10,000 high-tone cycles
 (relative tolerance 1e-12). The measurement integrates bridge edges and the
 state equation, including the initial/final state difference and both
 output feedthroughs. A taper that vanishes to fourth order at both ends
@@ -191,7 +184,7 @@ provides `direct_input`: comparator injection with bridge measurement. For
 19/20 kHz with 0.2 peak **per bridge tone**, third order, 22 kHz bandwidth,
 `target_frequency_hz=500000`, duty range 0.2–0.8 and four common periods:
 
-| Reconstruction | Static IMD | Slew IMD | Switching IMD |
+| Reconstruction | Historical static IMD | Current estimate | Switching IMD |
 | --- | ---: | ---: | ---: |
 | AES first | −126.35 dB | −116.06 dB | −116.06 dB |
 | AES second | −106.40 dB | −106.24 dB | −106.23 dB |

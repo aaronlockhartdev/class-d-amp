@@ -255,7 +255,7 @@ waiting for device work. It is not all transfer overhead.
 | Bracket refinement, DC derivatives, waveform checks | 18 / 115 ms GPU | **High, already CUDA**: one block per bracket with parallel harmonic and phase work. Successive root iterations remain sequential. |
 | Return maps and eigenvalues | About 22 / 123 ms extra wall time with stability enabled | **High across cycles**: independent circuit × duty × mode. Currently CPU. At adaptive resolution, periodic solves and small eigensystems each took about 55 ms. Group by order and realization before considering batched GPU kernels. |
 | Adaptive scheduling, branch linking | CPU, workload dependent | **Moderate** across circuits; each round needs the previous samples. Multiple modes increase matching work. Avoid one host/device synchronization per candidate. |
-| Linearity, gain, frequency metrics and estimated THD/IMD | CPU | **High**. Shared grids batch spline evaluation and FFTs. The optional slew estimate adds a carrier expansion per duty, cached across stimuli. Long common periods and dissimilar adaptive grids add cost. |
+| Linearity, gain, frequency metrics and estimated THD/IMD | CPU | **High**. The slew expansion runs once per duty and is shared across stimuli. Repeated screen grids cache the combined spline and Fourier projection. Long common periods and ragged adaptive grids use direct interpolation and FFTs. |
 
 On the RTX 4070 Ti, CuPy 14.3's general `eigvals` took seconds for
 2,560 small return maps (orders 2, 5 and 9), versus milliseconds with
@@ -276,6 +276,9 @@ saved objectives, constraints and diagnostics before timing. It also checks
 the last timed result. Use `--order 10 --generation 64 --finalists 32` to
 time switching checks on the lowest estimated distortion candidates.
 The checkpoint time includes optimizer work; replay times just evaluation.
+Use checkpoints created with the current scoring policy. Replaying a
+historical static-estimator checkpoint with the slew estimator will fail
+the objective parity check.
 
 Reusing the same completed scan to isolate host work on the Ryzen, median
 times for 128 generation-64 candidates fell from 38 to 20 ms at order 3,

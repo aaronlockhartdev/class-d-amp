@@ -90,7 +90,7 @@ class AmplifierTests(unittest.TestCase):
         result = amp.loop.characterize((.13, .87), target_frequency_hz=500e3)
         with patch.object(Loop, '_scan', side_effect=AssertionError('unexpected scan')):
             estimate = result.estimate_distortion(6000, .5)
-        self.assertAlmostEqual(estimate.thd_db, -107.77, delta=.1)
+        self.assertAlmostEqual(estimate.thd_db, -106.625, delta=.01)
         voltage = .5 / abs(amp.response(6000, target_frequency_hz=500e3))
         measured = amp.distortion(6000, voltage, target_frequency_hz=500e3)
         self.assertAlmostEqual(measured.amplitudes[0], .5, delta=2e-4)

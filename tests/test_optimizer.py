@@ -79,8 +79,8 @@ class SearchSpaceTests(unittest.TestCase):
         self.assertGreater(result.constraints["idle_high"][1], 0.)
         self.assertGreater(result.constraints["idle_low"][3], 0.)
         self.assertAlmostEqual(result.diagnostics["idle_hz"][0], 517609., delta=1.)
-        self.assertAlmostEqual(result.objectives["thd_db"][0], -84.84, delta=.02)
-        self.assertAlmostEqual(result.objectives["imd_db"][0], -91.14, delta=.02)
+        self.assertAlmostEqual(result.objectives["thd_db"][0], -83.315, delta=.02)
+        self.assertAlmostEqual(result.objectives["imd_db"][0], -90.548, delta=.02)
         self.assertLess(result.objectives["negative_audio_gain_db"][0], -30.)
 
     def test_normal_gain_objectives_reuse_wide_scan(self):

@@ -20,6 +20,7 @@ from .screen import DEFAULT_OPTIONS, Measurements, Objective, Problem, Requireme
 from .space import Plant, Space
 
 METHODS = ("sobol", "nsga2", "nsga3", "moead", "gde3", "cmaes")
+SCORING = "slew-64-auto-4-8"
 
 
 def _space(spec):
@@ -128,7 +129,7 @@ class Study:
             raise ValueError("cannot round-trip this problem")
         path = Path(directory)
         path.mkdir(parents=True)
-        _save(path / "study.json", {"version": 1, **plan})
+        _save(path / "study.json", {"version": 1, "scoring": SCORING, **plan})
         return Run.open(path).resume(workers=workers, progress=progress)
 
     @classmethod
@@ -136,6 +137,8 @@ class Study:
         plan = json.loads(path.read_text())
         if plan.pop("version") != 1:
             raise ValueError("unsupported study format")
+        plan.pop("scoring", None)
+        plan["problem"]["measurements"].pop("estimator", None)  # Legacy runs are inspectable.
         return cls(**{**plan, "problem": _problem(plan["problem"]), "options": SolverOptions(**plan["options"])})
 
     def _execute(self, run, workers, progress):

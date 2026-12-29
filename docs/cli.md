@@ -77,6 +77,10 @@ a candidate at 100%. The displayed ETA extrapolates recent screening throughput;
 it cannot predict verification time. A stopped job may show its last active
 phase. Completed generations replay from checkpoints without being simulated again.
 
+Runs from before the slew-only estimator and frequency-dependent switching
+windows remain readable. Start a new run rather than resuming one of those
+studies: its saved scores use a different policy.
+
 ## Inspect or reuse a design
 
 ```sh

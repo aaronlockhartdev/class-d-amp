@@ -96,7 +96,7 @@ def predict(problem, points, harmonics=64):
             offset = 110 if len(tones) == 1 else 115
             out.append(20*np.log10(np.linalg.norm(peaks, axis=2)/(np.sqrt(len(tones))*amp)) + offset)
     # Evaluate the library estimator on exactly the same rows, tones and scan.
-    opts = {"model": "slew", "bandwidth_hz": 22e3}
+    opts = {"bandwidth_hz": 22e3}
     third = [result.estimate_distortion(f, a, **opts).thd_db + 110 for f, a in problem.measurements.thd]
     third.extend(result.estimate_imd((19e3, 20e3), (a, a), **opts).imd_db + 115
                  for a in problem.measurements.imd_levels)
@@ -122,7 +122,9 @@ def report(labels, scores, truth):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--remeasure', action='store_true', help='also run all nine switching measurements per design')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--remeasure', action='store_true', help='repeat all nine saved measurements per design')
+    mode.add_argument('--check-windows', action='store_true', help='compare automatic periods with 16 periods')
     parser.add_argument('--harmonics', type=int, default=64, help='carrier terms for the first-order experiment')
     args = parser.parse_args()
     if args.harmonics < 2:
@@ -136,14 +138,23 @@ def main():
             p = study(order)
             x = coords[mask, :p.space.dimension]
             actual = db[mask]
-            if args.remeasure:
-                plan = [(tone, 2) for tone in TONES[1::2]] + [(tone, 16) for tone in TONES]
+            if args.remeasure or args.check_windows:
+                plan = ([(tone, None) for tone in TONES] if args.check_windows else
+                        [(tone, 2) for tone in TONES[1::2]] + [(tone, 16) for tone in TONES])
                 measured = []
                 for point in x:
                     row = measure((order, point, False), plan=plan)
                     assert row["status"] == "ok"
                     measured.append([row[f'{tone}_{cycles}'] for tone, cycles in plan])
                 measured = np.array(measured)
+                if args.check_windows:
+                    labels = groups[mask]
+                    a, b = measured.max(axis=1), actual[:, 3:].max(axis=1)
+                    loss = max(b[labels == label][a[labels == label].argmin()] - b[labels == label].min()
+                               for label in set(labels))
+                    print(sample, order, len(x), 'worst-score p50/p95/max', np.quantile(abs(a-b), [.5, .95, 1]),
+                          'pass changes', np.count_nonzero((a <= 0) != (b <= 0)), 'max regret', loss)
+                    continue
                 np.testing.assert_allclose(measured, actual, atol=.01)
                 actual = measured
             print(sample, order, len(x))

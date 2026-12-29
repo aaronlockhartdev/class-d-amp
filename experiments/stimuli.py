@@ -54,7 +54,7 @@ def measure(job, *, plan=None):
     hz = bench.branches[0].refined_frequency_hz.item()
     gain = abs(bench.response([f for f, _ in m.thd]+list(m.imd_tones)))
     out = {'status': 'ok'}
-    for cycles in CYCLES:
+    for cycles in (CYCLES if plan is None else dict.fromkeys(n for _, n in plan)):
         args = {'cycles': cycles, 'bandwidth_hz': m.bandwidth_hz}
         for i, tone in enumerate(TONES):
             if (holdout and cycles != FAST[i]) or (plan is not None and (tone, cycles) not in plan):

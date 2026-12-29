@@ -37,7 +37,7 @@ def switching(space, point, plant, requirements, options=DEFAULT_OPTIONS, *, mea
         gain = np.abs(bench.response(frequencies))
         if not np.all(np.isfinite(gain) & (gain > 0)):
             return row
-        measure = {"bandwidth_hz": measurements.bandwidth_hz, "cycles": 16}
+        measure = {"bandwidth_hz": measurements.bandwidth_hz}
         thd = [bench.distortion(f, a/gain[i], **measure) for i, (f, a) in enumerate(measurements.thd)]
         imd = [bench.imd(measurements.imd_tones, a/gain[-2:], **measure) for a in measurements.imd_levels]
         errors = [abs(r.amplitudes[0]/a - 1) for r, (_, a) in zip(thd, measurements.thd, strict=True)]

@@ -5,6 +5,11 @@ searches the supplied space. An experiment chooses the space, plant, test
 conditions, objectives, constraints, algorithms and budget. See `study()` in
 [convergence.py](convergence.py) for a complete problem definition.
 
+**Version note.** The archived convergence, ranking and ablation studies
+used the historical static estimate. Use checkout `06e4e7d` for those
+protocols and checkpoints. Current runs use the [third-order estimate](#third-order-correction-and-fresh-searches)
+and a single frequency-dependent switching protocol. Don't mix score versions.
+
 ## Circuit data and reproductions
 
 Run these modules from the repository root. They use the shared models in
@@ -464,7 +469,7 @@ the switching reference validates physical hardware.
 
 ### Third-order correction and fresh searches
 
-`model="slew"` in `socd.sim` extends the first-order experiment above
+The sole estimator in `socd.sim` extends the first-order experiment above
 through [third order in modulation rate](../docs/distortion.md#slew-correction).
 The `third` line of `experiments.dynamic` evaluates this implementation on
 the same duty grids and 2,662 saved switching scores. It selected the
@@ -517,6 +522,37 @@ adaptive gain, same scales) improved in 20 of 32 paired runs, tied in two
 and declined in ten. Median improvement was 0.0017. At 128 late-stage rows
 per batch, the median CUDA screen including all six estimates took 97 → 149,
 192 → 245 and 318 → 377 ms at orders 3, 6 and 10 respectively (RTX 4070 Ti,
-warm, eight repeats). This is a reason to try **rescoring a diverse shortlist**
-before paying for the correction on every candidate. Neither the budget nor
-two seeds establish which policy wins at equal wall time.
+warm, eight repeats, before optimization). This comparison used the original
+16-period verification protocol; new runs use the adaptive windows below.
+
+### One estimator and one switching protocol
+
+The simulator always applies the third-order correction. For a population
+on a shared duty grid, it precomputes the spline-to-spectrum projection,
+so each stimulus needs a contraction over the duty knots rather than a
+new interpolated waveform and FFT per candidate. Disjoint blocks of rows
+share the carrier weights and run on CPU threads. No new CUDA kernel is needed.
+
+Warmed medians on shiro (Ryzen 9800X3D, RTX 4070 Ti): 128 late-stage
+candidates per batch, all six stimuli, before → after optimization of
+the **same slew estimator**. Screen includes characterization on CUDA.
+Switching is CPU time per candidate, including recovery checks.
+
+| Order | Estimate alone (ms) | Screen (ms) | Switching, 16 → automatic periods (ms) |
+| --- | ---: | ---: | ---: |
+| 3 | 55.1 → 7.7 | 147 → 99 | 126 → 63 |
+| 6 | 58.5 → 8.4 | 245 → 195 | 203 → 95 |
+| 10 | 63.3 → 9.4 | 377 → 321 | 468 → 225 |
+
+NSGA-II and CMA-ES (seed 941, 12 × 128 evaluations per order) retained
+the same feasible counts and front sizes. Repeating the 64 searches
+above recovered the same 60/60 shortlist winners and the held-out retest
+still missed once by 0.009 dB.
+
+Switching verification retains **all six stimuli**. Use four periods at
+1 kHz, eight at 6 kHz and four common periods at 19/20 kHz. Against the
+six stored 16-period scores on all 2,662 rows, the largest change in
+worst-stimulus score was 0.000047 dB, with no target or winner changes
+across 180 groups. Recheck with
+`uv run --locked --extra opt python -m experiments.dynamic --check-windows`.
+These results concern this set of models and tones, not hardware accuracy.

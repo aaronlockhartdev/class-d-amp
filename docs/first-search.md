@@ -67,10 +67,10 @@ With the locked dependencies and seed above, the last checkpoint gave:
 
 | Method | Feasible | Screen hypervolume | Adaptive passed | Switching on mode |
 | --- | ---: | ---: | ---: | ---: |
-| Sobol | 32/64 | 0.1725 | 2/2 | 1/1 |
-| NSGA-II | 46/64 | 0.1811 | 2/2 | 1/1 |
+| Sobol | 32/64 | 0.1219 | 2/2 | 1/1 |
+| NSGA-II | 43/64 | 0.1186 | 2/2 | 1/1 |
 
-NSGA-II covered more of the objective space in this small run. One seed
+Sobol covered slightly more of the objective space in this small run. One seed
 isn't enough to choose an algorithm. And the last column only checks
 whether the spectrum is usable. Even a design marked `ok` can miss the
 distortion targets.
@@ -81,15 +81,15 @@ For a visual comparison, launch the optional read-only explorer:
 uv run --locked --extra opt --extra plot --with marimo marimo run examples/optimization/explorer.py
 ```
 
-Select `sobol-229:3:4` in the table. Moving left reduces estimated distortion;
-moving up increases gain. The circled design trades a little gain for a
-lower distortion estimate. The two methods have separate Pareto fronts.
+Select `sobol-229:4:0` in the table. Moving left reduces estimated distortion;
+moving up increases gain. The two methods have separate Pareto fronts.
+The screenshot below shows an earlier run, before the slew correction.
 
 ![Explorer with the Sobol design selected, its position in the tradeoff plot and its pole and zero below](images/explorer.png)
 
 ## 4. Check the same design in the simulator
 
-Return to the activated environment and start `python`. The selected design has a pole near 389 kHz and a zero near 136 kHz.
+Return to the activated environment and start `python`. The selected design has a pole near 534 kHz and a zero near 149 kHz.
 The switching report uses a different ID because it records the row in
 the adaptive recheck. Match coordinates before comparing results.
 
@@ -97,7 +97,7 @@ the adaptive recheck. Match coordinates before comparing results.
 from socd.opt import Run
 
 run = Run.open("runs/lead")
-screen = run.candidate("sobol-229:3:4")
+screen = run.candidate("sobol-229:4:0")
 checked = run.candidate("sobol-229:adaptive-4-2:0")
 assert screen.coordinates == checked.coordinates
 print(checked.parameters, checked.metrics)
@@ -106,7 +106,7 @@ print(checked.switching[0])  # first plant, CSV fields are strings
 amp = checked.amplifier()
 result = amp.characterize((.1, .9))
 assert result.full_duty_coverage and result.converged
-print(round(result.idle_frequency_hz))  # 496385
+print(round(result.idle_frequency_hz))  # 579119
 ```
 
 In the same Python session, repeat one test outside the optimizer. Scale
@@ -114,15 +114,14 @@ the input for a **bridge** fundamental of 0.25 peak at 1 kHz:
 
 ```python
 drive = .25 / abs(amp.response(1000))
-tone = amp.distortion(1000, input_amplitude=drive, cycles=16, bandwidth_hz=22000)
-print(round(tone.thd_db, 1))  # -112.6 dB
-assert abs(tone.thd_db + 112.55) < .1
+tone = amp.distortion(1000, input_amplitude=drive, bandwidth_hz=22000)
+print(round(tone.thd_db, 1))  # -121.4 dB
+assert abs(tone.thd_db + 121.42) < .1
 ```
 
-That one tone beats the −110 dB THD target. The report gives **−88.61 dB**
+That one tone beats the −110 dB THD target. The report gives **−91.65 dB**
 because it records the worst of four THD tests, including larger amplitudes
-and 6 kHz. The worst simulated IMD was −95.26 dB. The adaptive estimate
-predicted only 4.51 dB excess distortion, but the switching result exceeds
-the THD target by 21.39 dB. This design needs work.
+and 6 kHz. The worst simulated IMD was −99.06 dB. The adaptive estimate and
+switching simulation agree: this design misses the THD target by 18.35 dB.
 
 Next, [interpret the metrics](results.md) or [add a second load](optimization.md#python-experiments).

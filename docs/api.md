@@ -385,8 +385,8 @@ select the nearest of multiple modes. Both interfaces require
 
 | Analysis | Bridge prediction on `Characteristics` | Output simulation on `Amplifier` |
 | --- | --- | --- |
-| Single-tone THD | `estimate_distortion(frequency_hz, amplitude, *, harmonics=5, bandwidth_hz=None, model="static")` | `distortion(frequency_hz, input_amplitude, *, harmonics=5, bandwidth_hz=None, cycles=8, ...)` |
-| Two-tone IMD | `estimate_imd(frequency_hz, amplitude, *, order=3, bandwidth_hz=None, model="static")` | `imd(frequency_hz, input_amplitude, *, order=3, bandwidth_hz=None, cycles=2, ...)` |
+| Single-tone THD | `estimate_distortion(frequency_hz, amplitude, *, harmonics=5, bandwidth_hz=None)` | `distortion(frequency_hz, input_amplitude, *, harmonics=5, bandwidth_hz=None, cycles=None, ...)` |
+| Two-tone IMD | `estimate_imd(frequency_hz, amplitude, *, order=3, bandwidth_hz=None)` | `imd(frequency_hz, input_amplitude, *, order=3, bandwidth_hz=None, cycles=None, ...)` |
 
 The remaining simulation keywords are `target_frequency_hz=None`, `ramp_s=.001`,
 `settle_s=.001` and `options=SolverOptions()`. Use CPU for simulation. Pass a
@@ -394,6 +394,11 @@ positive frequency and peak amplitude for THD, or two increasing frequencies
 and their two positive peak amplitudes for IMD. The stimulus is shared across
 the batch. `bandwidth_hz` is an inclusive upper cutoff on distortion products,
 not on the excitation lines. At least one product must remain.
+
+Predictions include the [slew correction](distortion.md#slew-correction).
+For simulation, `cycles=None` chooses four common periods up to 4 kHz
+base frequency and eight above it. An explicit integer of at least two
+overrides the default.
 
 - `Distortion`: `frequency_hz` and `amplitudes` start with the fundamental,
   followed by harmonics through the specified order. `thd` is their root-sum-square
@@ -409,7 +414,7 @@ not on the excitation lines. At least one product must remain.
   and product grids.
 
 See [Distortion analysis](distortion.md) for examples, frequency limits,
-coherent measurement windows, and a case where the prediction is 48 dB too low.
+coherent measurement windows, and a case where the older static model missed by 48 dB.
 
 ### recovery
 

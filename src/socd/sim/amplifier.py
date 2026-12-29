@@ -85,7 +85,7 @@ class Amplifier(_DutyAnalysis):
     def distortion(self, frequency_hz: float, input_amplitude: float, *, harmonics: int = 5,
                    bandwidth_hz: float | None = None, target_frequency_hz: float | None = None,
                    ramp_s: float = .001, settle_s: float = .001,
-                   cycles: int = 8, options: SolverOptions = _DEFAULT_OPTIONS) -> Distortion:
+                   cycles: int | None = None, options: SolverOptions = _DEFAULT_OPTIONS) -> Distortion:
         """Measure single-tone THD at the output of a CPU switching simulation."""
         if options.backend != "cpu":
             raise ValueError("distortion requires the CPU backend")
@@ -95,7 +95,7 @@ class Amplifier(_DutyAnalysis):
 
     def imd(self, frequency_hz: ArrayLike, input_amplitude: ArrayLike, *, order: int = 3,
             bandwidth_hz: float | None = None, target_frequency_hz: float | None = None,
-            ramp_s: float = .001, settle_s: float = .001, cycles: int = 2,
+            ramp_s: float = .001, settle_s: float = .001, cycles: int | None = None,
             options: SolverOptions = _DEFAULT_OPTIONS) -> Intermodulation:
         """Measure two-tone output IMD over whole cycles of the common period."""
         if options.backend != "cpu":
@@ -160,7 +160,7 @@ class Idle:
     def distortion(self, frequency_hz: float, input_amplitude: float, *, harmonics: int = 5,
                    bandwidth_hz: float | None = None,
                    ramp_s: float = .001, settle_s: float = .001,
-                   cycles: int = 8) -> Distortion:
+                   cycles: int | None = None) -> Distortion:
         """Measure single-tone THD at the output of a CPU switching simulation."""
         from ._distortion import measure, single
 
@@ -169,7 +169,7 @@ class Idle:
 
     def imd(self, frequency_hz: ArrayLike, input_amplitude: ArrayLike, *, order: int = 3,
             bandwidth_hz: float | None = None,
-            ramp_s: float = .001, settle_s: float = .001, cycles: int = 2) -> Intermodulation:
+            ramp_s: float = .001, settle_s: float = .001, cycles: int | None = None) -> Intermodulation:
         """Measure two-tone output IMD over whole cycles of the common period."""
         from ._distortion import measure, pair
 
