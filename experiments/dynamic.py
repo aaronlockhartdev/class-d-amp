@@ -150,10 +150,13 @@ def main():
                 if args.check_windows:
                     labels = groups[mask]
                     a, b = measured.max(axis=1), actual[:, 3:].max(axis=1)
-                    loss = max(b[labels == label][a[labels == label].argmin()] - b[labels == label].min()
-                               for label in set(labels))
+                    rows = [np.flatnonzero(labels == label) for label in np.unique(labels)]
+                    loss = max(b[i][a[i].argmin()] - b[i].min() for i in rows)
+                    changed = sum(not np.array_equal(a[i].argsort(), b[i].argsort()) for i in rows)
                     print(sample, order, len(x), 'worst-score p50/p95/max', np.quantile(abs(a-b), [.5, .95, 1]),
-                          'pass changes', np.count_nonzero((a <= 0) != (b <= 0)), 'max regret', loss)
+                          'max stimulus error', np.max(abs(measured-actual[:, 3:])),
+                          'pass changes', np.count_nonzero((a <= 0) != (b <= 0)),
+                          'rank changes', changed, 'of', len(rows), 'groups, max regret', loss)
                     continue
                 np.testing.assert_allclose(measured, actual, atol=.01)
                 actual = measured

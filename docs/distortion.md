@@ -148,12 +148,22 @@ onset (`ramp_s=.001`) and a settling interval (`settle_s=.001`) precede
 the measurement. Both must be positive. Abrupt onset, slew overload and
 clipping recovery are separate robustness tests.
 
-The window spans whole **common periods**. By default (`cycles=None`),
-the simulator and optimizer use four periods for a base frequency up to
-4 kHz, eight above it. This gives 4 ms at 1 kHz and 1.33 ms at 6 kHz.
-The base is 1 kHz for 19/20 kHz IMD (4 ms) and 20 Hz for 60 Hz / 7 kHz
-(200 ms). Pass an integer `cycles >= 2` to override the window, for
-example to check convergence. The optimizer keeps every configured stimulus.
+By default (`cycles=None`), the simulator and optimizer use the shortest
+window spanning **at least 0.5 ms and two whole stimulus periods**:
+`max(2, ceil(0.0005 * base_hz))` periods. The ramp and settling time are
+separate. For IMD, the base frequency is the reciprocal of the shortest
+**common period**, not the higher tone or necessarily the tone spacing.
+
+| Stimulus | Base | Periods | Measurement time |
+| --- | ---: | ---: | ---: |
+| 1 kHz | 1 kHz | 2 | 2 ms |
+| 6 kHz | 6 kHz | 3 | 0.5 ms |
+| 10 kHz | 10 kHz | 5 | 0.5 ms |
+| 19/20 kHz | 1 kHz | 2 | 2 ms |
+| 60 Hz / 7 kHz | 20 Hz | 2 | 100 ms |
+
+Pass an integer `cycles >= 2` to override the window, for example to check
+convergence. The optimizer keeps every configured stimulus.
 Frequencies must share a period within 10,000 high-tone cycles
 (relative tolerance 1e-12). The measurement integrates bridge edges and the
 state equation, including the initial/final state difference and both

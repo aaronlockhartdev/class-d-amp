@@ -1,6 +1,7 @@
 """Coherent single- and two-tone bridge prediction and switched output measurement."""
 from fractions import Fraction
 from functools import lru_cache
+from math import ceil
 from operator import index
 from typing import NamedTuple
 
@@ -259,9 +260,9 @@ def _spectrum(model, start, end, switches, lines, duration, cycles):
 def measure(prepared, lines, ramp, settle, cycles):
     amp, options = prepared.amp, prepared.options
     ramp, settle = _positive(ramp, "ramp_s"), _positive(settle, "settle_s")
-    # Keep at least 1 ms of data up to 8 kHz, counting common periods for IMD.
     if cycles is None:
-        cycles = 4 if lines.base <= 4000 else 8
+        # Round 0.5 ms up to whole stimulus periods (common periods for IMD).
+        cycles = max(2, ceil(.5e-3 * lines.base))
     cycles = index(cycles)
     if cycles < 2 or options.backend != 'cpu':
         raise ValueError("distortion requires at least two cycles and the CPU backend")

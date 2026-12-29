@@ -35,9 +35,12 @@ class DistortionTests(unittest.TestCase):
     def test_coherent_periods_follow_the_common_frequency(self):
         bench = self.amp.at_idle(target_frequency_hz=500e3)
         for method, f, peak, periods in (
-            (bench.distortion, 4000, .1, 4),
-            (bench.distortion, 6000, .1, 8),
-            (bench.imd, (19000, 20000), (.1, .1), 4),
+            (bench.distortion, 1000, .1, 2),
+            (bench.distortion, 4000, .1, 2),
+            (bench.distortion, 4001, .1, 3),
+            (bench.distortion, 6000, .1, 3),
+            (bench.distortion, 10000, .1, 5),
+            (bench.imd, (19000, 20000), (.1, .1), 2),
         ):
             with self.subTest(f=f):
                 auto = method(f, peak)

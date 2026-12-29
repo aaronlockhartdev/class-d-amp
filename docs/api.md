@@ -396,9 +396,9 @@ the batch. `bandwidth_hz` is an inclusive upper cutoff on distortion products,
 not on the excitation lines. At least one product must remain.
 
 Predictions include the [slew correction](distortion.md#slew-correction).
-For simulation, `cycles=None` chooses four common periods up to 4 kHz
-base frequency and eight above it. An explicit integer of at least two
-overrides the default.
+For simulation, `cycles=None` rounds 0.5 ms up to whole stimulus periods
+(common periods for IMD), with a minimum of two. An explicit integer
+of at least two overrides the default.
 
 - `Distortion`: `frequency_hz` and `amplitudes` start with the fundamental,
   followed by harmonics through the specified order. `thd` is their root-sum-square

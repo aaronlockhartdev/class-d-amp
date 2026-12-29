@@ -203,7 +203,7 @@ A completed CSV is reused on replay.
   comparator injection and bridge measurement. `socd.opt.verify.switching`
   scales the drive for each tone using the averaged response, then repeats
   the screen's six tests by CPU switching simulation (1 ms ramp, 1 ms settle,
-  four or eight common periods depending on frequency, 22 kHz bandwidth). The CSV records the worst THD and
+  at least 0.5 ms and two whole periods, 22 kHz bandwidth). The CSV records the worst THD and
   IMD per plant. These are intrinsic bridge metrics, not loudspeaker THD.
 - `on_target` counts designs with usable spectra at **every** plant. Reject
   carrier errors above 1%, mean rates at or below half idle, or edge gaps

@@ -538,7 +538,7 @@ candidates per batch, all six stimuli, before → after optimization of
 the **same slew estimator**. Screen includes characterization on CUDA.
 Switching is CPU time per candidate, including recovery checks.
 
-| Order | Estimate alone (ms) | Screen (ms) | Switching, 16 → automatic periods (ms) |
+| Order | Estimate alone (ms) | Screen (ms) | Switching, 16 → previous 4/8 periods (ms) |
 | --- | ---: | ---: | ---: |
 | 3 | 55.1 → 7.7 | 147 → 99 | 126 → 63 |
 | 6 | 58.5 → 8.4 | 245 → 195 | 203 → 95 |
@@ -549,10 +549,26 @@ the same feasible counts and front sizes. Repeating the 64 searches
 above recovered the same 60/60 shortlist winners and the held-out retest
 still missed once by 0.009 dB.
 
-Switching verification retains **all six stimuli**. Use four periods at
-1 kHz, eight at 6 kHz and four common periods at 19/20 kHz. Against the
-six stored 16-period scores on all 2,662 rows, the largest change in
-worst-stimulus score was 0.000047 dB, with no target or winner changes
-across 180 groups. Recheck with
+### Minimum switching measurement time
+
+We compared three minimum durations against the saved 16-period measurements
+on all 2,662 designs. Each test used `max(2, ceil(seconds * base_hz))` whole
+periods after ramp and settling. The common frequency of 19/20 kHz is 1 kHz.
+All six stimuli were retained. The score is the worst excess over the THD
+and IMD targets, not the worst error on any individual stimulus.
+
+| Minimum | Periods at 1 kHz / 6 kHz / IMD | Absolute score error p95 / max (dB) | Largest individual error (dB) |
+| --- | --- | ---: | ---: |
+| 0.5 ms | 2 / 3 / 2 | 0.000028 / 0.0038 | 0.0473 |
+| 1 ms | 2 / 6 / 2 | 0.000008 / 0.0038 | 0.0074 |
+| 2 ms | 2 / 12 / 2 | 0.000007 / 0.0038 | 0.0074 |
+
+None changed a pass/fail decision or the within-group ordering in any of
+180 groups. We chose **0.5 ms**. On an Apple M5 Pro, median full verification
+time including recovery checks (16 late designs per order) fell from 39.7 to
+31.8 ms at order 3, 63.5 to 52.2 ms at order 6 and 147.8 to 118.5 ms at
+order 10 versus the previous 4/8-period rule.
+
+Recheck the default against the saved reference with
 `uv run --locked --extra opt python -m experiments.dynamic --check-windows`.
 These results concern this set of models and tones, not hardware accuracy.

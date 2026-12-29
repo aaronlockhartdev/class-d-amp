@@ -20,7 +20,7 @@ from .screen import DEFAULT_OPTIONS, Measurements, Objective, Problem, Requireme
 from .space import Plant, Space
 
 METHODS = ("sobol", "nsga2", "nsga3", "moead", "gde3", "cmaes")
-SCORING = "slew-64-auto-4-8"
+SCORING = "slew-64-min-500us"
 
 
 def _space(spec):
