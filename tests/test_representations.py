@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 if find_spec('pymoo'):
-    from experiments import frontier
+    from experiments import frontier, robustness
     from experiments.representations import FAMILIES, ORDERS, SEEDS, space, verified
 
 
@@ -49,6 +49,48 @@ class RepresentationTests(unittest.TestCase):
         only, = [r for r in summary if r['verified_hv']]
         self.assertEqual((only['accepted'], only['best_excess_db'], only['gain_db']), (3, -5., 62.))
         self.assertEqual(only['recovered'], 0)
+
+    def test_robustness_requires_every_corner(self):
+        rows = robustness.candidates()
+        self.assertEqual(len(rows), 255)
+        with gzip.open(frontier.DATA / 'robustness.csv.gz', 'rt') as file:
+            records = list(csv.DictReader(file))
+        for (stage, plants), expected in zip(robustness.stages(), [37, 24, 9], strict=True):
+            checks = [r for r in records if r['stage'] == stage]
+            with self.assertRaisesRegex(ValueError, 'corners'):
+                robustness.summarize(rows, checks[:-1] + checks[:1], plants)
+            rows = robustness.summarize(rows, checks, plants)
+            self.assertEqual(len(rows), expected)
+        best, = [r for r in rows if robustness.beats_references(r)]
+        self.assertEqual(robustness.identity(best), ('11', 'ideal', '941', '4'))
+        self.assertAlmostEqual(best['measured_db'], -6.8292, places=3)
+        self.assertAlmostEqual(best['gain_db'], 61.21, places=2)
+        self.assertEqual((best['startup'], best['clip_positive'], best['clip_negative']),
+                         ('recovered', 'failed', 'failed'))
+
+    def test_uncertain_order_eight_corner_at_higher_resolution(self):
+        from dataclasses import replace
+
+        from socd.opt import Plant
+        from socd.opt.verify import switching
+
+        key = ('8', 'ideal', '945', '1')
+        row = next(r for r in robustness.candidates() if robustness.identity(r) == key)
+        point = json.loads(row['coordinates'])
+        plant = Plant(8., 33e-6, 714e-9, 157.5e-9)
+        model = space(8, 'ideal')
+        options = replace(robustness.OPTIONS, harmonics=3000, frequency_points=1200, waveform_points=192)
+        result = model.amplifier(point, plant).characterize(
+            (.05, .95), include_duties=(.1, .9), target_frequency_hz=500e3, duty_points=91,
+            max_evaluations=1500, options=options)
+        self.assertTrue(result.converged and result.full_duty_coverage)
+        normal = (result.sweep.duties >= .1) & (result.sweep.duties <= .9)
+        self.assertLess(result.sweep.spectral_radius[normal].max(), .98)
+        problem = robustness.study(8)
+        check = switching(model, point, plant, problem.requirements, options, measurements=problem.measurements)
+        self.assertEqual(check['status'], 'ok')
+        self.assertAlmostEqual(check['thd_db'], -113.25, delta=.01)
+        self.assertAlmostEqual(check['imd_db'], -118.05, delta=.01)
 
     def test_frontier_reuses_the_pilot(self):
         def scores(path):

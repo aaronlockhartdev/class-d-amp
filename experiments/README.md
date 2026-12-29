@@ -187,6 +187,65 @@ uv run --locked --extra opt --extra plot python -m experiments.frontier runs/fig
 uv run --locked --extra opt --extra plot --extra cuda python -m experiments.frontier runs/frontier --backend cuda --plot
 ```
 
+## Do the nominal winners survive changes in load, filter and delay?
+
+We froze the 255 frontier candidates whose nominal gain floor, THD and IMD
+**each** beat all three nominal reconstructions. The reference thresholds
+were 52.09 dB, −107.94 dB and −116.06 dB respectively, using unrounded
+values from `data/frontier-references.csv`. These are fixed benchmarks,
+not predictions of what the reference amplifiers would do at other loads.
+
+Every stage includes the preceding conditions. We reused nominal results,
+then tested 2 and 8 Ω, then all four combinations of 27/33 µH and 646/714 nF
+at 2/4/8 Ω. Finally we tested all 15 load/filter combinations at both
+142.5 and 157.5 ns instead of 150 ns. That's 45 discrete plants, not a proof
+for the continuous tolerance box. No controller parameter was refitted.
+
+| Cumulative conditions | Passed checks | Still beat all references | THD ≤ −110 and IMD ≤ −115 dB |
+| --- | ---: | ---: | ---: |
+| Nominal, 4 Ω | 255 | 255 | 239 |
+| Three resistive loads | 37 | 6 | 6 |
+| Add LC corners | 24 | 5 | 6 |
+| Add delay corners | 9 | 1 | 1 |
+
+We required adaptive convergence and waveform coverage at 5–95% duty,
+local stability with radius ≤ 0.98 at 10–90%, idle at 400–600 kHz, and
+valid switching measurements for all six stimuli. We took the worst value
+of each metric independently. A failed or inconclusive check stops a design
+from advancing. It doesn't necessarily mean the design was unstable.
+At 2 Ω, 146 designs exceeded 600 kHz, 101 with no other constraint failure.
+At 8 Ω, 70 showed local instability. The nominal distortion leader
+(`10/broad/943/3`) reached radius 1.74 at 8 Ω despite idling at 434 kHz.
+
+**`11/ideal/941/4`** kept a 61.21 dB gain floor, −116.83 dB worst THD,
+−126.85 dB worst IMD and a maximum radius of 0.955. The worst distortion
+occurred at 2 Ω, 27 µH, 646 nF and 157.5 ns. The lowest gain occurred at
+8 Ω with the same filter and delay. Rechecking that distortion corner at
+3,000 harmonics and 16 periods changed both scores by less than 0.001 dB.
+
+**`8/ideal/945/1`** is worth retaining separately. The original scan missed
+a mode at one corner (8 Ω, 33 µH, 714 nF, 157.5 ns). A 3,000-harmonic
+recheck with 91 seed duties and 192 waveform samples resolved it as stable
+in normal operation. Including that check gives a 56.87 dB floor and
+worst THD/IMD of −111.49/−116.03 dB. It meets the distortion targets but
+misses the best reference IMD by 0.03 dB. This follow-up is not counted
+in the table; it is reproduced in `tests/test_representations.py`.
+
+All nine first-pass survivors started correctly on all 45 plants, but
+none recovered from either clip polarity within the test window. For the
+order-11 design, the bridge settled near 18.4 kHz instead of 512.8 kHz
+after positive overload at nominal load. The distortion tests normalize
+each output tone separately: even this design's averaged input-to-bridge
+response rises by about 6 dB across the audio band at 2 Ω. Neither low
+distortion nor high loop gain establishes a flat, protected amplifier.
+
+```sh
+# Regenerate worst-case tables from data/robustness.csv.gz (no simulation).
+uv run --locked --extra opt python -m experiments.robustness runs/report --archived
+# Recompute off-nominal checks. Use a fresh directory; completed stages are reused.
+uv run --locked --extra opt --extra cuda python -m experiments.robustness runs/robust --backend cuda --workers 8
+```
+
 ## Convergence on a fixed plant
 
 ```sh
