@@ -434,6 +434,68 @@ NUMBA_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   uv run --locked --extra opt python -m experiments.switching_range runs/range --ohms 2 4 8 --workers 8
 ```
 
+## What does supporting 2 Ω cost?
+
+`experiments.impedance` compares three **independent** optimizations: 4 Ω,
+4 + 8 Ω, and 4 + 8 + 2 Ω. Each starts from the same six initial order-6/8
+speaker picks plus the original nominal order-8 leaky 945/1 and order-10
+broad 943/3 designs. These are local searches, not independent samples of all
+controllers. In particular, six starting points already saw 2 Ω loads.
+
+Each neighborhood uses the same two-stage NSGA-II search as the speaker
+study: same seed and initial draws across ratings, 16 candidates × 6 generations
+× 2 stages. That's 1,536 candidates per rating set, not equal wall time. The
+objectives are worst distortion relative to the THD/IMD targets and minimum
+loop gain. We use 400–650 kHz idle, target 500 kHz, 10–90% duty and the same
+30 µH ±10%, 680 nF ±5% and 150 ns ±5% corners in all three searches.
+
+Each rating adds 11 training conditions, five challenge cases, the six
+remaining resistive component vertices and 16 new held-out loads (seed 1425).
+The load impedance scales with the rating: the electrical and mechanical
+corner frequencies and component perturbations stay fixed. We never redraw
+4 or 8 Ω cases when adding 2 Ω. All searches include the same open-circuit
+check. We freeze up to two front members per neighborhood, then evaluate each
+on **all 115 conditions**, including out-of-spec loads. The cross-check table
+reports a worst case only if every condition in that column passed. As in the
+previous study, startup and clipping recovery are separate diagnostics.
+
+| Optimized for | Screens passed | Finalists passing 4 Ω | 4 + 8 Ω | All three | Best worst THD on own set | Same design, nominal 4 Ω |
+|---|---:|---:|---:|---:|---:|---:|
+| 4 Ω | 1,149 | 14/14 | 14/14 | 0/14 | −129.15 dB | −131.54 dB |
+| 4 + 8 Ω | 1,122 | 12/13 | 12/13 | 1/13 | −126.31 dB | −129.19 dB |
+| 4 + 8 + 2 Ω | 781 | 13/13 | 13/13 | 9/13 | −115.44 dB | −123.34 dB |
+
+![Worst and nominal THD of the same picks by starting design](plots/impedance.png)
+
+All three THD leaders came from order 10, broad 943. The 4 Ω leader still
+achieved −129.15 dB across 4 + 8 Ω: the 2.84 dB difference between the first
+two searches is not an inherent cost of 8 Ω. Adding 2 Ω worsened best worst-case
+THD by 10.87 dB relative to the 4 + 8 Ω search. The median loss across the five
+starting designs with passing finalists in both searches was 6.37 dB (range
+2.48–16.00 dB). That excludes failures, hence the separate qualification counts.
+The all-rating leader already had −116.46 dB worst THD on 4 + 8 Ω alone. Only
+1.03 dB of the 10.87 dB difference came from adding test conditions to that
+same design. Most came from selecting different controller parameters.
+
+These are finite-search comparisons, not bounds. One 4 + 8 Ω pick passed the
+full grid at −117.16 dB THD, better than the dedicated search, but its worst
+IMD was −116.15 dB versus −121.82 dB for the all-rating leader. Its two most
+demanding 2 Ω crossover checks did not meet the tighter adaptive convergence
+criterion, so the unexpected result merits further validation. The all-rating
+leader met both distortion targets and had 61.56 dB minimum gain. All four
+rejected all-rating finalists failed only at held-out 2 Ω crossover loads:
+two frequency-ceiling violations and three unstable checks, one design with
+both. A denser adaptive check confirmed all five failed conditions. Rechecking
+the three leaders at 16 periods reproduced nominal and worst THD within 0.01 dB.
+None of the 4,241 successful loaded switching measurements recovered from either
+clip polarity. These are synthetic impedances and idealized simulation results.
+
+```sh
+uv run --locked --extra opt --extra plot python -m experiments.impedance runs/impedance-report --archived --plot
+NUMBA_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  uv run --locked --extra opt python -m experiments.impedance runs/impedance --workers 8
+```
+
 ## Convergence on a fixed plant
 
 ```sh

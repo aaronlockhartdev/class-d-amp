@@ -4,6 +4,7 @@ import json
 import unittest
 from collections import defaultdict
 from importlib.util import find_spec
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,7 @@ import numpy as np
 if find_spec('pymoo'):
     from experiments import (
         frontier,
+        impedance,
         robust_search,
         robustness,
         speakers,
@@ -21,6 +23,45 @@ if find_spec('pymoo'):
 
 @unittest.skipUnless(find_spec('pymoo'), 'requires the opt extra')
 class RepresentationTests(unittest.TestCase):
+    def test_rating_search_is_paired(self):
+        train, probes, grid = impedance.conditions()
+        self.assertEqual(len(grid), len(set(grid)))
+        self.assertTrue(set(train).isdisjoint(probes))
+        self.assertTrue(set(train + probes) <= set(grid))
+        for n, rating in enumerate(impedance.RATINGS, 1):
+            block = impedance.subset(grid, n)[-38:]
+            self.assertEqual(tuple(impedance.scaled(p, 4.) for p in block), grid[:38])
+            self.assertEqual({p.load_ohm for p in block}, {rating})
+            blind = tuple(speakers.holdout((rating,), seed=1425))
+            self.assertEqual(block[-16:], blind)
+            self.assertTrue(set(blind).isdisjoint(train + probes))
+
+    def test_rating_search_cross_checks_every_finalist(self):
+        with (speakers.DATA/'impedance-shortlist.csv').open() as f:
+            rows = list(csv.DictReader(f))
+        with gzip.open(speakers.DATA/'impedance-checks.csv.gz', 'rt') as f:
+            checks = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 40)
+        self.assertEqual(len(checks), 40*115)
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            list(impedance.results(rows, checks[:-1]))
+        table = list(impedance.results(rows, checks))
+        counts = [[sum(r['arm'] == a and r['tested'] == b and not r['failed'] for r in table)
+                   for b in impedance.ARMS] for a in impedance.ARMS]
+        self.assertEqual(counts, [[14, 14, 0], [12, 12, 1], [13, 13, 9]])
+        for arm, expected in zip(impedance.ARMS, (-129.15, -126.31, -115.44), strict=True):
+            best = min(r['thd_db'] for r in table if r['arm'] == arm == r['tested'] and not r['failed'])
+            self.assertAlmostEqual(best, expected, delta=.01)
+        for r in rows:
+            group = [s for s in table if r['arm'] == s['arm'] and robustness.identity(r) == robustness.identity(s)]
+            self.assertEqual([s['tested'] for s in group], list(impedance.ARMS))
+            for a, b in pairwise(group):
+                if not b['failed']:
+                    self.assertFalse(a['failed'])
+                    self.assertLessEqual(a['thd_db'], b['thd_db'])
+                    self.assertLessEqual(a['imd_db'], b['imd_db'])
+                    self.assertGreaterEqual(a['gain_db'], b['gain_db'])
+
     def test_speaker_search_keeps_a_blind_set(self):
         for ratings in ((6.,), (4., 8.), (2., 4., 8.)):
             train, extra = speakers.envelope(ratings)
