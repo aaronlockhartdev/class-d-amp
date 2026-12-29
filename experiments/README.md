@@ -375,3 +375,89 @@ order-10 selections. These are nominal model trials with a test reference
 path, not hardware results or proof that an architecture cannot recover.
 One switching check per front cannot establish ranking accuracy across the
 whole front. These preliminary checkpoints do not establish convergence.
+
+## Faster switching tests and a slew-aware estimate
+
+Run `uv run --locked --extra opt python -m experiments.dynamic`. This
+recomputes the estimates, **not** the switching measurements. Add
+`--remeasure` to run all nine tone measurements per row again.
+
+[tones.npz](data/tones.npz) contains the original unit-cube coordinates
+(zero-padded on the right), group IDs and nine scores per row, in dB
+above the THD or IMD target. First come the three high-level two-cycle
+tests (1 kHz, 6 kHz, IMD), then all six 16-cycle tests in
+`stimuli.TONES` order. The reference score is the maximum of the last six.
+The 480 `late` and 1,430 `holdout` rows split the same 60 searches;
+the 752 `pilot` rows come from the 60 separate objective-ablation searches.
+This is a comparison within existing shortlists, not a new optimization.
+
+### Switching cost and leakage
+
+On an Apple M5 Pro, warmed single-worker median milliseconds per candidate
+over eight late designs per order (seed 229, four methods, rows 0 and 5):
+
+| Order | Three tests, 2/8/2 cycles, before → after | Full verification, before → after |
+| --- | ---: | ---: |
+| 3 | 99 → 19 | 409 → 74 |
+| 6 | 128 → 27 | 570 → 115 |
+| 10 | 193 → 49 | 865 → 266 |
+
+The baseline is b88167f. Both columns include idle identification. Full
+verification includes recovery checks. The new code reuses one idle
+selection, advances well-conditioned direct-reference models in diagonal
+coordinates and uses shorter Taylor expansions on short matrix intervals.
+
+Against 32-cycle high-level scores on the 160 late order-10 rows,
+the two-cycle 95th-percentile absolute error fell from 10.68 dB (Hann)
+to 0.0021 dB (quartic endpoints with odd bin offsets). Even at 16 cycles,
+replacing Hann shifted one score by 0.044 dB. The older ablation and
+ranking tables above describe the old window. Across all 2,662 rows the
+new **2/2/2** test changed no target decisions or within-group winners
+versus all six 16-cycle tests. Maximum score error was 0.769 dB: one
+design was limited by the omitted *lower* IMD level. The maximum error
+comparing the same three stimuli was 0.0064 dB. Individual lines and
+stimuli can be less accurate than the maximum score.
+
+### First-order correction for moving modulation
+
+The static estimate assumes the carrier waveform adjusts instantly as
+modulation m changes. A slowly varying carrier has an additional threshold
+offset K(m) dm/dt. We compute K from the feedback model, **without fitting**
+the measured distortion. With carrier phase centered on the positive pulse,
+write β = nπ(1+m)/2, a = 4 sin(β)/(nπ), and H = delayed feedback evaluated
+at s = jnω, where ω is the switching angular frequency. Define D(Y) as the
+sum of sin(β) Im(Y) and C(Y) as the sum of cos(β) Re(Y) over harmonics.
+Primes on H differentiate with respect to s.
+
+- Frozen edge equality D(aH) = 0 gives dω/dm = −2 D(a' H)/D(S),
+  where a' = 2 cos(β) and S = jn a H'.
+- To first order in rate, filtering a moving harmonic adds
+  T = a' H' + jn a H'' (dω/dm)/2 per unit dm/dt. The two terms come
+  from the changing pulse width and carrier phase curvature.
+- Adjust the frequency to retain equal edge voltages:
+  K = C(T − S D(T)/D(S)). Add K(m) dm/dt to the static residual
+  **before** taking its audio spectrum. The code uses microseconds
+  consistently for all derivatives and tapers the high carrier terms.
+
+On the 1,430 held-out rows, each entry below is a median rank correlation
+within 20 shortlists, or the worst loss versus choosing the switching-best
+member of that same shortlist. Lower loss is better.
+
+| Order | Spearman, static → slew | Worst selection loss, dB | Slew absolute error, 95th percentile |
+| --- | ---: | ---: | ---: |
+| 3 | .465 → .997 | 10.14 → .07 | .26 dB |
+| 6 | .297 → .995 | 22.43 → .33 | .90 dB |
+| 10 | .587 → .995 | 17.82 → .59 | .86 dB |
+
+The slew estimate selected within 1 dB in 60/60 holdout groups (static:
+4/60) and 60/60 separate pilot groups. It still changed 18 holdout target
+decisions, all order 6. Substituting an amplitude-dependent gain or
+feeding predicted products through one linearized correction barely
+changed rankings. Computing K at 64 carrier terms took about 3–7 ms per
+128 rows on the same CPU, excluding the shared scan and audio FFTs.
+
+This prototype assumes the study's relative-degree-two voltage feedback,
+nominal load, selected mode and small audio-to-carrier frequency ratio.
+It is not the library default. Check different architectures and designs
+optimized against K itself before relying on it; neither the estimate nor
+the switching reference validates physical hardware.

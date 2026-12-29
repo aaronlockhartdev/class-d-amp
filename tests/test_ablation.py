@@ -5,12 +5,31 @@ import numpy as np
 
 if find_spec('pymoo'):
     from experiments.ablation_report import compare, score, train
+    from experiments.convergence import study
+    from experiments.dynamic import DATA, predict
     from experiments.formulations import problems, shortlist
     from experiments.stimuli import FAST, TONES
 
 
 @unittest.skipUnless(find_spec('pymoo'), 'requires the opt extra')
 class AblationTests(unittest.TestCase):
+    def test_slew_correction_on_saved_front(self):
+        p = study(10)
+        with np.load(DATA) as data:
+            mask = data['group'] == 'late-10-230-cmaes'
+            points = data['points'][mask]
+            measured = data['db'][mask, 3:].max(axis=1)
+        scores = predict(p, points).max(axis=2)
+        np.testing.assert_allclose(scores[:, 0], p.evaluate(points).objectives['distortion_db'], atol=1e-7)
+        self.assertGreater(abs(scores[:, 0] - measured).max(), 30)
+        np.testing.assert_allclose(scores[:, -1], measured, atol=1.5)
+        self.assertEqual(measured.argmin(), scores[:, -1].argmin())
+        # The old Hann window leaked over 13 dB into this two-cycle screen.
+        bench = p.space.amplifier(points[4], p.plants[0]).at_idle(target_frequency_hz=500e3)
+        drive = .5 / abs(bench.response(6000))
+        db = [bench.distortion(6000, drive, bandwidth_hz=22000, cycles=n).thd_db for n in (2, 16)]
+        self.assertAlmostEqual(db[0], db[1], delta=.05)
+
     def test_same_initial_population_and_constraints(self):
         variants = problems(3)
         x = variants['gain'].space.sobol(4, 229)
