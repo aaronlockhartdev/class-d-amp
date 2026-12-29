@@ -611,6 +611,32 @@ the worst measured excess by at most 0.089 dB. The 81-duty scan selected
 455 switching checks (not 465 as in the coarse replay); confirmation added
 249. Only 1.8 s of scheduler waiting had switching as the sole active stage.
 
+### Wider fixed-LC search
+
+```sh
+# Pin one free 24 GiB GPU by UUID. Limit each of four CuPy pools to 4.5 GiB.
+CUPY_GPU_MEMORY_LIMIT=4831838208 uv run --locked --extra opt --extra cuda \
+  python -m experiments.pilot_execution runs/wide --wide \
+  --gpu-streams 4 --cpu-workers 28 --analysis-processes
+```
+
+`--wide` starts with orders 6 and 8, then covers every other order from 3 to
+12. It includes all eight fixed-LC families in `representations.py`; the bare
+`transfer` model bypasses the load. Seeds 961–964 × NSGA-II and MOEA/D give
+640 searches of 128 × 32, or 2,621,440 candidate evaluations. The pilot's
+nine training conditions, 100 held-out conditions, 400–650 kHz band and 38
+separate 2 Ω stress cases stay unchanged. Use a separate directory from the
+pilot. Add `--resume` to the same command after interruption.
+
+For this run, a finalist that tracks and recovers from startup and both clip
+polarities on **every sampled load** advances to full confirmation even if
+it misses a distortion target. Distortion hits still advance regardless of
+recovery. `execution/timing.json` counts verified distortion hits (`targets`),
+verified recovery passes (`recovered`) and their intersection
+(`recovered_targets`). Compare `execution/summary.csv` rows marked `verified`
+when choosing families for deeper searches. Recovery is a selection criterion
+among Pareto finalists, not an objective in the analytical search.
+
 ### State-space search throughput
 
 The `ideal`, `leaky` and `current` families use real state-space stability

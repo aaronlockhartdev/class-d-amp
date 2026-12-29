@@ -33,7 +33,7 @@ def envelope():
     return train, unseen, stress
 
 
-def prepare(root, backend, resume):
+def prepare(root, backend, resume, *, population=POPULATION, generations=GENERATIONS):
     root.mkdir(parents=True, exist_ok=resume)
     train, unseen, stress = envelope()
     plants = [{'role': role, 'plant': json.dumps(p.config())}
@@ -48,15 +48,16 @@ def prepare(root, backend, resume):
         _csv(path, plants)
     options = replace(SCREEN, backend=backend, cuda_workspace_mib=512)
 
-    return partial(_search, root=root, train=train, options=options, resume=resume)
+    return partial(_search, root=root, train=train, options=options, resume=resume,
+                   population=population, generations=generations)
 
 
-def _search(job, *, root, train, options, resume):
+def _search(job, *, root, train, options, resume, population, generations):
     seed, family, order, method = job
     model = space(order, family)
     problem = replace(study(order), space=model, plants=train, requirements=BAND)
     directory = root / f'{order}-{family}-{seed}-{method}'
-    result = optimize(directory, problem, method, population=POPULATION, generations=GENERATIONS,
+    result = optimize(directory, problem, method, population=population, generations=generations,
                       seed=seed, options=options, resume=resume)
     return dict(result, family=family)
 

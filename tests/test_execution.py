@@ -7,7 +7,12 @@ from tempfile import TemporaryDirectory
 from socd.opt import Plant, Resources
 
 if find_spec('pymoo'):
-    from experiments.pilot_execution import verify
+    from experiments.pilot_execution import (
+        WIDE_GENERATIONS,
+        WIDE_JOBS,
+        WIDE_POPULATION,
+        verify,
+    )
 
 
 def _pid(_):
@@ -55,6 +60,32 @@ class ExecutionTests(unittest.TestCase):
 
 @unittest.skipUnless(find_spec('pymoo'), 'requires the opt extra')
 class PilotExecutionTests(unittest.TestCase):
+    def test_wide_fixed_lc_budget(self):
+        self.assertEqual(len(set(WIDE_JOBS)), 640)
+        self.assertEqual(len(WIDE_JOBS)*WIDE_POPULATION*WIDE_GENERATIONS, 2_621_440)
+        self.assertEqual({j[2] for j in WIDE_JOBS}, set(range(3, 13)))
+        self.assertNotIn('transfer', {j[1] for j in WIDE_JOBS})
+
+    def test_wide_confirms_recovery_without_a_distortion_hit(self):
+        designs = [{'design': n} for n in ('both', 'one polarity')]
+        plants = [Plant(4), Plant(8)]
+        with TemporaryDirectory() as directory:
+            job = verify(Path(directory), designs, plants, 2, 'cpu', 1, False, recovery=True)
+            next(job)
+            _, _, sample = job.send([[dict(d, plant=i, failed='', status='unmeasured', gain_db=60,
+                                           pred_thd=-100-i, pred_imd=-100-i) for d in designs] for i in range(2)])
+            self.assertEqual(sample, [(d, plants[0]) for d in designs])
+            result = {'status': 'ok', 'thd_db': -100, 'imd_db': -100, 'startup': 'recovered',
+                      'clip_positive': 'recovered', 'clip_negative': 'recovered'}
+            _, _, confirm = job.send([result, dict(result, clip_negative='timeout')])
+            self.assertEqual(confirm, [(designs[0], plants[1])])
+            with self.assertRaises(StopIteration) as done:
+                job.send([dict(result, clip_positive='timeout')])
+            first, second = done.exception.value
+            self.assertEqual(first['result'], 'verified')
+            self.assertFalse(first['clip_positive'])
+            self.assertEqual(second['result'], 'sampled')
+
     def test_select_confirm_and_resume(self):
         designs = [{'design': n} for n in ('winner', 'sample', 'unstable', 'off_target')]
         plants = [Plant(r) for r in (4, 5, 6, 7, 8, None, 2)]  # Four ordinary loads, one missing estimate, open, stress.

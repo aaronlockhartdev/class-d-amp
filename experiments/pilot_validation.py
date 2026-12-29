@@ -34,7 +34,7 @@ def read(path):
         return list(csv.DictReader(file))
 
 
-def finalists(root, searches=None):
+def finalists(root, searches=None, *, evaluations=POPULATION*GENERATIONS):
     if searches is None:
         searches = read(root/'searches.csv')
     for row in searches:
@@ -42,7 +42,7 @@ def finalists(root, searches=None):
         n, family = int(row['order']), row['family']
         width = space(n, family).dimension
         front = read(root/name/'pareto.csv')
-        if len(front) != int(row['front']) or int(row['evaluations']) != POPULATION*GENERATIONS:
+        if len(front) != int(row['front']) or int(row['evaluations']) != evaluations:
             raise ValueError(f'incomplete search: {name}')
         for i, item in enumerate(front):
             yield {'design': f'{name}-{i}', 'order': n, 'family': family, 'seed': row['seed'], 'method': row['method'],
