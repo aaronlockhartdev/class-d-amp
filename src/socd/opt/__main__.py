@@ -22,6 +22,8 @@ def main():
     parser.add_argument("--seed", type=int, default=229)
     parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--requirements", type=json.loads, default={}, help="JSON object overriding Requirements")
+    parser.add_argument("--modulation-depth", type=float, help="symmetric stability requirement, e.g. 0.84 for 8–92%% duty")
+    parser.add_argument("--min-delay-ns", type=float, help="optimize nominal delay from this floor, with ±5%% checks")
     parser.add_argument("--force", action="store_true", help="replace an existing CSV")
     parser.add_argument("--out", type=Path, help="new CSV file for all rows, including failures")
     args = parser.parse_args()
@@ -29,6 +31,10 @@ def main():
         parser.error("use a power from 0 to 20 and a nonnegative seed")
     try:
         requirements = Requirements(**args.requirements)
+        if args.modulation_depth is not None:
+            if "stability_duty_range" in args.requirements:
+                parser.error("choose --modulation-depth or stability_duty_range, not both")
+            requirements = requirements.with_modulation(args.modulation_depth)
     except (TypeError, ValueError) as exc:
         parser.error(str(exc))
     options = replace(DEFAULT_OPTIONS, backend=args.backend)
@@ -39,7 +45,7 @@ def main():
         with (output(args.out, force=args.force) if args.out else nullcontext()) as temp, \
                 (temp.open("w", newline="") if temp else nullcontext()) as file:
             _screen(args, requirements, options, policy, file)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.out:
         print(f"Saved {args.out}")
@@ -53,6 +59,9 @@ def _screen(args, requirements, options, policy, file):
         for feedback in args.feedback:
             space = Space(order, feedback)
             problem = Problem(space, requirements=requirements)
+            if args.min_delay_ns is not None:
+                problem = problem.with_delay(args.min_delay_ns*1e-9)
+                space = problem.space
             points = space.sobol(args.power, args.seed)
             covered = converged = stable = retry = passed = 0
             thd = imd = np.inf
@@ -60,6 +69,8 @@ def _screen(args, requirements, options, policy, file):
             for offset in range(0, len(points), 128):
                 batch = points[offset:offset+128]
                 result = problem.evaluate(batch, options=options)
+                if args.min_delay_ns is not None:
+                    result.diagnostics["delay_s"] = space.values(batch)["delay_s"]
                 ok = result.feasible
                 c = result.constraints
                 covered += (~c["missing_mode"]).sum()

@@ -80,15 +80,15 @@ def trigger(edges, end, gap, hold):
     return None
 
 
-def protect(clip, tone, idle, case, gap=GAP, hold=HOLD, first_return=False):
+def protect(clip, tone, idle, case, gap=GAP, hold=HOLD, first_return=False, *, bridge=None):
     """Replay to each causal latch transition. Detector observes only bridge edges."""
     level, width, amplitude, phase = case
     end = width + .00025
     state = generator(idle, level if width else amplitude, np.pi/2 if width else phase)
     start_time, backup = 0., False
-    last_edge = 0.
+    bridge = [] if bridge is None else bridge
+    last_edge = bridge[-1] if bridge else 0.
     events = []
-    bridge = []
     edges = np.empty(0)
     while start_time < end:
         clipping = start_time < width
@@ -136,17 +136,17 @@ def protect(clip, tone, idle, case, gap=GAP, hold=HOLD, first_return=False):
     return events, check, age, shortest
 
 
-def measure(plant, hz, run, age):
+def measure(plant, hz, run, age, *, n=2):
     a, b = plant[:2]
     w = 2j*np.pi*hz
     assert np.isclose(np.exp(-w*run.duration_s), 1.)
     x, y = run.initial_state, run.final_state
     assert np.allclose(x.x[-2:], y.x[-2:], atol=1e-10)
-    # Integrate the LC equations against exp(-jwt) over whole tone periods.
+    # Include all physical states when the LC is coupled to a dynamic load.
     t = np.r_[0., run.switching_times_s, run.duration_s]
     u = np.r_[x.bridge, run.switching_levels]
     pwm = -np.diff(np.exp(-w*t)) @ u / w
-    phasor = np.linalg.solve(w*np.eye(2)-a[:2, :2], b[:2]*pwm+x.x[:2]-y.x[:2])[1]
+    phasor = np.linalg.solve(w*np.eye(n)-a[:n, :n], b[:n]*pwm+x.x[:n]-y.x[:n])[1]
     ratio = 2*phasor/run.duration_s / (x.x[-2]-1j*x.x[-1])
     t[0] -= age
     return abs(ratio-1.), len(run.switching_times_s)/2/run.duration_s, np.diff(t).max()

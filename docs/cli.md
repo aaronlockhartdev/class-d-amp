@@ -145,9 +145,12 @@ socd opt resume runs/lead
 ```
 
 Or call `study.run("runs/lead")` from Python. By default each run needs a new directory;
-the default is `runs/<file stem>`. CPU execution uses one worker. For independent
-searches on a CUDA host add `--backend cuda` (four workers by default). Reduce
-`--workers` if necessary. An interrupted run retains its backend and numerical
+the default is `runs/<file stem>`. With switching tests, the CLI automatically
+shares the available CPU slots between analysis and process-isolated switching
+tasks. Add `--backend cuda` for up to four concurrent GPU searches. To override
+scheduling, `--workers N` selects a CPU budget (N > 1) or N concurrent CUDA
+searches with serial switching. Use `--workers 1` for a single job at a time.
+An interrupted run retains its backend and numerical
 options but can resume with fewer workers. Use a local filesystem on Linux or
 macOS: the writer holds an advisory lock, so a second resume cannot write at once.
 For remote jobs, run the same commands over SSH on the compute host, for example

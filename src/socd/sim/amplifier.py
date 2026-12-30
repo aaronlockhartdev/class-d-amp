@@ -1,5 +1,6 @@
 """Driven amplifier with a shared state vector and explicit measurement port."""
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Literal
 
 import numpy as np
@@ -135,6 +136,15 @@ class Idle:
     branches: tuple[Sweep, ...]
     options: SolverOptions
 
+    @cached_property
+    def _tone_states(self):
+        """Reuse verified idle initial conditions, never a previous stimulus's final state."""
+        from ._distortion import _diagonal
+        from ._transient import _periodic_state
+
+        return tuple((_periodic_state(model, .5, branch.refined_frequency_hz.item(), delay,
+                                      self.options.waveform_points, idle_target=True), _diagonal(model))
+                     for model, branch, delay in zip(self.amp._systems, self.branches, self.amp._circuits[2], strict=True))
     def response(self, frequency_hz: ArrayLike) -> np.ndarray:
         f = _real_array(frequency_hz, "frequency_hz")
         if f.ndim > 1 or np.any(f < 0):

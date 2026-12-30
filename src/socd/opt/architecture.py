@@ -205,7 +205,7 @@ class Architecture:
         except np.linalg.LinAlgError:
             for i, row in enumerate(zip(*matrices, strict=True)):
                 try:
-                    Loop(*row, plant.delay_s)
+                    Loop(*row, np.broadcast_to(plant.delay_s, len(points))[i])
                 except np.linalg.LinAlgError:
                     failed[i] = True
             # Keep row indices and batch shape. A disconnected comparator has no roots.
@@ -321,7 +321,7 @@ def _consistent(matrices, loop, delay, hz):
     s = 2j*np.pi*hz
     lhs = s[:, None, None]*np.eye(b.shape[1]) - a[:, None]
     state = np.linalg.solve(lhs, b[:, None, :, None])[..., 0]
-    direct = (np.sum(c[:, None]*state, axis=-1) + d[:, None])*np.exp(-s*delay)
+    direct = (np.sum(c[:, None]*state, axis=-1) + d[:, None])*np.exp(-s*np.asarray(delay)[..., None])
     return np.isclose(direct, loop.response(hz), rtol=1e-6, atol=1e-12).all(axis=1)
 
 def _inject(sensor, gain, state, direct):

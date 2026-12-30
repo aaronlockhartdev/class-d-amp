@@ -11,7 +11,7 @@ from scipy.interpolate import CubicHermiteSpline, CubicSpline
 
 from ._backends.cpu.transient import run
 from ._rational import response
-from ._transient import _periodic_state, _positive
+from ._transient import _positive
 from .results import Distortion, Intermodulation, TransientStatus
 from .settings import _band, _real_array
 
@@ -273,10 +273,8 @@ def measure(prepared, lines, ramp, settle, cycles):
         model, delay = amp._systems[i], delays[i]
         if lines.hz.max() >= idle.refined_frequency_hz.item()/2:
             raise ValueError("all lines must be below half the idle switching frequency")
-        seed = _periodic_state(model, .5, idle.refined_frequency_hz.item(), delay,
-                               options.waveform_points, idle_target=True)
-        state = seed.x / model.scale, seed.bridge, seed.pending_s, np.zeros_like(omega)
-        modes = _diagonal(model)
+        seed, modes = prepared._tone_states[i]
+        state = seed.x / model.scale, seed.bridge, seed.pending_s.copy(), np.zeros_like(omega)
         state, _ = _drive(model, delay, state, omega, lines.drive, ramp, True, modes)
         start, _ = _drive(model, delay, state, omega, lines.drive, settle, False, modes)
         end, switches = _drive(model, delay, start, omega, lines.drive, duration, False, modes)

@@ -47,7 +47,9 @@ def distortion(bench, measurements=DEFAULT_TESTS, *, speaker=False):
     """Measure distortion at prescribed bridge levels, without running recovery."""
     row = {"status": "unresolved"}
     # Match the screen's *output* amplitudes using the averaged input response.
-    frequencies = [f for f, _ in measurements.thd] + list(measurements.imd_tones)
+    tests = tuple(dict.fromkeys(measurements.thd))
+    levels = tuple(dict.fromkeys(measurements.imd_levels))
+    frequencies = list(dict.fromkeys([f for f, _ in tests] + list(measurements.imd_tones)))
     gain = np.abs(bench.response(frequencies))
     if not np.all(np.isfinite(gain) & (gain > 0)):
         return row
@@ -55,8 +57,12 @@ def distortion(bench, measurements=DEFAULT_TESTS, *, speaker=False):
     if speaker:
         # Reduce spectral leakage from the driver's low-frequency ring-down.
         measure["cycles"] = 16
-    thd = [bench.distortion(f, a/gain[i], **measure) for i, (f, a) in enumerate(measurements.thd)]
-    imd = [bench.imd(measurements.imd_tones, a/gain[-2:], **measure) for a in measurements.imd_levels]
+    response = dict(zip(frequencies, gain, strict=True))
+    pair = np.array([response[f] for f in measurements.imd_tones])
+    tones = {(f, a): bench.distortion(f, a/response[f], **measure) for f, a in tests}
+    pairs = {a: bench.imd(measurements.imd_tones, a/pair, **measure) for a in levels}
+    thd = [tones[t] for t in measurements.thd]
+    imd = [pairs[a] for a in measurements.imd_levels]
     ok, metrics = tracking(bench.branches[0].refined_frequency_hz.item(), thd, imd, measurements)
     if not ok:
         row["status"] = "off_target"

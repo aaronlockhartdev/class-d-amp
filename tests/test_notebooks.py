@@ -27,9 +27,11 @@ class NotebookTests(unittest.TestCase):
             self.assertEqual(tuple(default["methods"].value), METHODS)
             self.assertEqual(default["study"].methods, ("sobol", "nsga2"))
             self.assertEqual(default["study"].evaluations, 128)
-            basic = dict(default["basic"].value, seeds="11, 12", loads="6.5, 8", budgets="32, 96")
+            self.assertEqual(default["study"].problem.requirements.stability_duty_range, (.1, .9))
+            self.assertIn("10% to 90% duty", "".join(getattr(o, "text", "") for o in outputs))
+            basic = dict(default["basic"].value, modulation=76, seeds="11, 12", loads="6.5, 8", budgets="32, 96")
             advanced = dict(default["advanced"].value, population=32, reference="comparator", inductance=24,
-                            capacitance=470, delay=120, idle=[350, 650], duty=[12, 88], radius=.96, thd=-105, imd=-112)
+                            capacitance=470, delay=120, idle=[350, 650], radius=.96, thd=-105, imd=-112)
             settings = {"basic": SimpleNamespace(value=basic), "advanced": SimpleNamespace(value=advanced),
                         "methods": SimpleNamespace(value={"gde3": True, "sobol": False}),
                         "controls": default["controls"], "extras": default["extras"]}

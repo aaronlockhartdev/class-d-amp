@@ -29,6 +29,57 @@ These are **scheduled** switches, not a detector or a reproduction of the
 hardware. An optimizer should test the actual detection and release rules,
 including false triggers, before accepting a protected design.
 
+## Reconstructing the two-pole bypass
+
+[The Ncore white paper, §5.3](https://www.hypex.nl/media/41/a4/c1/1697639958/Ncore%20Technology.pdf)
+identifies the change in order and detection inside the loop. The
+[patent](https://patents.google.com/patent/US8049557B2/en) describes ways to
+suppress the forward filter. Neither the plots nor this exercise identify
+the production circuit, its detector thresholds or its state handling.
+The [AES paper](https://www.hypex.nl/media/3f/62/4a/1682342035/Globally%20modulated%20self-oscillating%20amplifier.pdf)
+does not specify this protection scheme. Its two fits are controls.
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.reference_recovery --out runs/experiments/reference-recovery --workers 10
+```
+
+Start with each [fitted loop](putzeys-validation.md#higher-order-reconstructions)
+on its own inferred LC pair, assuming 4 Ω. Keep the LC, real poles and real
+zero. Disconnect the active complex pole pair and its corresponding zero
+pair. This gives order 5 → 3 for Ncore and AES1, 6 → 4 for AES2. Check the
+full responses at 128 frequencies against the original polynomial fits.
+For Ncore the tests also check the reduced response against the independent
+hand-built realization above.
+
+Compare two ways to realize the same full voltage path `H` and reduced
+path `F`. In cascade the correction sees the output of `F`. In the additive
+realization the modes are driven in parallel; the comparator switches to a
+different weighting of the retained states and feedthrough during bypass.
+Both keep exactly the same retained state equations. Neither resets the LC
+or pending bridge events. A match between transfer functions does not imply
+that reconnecting the stored states produces the same transient.
+
+With the same 16 delays and two signs as above, both Ncore realizations
+matched the reference result: 0/32 on the fast orbit unassisted or with
+immediate restoration, 32/32 after either 5 or 20 µs. Each AES fit reached
+its target in all 32 cases even without intervention. These are comparisons
+to a simulation, not independent measurements of overload behavior.
+
+**Automatic switching experiment.** As a proxy for internal deviation,
+compare the command with the sensed capacitor voltage at 2 MHz. Enter bypass
+after four consecutive absolute errors above 0.9 and return after ten below
+0.05, in units of one rail. Use no scheduled switching times. Replay to each
+decision, preserving the transport queue and letting disconnected states
+relax naturally. The thresholds are experimental: an initial return threshold
+of 0.10 produced repeated switching at ±1.1.
+
+For each Ncore realization, both ±1.1 and ±2 returned to the fast orbit in
+64/64 trials combined. Bypass began 1.5 µs after onset and ended 11 µs after
+release. At ±0.01 none of 32 steps triggered protection. At ±0.4 **all 32
+hit the ten-switch limit**; the unprotected model also reached a competing
+mode. The detector therefore passes the large-clip regression but is not
+ready for general use. All pulses are 500 µs long, returning to zero.
+
 ## Can three controllers share one recovery loop?
 
 `experiments/explore_recovery.py` compares a separate, fixed [Philips-style lead-lag](putzeys-validation.md#philips-ucd-patent)

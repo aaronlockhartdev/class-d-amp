@@ -102,6 +102,46 @@ class AlgorithmTests(unittest.TestCase):
         self.assertEqual(len(front.points), 2)
         np.testing.assert_array_equal(front.shortlist(1), [[3]])
 
+    def test_equal_starts_share_one_scan_without_sharing_search_state(self):
+        study = Study(Problem(Space(3)), methods=('sobol', 'nsga2'), seeds=(229, 230),
+                      budgets=(16, 32), population=16)
+        with TemporaryDirectory() as tmp, patch.object(Problem, 'evaluate', autospec=True, side_effect=synthetic) as scan:
+            run = study.run(Path(tmp)/'study')
+            self.assertEqual(scan.call_count, 6)  # two starts plus four independent second generations
+            self.assertEqual(len(run.history()), 8)
+            run.resume()
+            self.assertEqual(scan.call_count, 6)
+
+    def test_shared_first_front_reuses_verification_across_methods(self):
+        study = Study(Problem(Space(3)), methods=('sobol', 'nsga2'), budgets=(16,),
+                      population=16, adaptive=3, switching=1)
+        with (TemporaryDirectory() as tmp, patch.object(Problem, 'evaluate', autospec=True, side_effect=synthetic) as scan,
+              patch('socd.opt.benchmark.switching', return_value={'status': 'ok'}) as check):
+            run = study.run(Path(tmp)/'study')
+            self.assertEqual([len(c.args[1]) for c in scan.call_args_list], [16, 3])
+            self.assertEqual(check.call_count, 1)
+            self.assertEqual(len(list(run.switching())), 2)
+
+    def test_survivors_keep_rechecks_and_switching_results_when_reordered(self):
+        from socd.opt.benchmark import _inline, _verify
+        from socd.opt.screen import DEFAULT_OPTIONS
+
+        problem = Problem(Space(3))
+        points = np.array([[.1, .2], [.2, .3], [.3, .4]])
+        adaptive, measured = {}, {}
+        with (TemporaryDirectory() as tmp, patch.object(Problem, 'evaluate', autospec=True, side_effect=synthetic) as scan,
+              patch('socd.opt.benchmark.switching', return_value={'status': 'ok'}) as check):
+            for n, indices in enumerate(([0, 1], [1, 2], [2, 1]), start=1):
+                front = Front(points[indices], np.zeros((2, 5)))
+                report, tests = _verify(Path(tmp), problem, front, n, 2, 2, DEFAULT_OPTIONS,
+                                        adaptive_rows=adaptive, measurements=measured)
+                self.assertEqual(report['passed'], 2)
+                self.assertEqual(_inline(tests), 2)
+                with np.load(Path(tmp)/'adaptive'/f'{n:06d}.npz') as saved:
+                    np.testing.assert_array_equal(saved['objectives/thd_db'], -100+10*saved['points'][:, 0])
+            self.assertEqual([len(c.args[1]) for c in scan.call_args_list], [2, 1])
+            self.assertEqual(check.call_count, 3)
+
     def test_increasing_budgets_advance_one_front_once_per_batch(self):
         study = Study(Problem(Space(3)), methods=("sobol",), budgets=(16, 32, 48, 64), population=16)
         with (TemporaryDirectory() as tmp,

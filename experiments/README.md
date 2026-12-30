@@ -1073,6 +1073,1037 @@ Finally, fitting only the disconnected correction taps preserved the error
 bypass exactly, but did not improve recovery. Prefer plain error injection;
 if fitting additional taps, check bypass gain and polarity separately.
 
+### Does waiting for duty to settle improve clip recovery?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.handover --out runs/experiments/handover --workers 10
+```
+
+`data/handover.csv` and `data/handover-clamped.csv` archive `summary.csv` and
+`clamped.csv`. The run also saves `traces.csv` with one row per test. Keep the
+three exchange winners, plain voltage-error drive, cascade bypass and 5 µs
+state discharge. Each panel (seeds 1441 and 1442) has 24 synthetic drivers
+and eight RC shunts at 4 or 8 Ω. Test both signs of a 500 µs overload at ±2,
+returning to 0, +0.4 or +0.7. Panel 1441 informed the addition of the 200 µs
+hold; 1442 is the independent check.
+
+Restore correction 200 ns after the first eligible bridge edge. Fixed holds
+accept either polarity. `rising20` accepts only rising edges after 20 µs.
+`gated` additionally requires four complete post-release cycles, each with
+mean bridge level `2 × duty − 1` within 0.10 of the command and with a spread
+of at most 0.02 across the four means. Stop looking at 100 µs. No policy
+missed its edge window or produced a sub-delay pulse from bypass entry.
+
+| Handover | Driver carrier at 2 ms, 1441 /432 | 1442 /432 | Driver full orbit /864 | RC full orbit /288 |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed 20 µs | 419 | 423 | 0 | 284 |
+| Fixed 50 µs | 426 | 423 | 0 | 286 |
+| Rising 20 µs | 423 | 425 | 0 | 284 |
+| Duty gated | 428 | 432 | 0 | 284 |
+| Fixed 200 µs | 432 | 432 | 0 | 284 |
+
+Every carrier miss followed a −2 to +0.7 transition. All shunts passed the
+carrier check. Gating took at most 75.1 µs including the 200 ns offset. The
+200 µs hold is the simplest carrier baseline here, but it spends longer in
+the reduced loop and did **not** improve full recovery. The 2 ms deadline
+includes the hold. These are scheduled releases, not autonomous detection.
+
+For captured traces, compare the last five rising comparator states against
+the target at the same phase. A `*_miss` means at least one coordinate in
+that group missed `1e-10 + 1e-4 × abs(target)`; groups overlap. All captured
+driver cases missed both the load and LC checks, even though capacitor
+voltage error at those samples was below 0.000075 of the rail. This is not
+a peak waveform bound. `confirmed` uses the original full recovery test.
+
+Two controls separate slow load dynamics from failed carrier capture:
+
+- Step directly from idle at a rising comparator decision, without overload
+  or bypass. A +0.01 step kept the carrier in all 144 driver cases but none
+  confirmed by 2 ms. Abrupt +0.4 and +0.7 steps missed the carrier in all
+  384 driver and shunt cases combined. This tests one phase, not audio ramps.
+- Drive the speaker terminals with an ideal voltage step, removing the
+  amplifier and LC filter. Propagate the three load states from rest using
+  the clamped-port matrix exponential. After 2 ms the motional inductor
+  current still differed from its DC value by 24–93% across the 48 drivers.
+
+Measure output tracking during release separately from eventual full-state
+settling. The ideal step shows why the two can disagree; it does not rule out
+active damping or prove that the amplifier has settled.
+
+### How soon does the output settle after order reduction?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.settling --out runs/experiments/settling --workers 10
+```
+
+This uses the same **cascade factorization**, not a new fit to a lower-order
+transfer function. The voltage path is the product of a fast lead section
+and a correction section. Bypass only the correction. Counting the LC pair
+but not the speaker, the two order-6 loops become order 3. The order-8 loop
+becomes order 4 because the current branch stays connected. All physical
+load states continue evolving. Reconnecting restores the original transfer
+function, not the original controller state.
+
+Use 24 new driver loads (seed 1443), the three frozen designs, ±2 clips and
+returns to 0, +0.4 and +0.7. `full` never disconnects the correction;
+`natural200` disconnects it without the extra discharge. The other arms
+include 5 µs discharge. All times start at release, not reconnection.
+
+Replay the physical plant from idle using the complete bridge edge history
+and check the final state against the switching solver. Integrating the
+inductor equation over each complete post-release rising-to-rising cycle
+gives mean capacitor voltage `2D − 1 − L Δi / T`. Report the start of the
+last interval of at least four cycles within 0.001 of the command through
+2 ms, requiring a recent final edge. This tolerance is 0.1% of one rail,
+not of the command. It does not bound ripple or overshoot. A wrong, slow
+oscillation can average out too, so require **both** capture and tracking.
+
+| Release policy | Carrier /432 | Within 0.1% /432 | Median / p95 settling (µs, in-band cases) |
+| --- | ---: | ---: | ---: |
+| Full loop throughout | 0 | 8 | 1125 / 1715 |
+| Natural decay, 200 µs | 127 | 137 | 307 / 822 |
+| Fixed 20 µs | 422 | 422 | 75 / 124 |
+| Duty gated | 430 | 430 | 83 / 134 |
+| Fixed 100 µs | 431 | 431 | 153 / 203 |
+| Fixed 200 µs | 432 | 432 | 253 / 295 |
+
+Only the broad design recaptured with natural decay (127/144). At 695 µs
+disconnected (495 µs of overload plus the nominal hold), the slowest modal
+amplitude factors `exp(real(p) × t)` are 0.00036 for broad, 0.00752 for
+current and **1** for the ideal integrator. Natural decay cannot clear that
+integrator. These factors alone do not predict capture. With discharge
+and a 200 µs hold, every case met both criteria by 2 ms; the last voltage
+settling time was 330.24 µs. Keep simulating **only this arm** for up to
+600 ms with the original full-state test. All 432 confirmed, taking 23.8–279.5 ms
+(median 66.7 ms, p95 182.1 ms). These are first confirmations, not guarantees
+against later disturbances.
+
+**Reversal check.** Freeze a two-time rule before testing a second set of
+24 drivers (seed 1444): hold 200 µs only when the returning command has the
+opposite sign to the overload and magnitude at least 0.5; otherwise hold
+20 µs. This selects a simulated trace using only the two command levels,
+not the measured outcome. Test 0, ±0.3, ±0.6 and ±0.75 after both clip signs.
+The 400 µs comparison was added after seeing the misses on this panel.
+
+| Hold | Both checks by 2 ms /1008 | Median / p95 settling (µs, in-band cases) |
+| --- | ---: | ---: |
+| 20 µs | 966 | 84 / 132 |
+| 200 µs | 1000 | 263 / 305 |
+| Reversal rule (20 or 200 µs) | 1000 | 93 / 295 |
+| 400 µs, exploratory | 1008 | 461 / 505 |
+
+Both 200 µs policies missed the same eight cases, all −2 to +0.75 or the
+opposite polarity. Six were broad and two current. At 600 ms all eight
+matched a competing orbit. Only these misses were classified late on this
+panel. The 400 µs hold avoided them but delayed electrical settling. Try a
+longer hold specifically for large reversals on fresh loads before choosing
+a policy. Timing here assumes known release and a constant return command.
+
+`data/settling.csv` and `data/settling-challenge.csv` archive `summary.csv`
+and `challenge-summary.csv`. The corresponding `traces.csv` files include
+per-case results. Blank confirmation counts mean untested. The reversal
+rows reuse the fixed-arm traces and are not independent samples.
+
+### Can the reference split distinguish recovery schemes?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.reference_recovery --out runs/experiments/reference-recovery --workers 10
+```
+
+`data/reference-recovery.csv` archives the [reference benchmark](../docs/recovery-study.md#reconstructing-the-two-pole-bypass).
+`data/matched-splits.csv` tests the same two constructions on the three
+exchange winners with voltage-error drive. The run also writes per-case
+`references.csv` and `challenge.csv`.
+
+Unlike the original parallel sweep, **match the reduced transfer function**
+to the cascade. At handover the additive design switches the comparator
+weights on the retained states as well as disconnecting the other modes.
+Check that both realizations have the same retained dynamics and inputs.
+The same 5 µs discharge in different realizations need not leave the same
+physical correction at handover. We are comparing realizations, not just
+root subsets.
+
+Use 24 fresh drivers (seed 1445) and both ±2 clip signs. Reconnect 200 ns
+past the first bridge edge after the indicated hold. Both splits passed all
+144 returns to zero at each hold, just as both reproduced the Ncore-inspired
+idle regression. Nonzero returns to ±0.75 tell a different story:
+
+| Hold | Cascade carrier /288 | Additive carrier /288 |
+| --- | ---: | ---: |
+| 20 µs | 236 | 61 |
+| 200 µs | 279 | 99 |
+| 400 µs | 286 | 110 |
+
+The two cascade misses at 400 µs were broad-design reversals. The earlier
+perfect 400 µs result did not generalize. No arm missed an edge or produced
+a sub-delay pulse from bypass entry. These are carrier checks at 2 ms only.
+Prioritize alternative cascade realizations and driven handover tests over
+more idle-only screening. This does not rule out other additive realizations.
+
+### Can a different lead section or an intermediate stage improve recovery?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.cascade_search --out runs/experiments/cascade-search --workers 10
+```
+
+Keep the normal voltage-error path and current sensing fixed. Factor the
+voltage controller as `F C` or `F M C`, where `F` contains the fast real pole
+and one of the real zeros. Every candidate checks the normal feedback and
+reference responses against the frozen design. Compare two changes separately:
+
+- **Direct:** restore `F C` in one step. During bypass either keep `F` or
+  switch its pole to 250/400/600/850 kHz and zero to 15/30/60/90 kHz. With
+  voltage error `e` and low-pass state `x`, use `dx/dt = 2πp(e − x)` and
+  `F = x + (p/z)(e − x)` for frequencies in Hz. Keep `x` across both
+  switches. This requires switchable coefficients, not extra cancelling
+  roots in the normal loop.
+- **Staged:** keep the native `F`. Restore `F M` first, then `F M C`.
+  Enumerate every nonempty equal-degree middle section leaving at least one
+  pole for `C`. Never cut a conjugate pair. Target the first restoration
+  20 µs before the final deadline; at both deadlines switch 200 ns after
+  the first eligible bridge edge. Continue discharging only the isolated
+  section with the same 5 µs time constant. The middle stage is transient;
+  it is not required to sustain a stable idle mode indefinitely.
+
+Screen on eight drivers (seed 1446, four per rating) at a 50 µs budget.
+Use 500 µs clips at ±2 returning to 0 or ±0.75. Enter bypass 5 µs into the
+clip. Rank first by the number of loads failing the reduced idle check
+(one stable 300–800 kHz orbit, no rails or unresolved scan), then by traces
+with a sub-delay pulse from bypass entry, then by most passes and lowest
+p95 electrical settling time among passes. A pass requires carrier recapture
+and sustained 0.001-rail cycle-mean tracking at 2 ms without a short pulse.
+Freeze one choice per family and arm before running 24 new drivers (1447),
+adding ±0.4 returns and 200/400 µs budgets. Compare to the original native
+split on those same cases. This does not test autonomous clip detection or
+full speaker-state settling.
+
+`data/cascade-candidates.csv` archives the 97 screening summaries;
+`data/cascade-frozen.csv` gives the selections and baseline scores.
+`data/cascade-search.csv` includes two additional paired comparisons. In
+`native`, use the direct winner's real zero without switching coefficients.
+In `combined`, apply its switched lead to the staged winner. These controls
+reuse the validation panel. `zero` is the native zero mask, `middle` is a
+pole:zero mask pair and `pole_khz`/`zero_khz` apply only in bypass.
+
+| Validation passes /720 | 50 µs | 200 µs | 400 µs |
+| --- | ---: | ---: | ---: |
+| Original split | 661 | 716 | 720 |
+| Native, matched zero | 658 | 710 | 716 |
+| Direct, switched lead | 698 | 720 | 720 |
+| Staged, native lead | 682 | 720 | 720 |
+| Staged, switched lead | 690 | 720 | 720 |
+
+All direct picks used zero mask 4 (the higher real zero where there were
+two), with bypass pole/zero 850/90 kHz for broad and ideal, 400/60 kHz for
+current. All passed 48/48 in screening, but 22 large reversals missed in
+validation at 50 µs. Staging did not improve the overall capture count over
+the switched lead alone. The native staged current design also produced two
+sub-delay pulse traces at 50 µs. Staging did shorten the ideal design's
+p95 settling at 200 µs (244 versus 257 µs for direct).
+
+**Independent check.** Based on these misses, freeze the direct choices and
+use a 200 µs budget only if the returning command has opposite sign and
+magnitude at least 0.5; otherwise use 50 µs. On 24 further drivers (1448),
+both signs returning to 0, ±0.3, ±0.6 and ±0.75 passed **1,008/1,008**.
+There were no missed handover edges, reduced idle failures or sub-delay
+pulses from entry. Electrical settling from release was 122 µs median,
+300 µs p95, 350 µs maximum. These correlated trials use scheduled clip
+entry and known step returns. They do not establish recovery on moving audio
+or tolerance to errors in the switched components.
+
+### Autonomous recovery into continuous audio
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.moving_recovery --out runs/experiments/moving-recovery --workers 12
+```
+
+`data/moving-recovery.csv` archives `summary.csv`. Use the direct choices in
+`data/cascade-frozen.csv`. The detector sees **only bridge transitions**,
+including the last edge before stimulus onset. It does not know when clipping
+starts or ends, or the returning voltage. As in the [reference watchdog
+experiment](../docs/recovery-study.md#automatic-recovery-with-a-moving-input),
+enter bypass after an 8 µs gap. Restore 200 ns after an edge completing a
+continuous train of the specified length, restarting the timer on a dropout.
+Replay to each decision without clearing pending transitions. Keep the same
+physical, lead and current-sense states; discharge only the isolated correction
+with a 5 µs time constant. A sine/cosine state pair generates continuous
+references, not sampled steps. Only the source pair changes at stimulus boundaries.
+
+Allow 250 µs from the end of overload (or clean start) to restore normal
+control. Then require an uninterrupted millisecond with ≥200 kHz mean switching,
+no gap above 8 µs and complex fundamental gain within 0.05 of unity. Integrate
+the bridge against the tone and include all physical state boundary terms,
+including the speaker. `ok` counts tracking passes; `passed` also rejects
+pulses shorter than propagation delay ending after first entry. `ok_no_short`
+applies the pulse test from stimulus onset, including pulses spanning onset.
+The 1 ms check flags a dropout as failure rather than allowing another retry.
+This measures neither THD nor convergence of the speaker's motion.
+
+Screen on eight drivers (1449), 1/10/20 kHz. Compare 50 and 200 µs trains
+for ±2 clips (500 µs, four return phases), overdriven 1 ms cosine bursts
+(1.1/1.5), both returning to amplitude 0.6, and clean zero-crossing starts
+(0.6/0.85). Both passed 852/864 including the post-entry pulse check; 200 µs
+needed fewer repeat visits (72 vs 76). Freeze 200 µs. On 24 new drivers
+(1450), randomize carrier phase, integer-kHz tones from 1–20 kHz, overload
+sign and magnitude (1.05–2), step width (20–500 µs), and return amplitude
+(0.1–0.85) and phase. All 576 overloads failed unassisted; 575 tracked with
+protection. But 43 had short pulses after entry, 42 within the first µs.
+
+Exploratory replays on 1450 suggested switching all three bypass leads to
+the current design's 400/60 kHz pole/zero. This changes only broad and ideal.
+Compare on another 24 drivers (1451), pairing the exact same inputs and
+carrier phases. Each row includes 288 step releases, 288 bursts and 288 clean
+starts. The two protected arms share an unprotected control.
+
+| 1451 | Tracking /864 | Traces with short pulses after entry | Tracking without any short pulse |
+| --- | ---: | ---: | ---: |
+| Unprotected | 275 | — | 266 |
+| Original leads | 858 | 59 | 736 |
+| Common 400/60 | 856 | 1 | 786 |
+
+The common lead traded two tracking passes for far fewer short pulses.
+It tracked 569/576 overload returns and 287/288 clean starts. Of 275 clean
+starts that passed unassisted, none triggered protection. Twelve of the other
+13 recovered. All eight tracking misses returned to or started above 0.8 rail.
+The 73 traces with a short pulse anywhere still matter: a watchdog reacting
+after a long gap cannot prevent a short pulse at onset. Test actual bridge
+minimum-pulse behavior and sustained high-level audio before accepting the
+scheme. The 400/60 change has not been requalified on the earlier DC panel.
+
+### Can internal deviation replace the watchdog?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.deviation --out runs/experiments/deviation --workers 12
+```
+
+`data/deviation.csv` archives `summary.csv`. This tests the detection idea
+in [US8049557B2, Figures 4–5](https://patents.google.com/patent/US8049557B2/en),
+not a reconstruction of production hardware. Keep the native fast voltage
+pole and real zero mask 4, and leave current feedback connected. The voltage
+path is `H = F C = F + F(C − 1)`. In bypass only `F` remains. The predictor
+supervises that split; it does **not** replace the normal reference path or
+feed the correction integrators. The usual frequency checks cover both normal
+inputs. This is not a claim of equivalence to the entire patent schematic.
+
+Fit `K(s) = g/(1 + sτ)` by least squares on the inverse averaged inner-loop
+response at 64 log-spaced frequencies from 20 Hz to 20 kHz on a nominal 4 Ω
+resistor. Freeze the fit across all drivers. Broad, current and ideal gave
+`(g, τ in ns)` of (0.9782, 140.6), (0.9710, 172.5), (0.9719, 163.8).
+The detector samples `|K r − v_cap|` at 4 MHz. Compare against unfiltered
+`|r − v_cap|` under identical settings. Each tick takes the larger of the
+new error and the previous peak decayed exponentially. Enter bypass above
+the high threshold and restore below the low threshold. There is no scheduled
+hold or edge synchronization. A larger error takes longer to decay. Simulate
+to each decision, discarding speculative future edges. Neither the detector
+clock nor the RC state restarts at a stimulus boundary.
+
+Compare three treatments of **only** the disconnected correction states:
+reset to zero, isolate with natural free evolution, or clamp each modal
+coordinate to ±0.002 on entry and hold it there. The last is a bounded-memory
+experiment in normalized state units, not a continuous diode model. Both
+watchdog controls instead use the earlier 5 µs discharge and 200 µs train,
+with either the same native lead or the common 400/60 kHz lead.
+
+Use the randomized moving cases and acceptance window above. A detector
+that would re-enter protection in the final millisecond fails. `passed`
+excludes short pulses after entry; `no_short` excludes them anywhere.
+`step_exit_us` measures median last restoration relative to release on
+successful step trials, **not** voltage settling. Choose model settings by
+most `no_short`, then `passed`, then fewer interventions on passing controls
+and fewer traces with repeated visits. All settings here are experimental.
+
+With 3 µs peak decay, six drivers (1452) selected reset and thresholds
+0.25/0.06 rail. On 24 fresh drivers (1453), reset tracked 863/864, versus
+467 for clamp-and-hold and 274 for isolation. The model and raw error with
+reset both tracked 575/576 overload returns and 288/288 clean starts. Model
+reset restored in a median 16.6 µs after step release versus 201.2 µs for
+the native watchdog. But 345 traces needed multiple visits, including every
+overdriven burst, and 19 had short pulses after entry versus one for the
+native watchdog. Repeated overload on successive peaks can require repeated
+visits; the count alone does not establish chatter.
+
+**Decay follow-up.** Randomize the detector sampling phase as well as the
+carrier phase. Eight drivers (1454) selected a 30 µs peak decay from 3, 10,
+30 and 60 µs at the frozen thresholds and reset policy. The table uses 24
+further drivers (1455), 576 overloads and 288 clean sine starts per row.
+
+| Detector | Tracking /864 | Tracking without any short pulse | Repeat visits (traces) | Median step entry / restoration (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Native watchdog | 857 | 809 | 19 | 8.07 / 201.10 |
+| Common-lead watchdog | 856 | 808 | 21 | 8.07 / 200.99 |
+| Model, 3 µs | 858 | 788 | 359 | 0.17 / 15.82 |
+| Model, 30 µs | 858 | 806 | 144 | 0.17 / 84.81 |
+| Raw, 30 µs | 858 | 808 | 123 | 0.13 / 85.54 |
+
+The 30 µs model tracked 571/576 overload returns and 287/288 clean starts.
+It intervened on one of 278 clean starts that passed unassisted. All six
+misses would re-trigger during the final millisecond, at amplitudes above
+0.8 rail. Of 30 traces with sub-delay pulses after first entry, 25 had one
+within 1 µs of entry. This timing alone cannot assign cause: the watchdog
+enters later, so it counts onset pulses as pre-entry. Compare the entire
+trace. The native watchdog saw short pulses in 49 trials, the 30 µs model
+in 53. No pulse-width advantage for this RC predictor emerged over raw error.
+Its fit covers the audio band, not the initial response to discontinuities.
+A deviation trip means tracking was lost or threatened, not proof of clipping.
+
+## Joint controller and output-filter search
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.joint_filter --out runs/experiments/joint-filter --modulation-depth .84
+```
+
+The earlier exchange screen required 10–90% duty, or ±0.80 mean bridge
+voltage (`2D-1`). The six deviation misses were at 0.805–0.840 peak command.
+Rechecking those plants at 101 duties, all six passed the old range. Five
+failed when the sweep extended to their respective peaks; all six failed at
+8–92%. A duty sweep tests small perturbations of steady switching orbits.
+A finite-rate sine can leave those orbits even when each sampled orbit is
+locally stable. Conversely it may spend too little time near an unstable
+peak to lose tracking.
+
+`--modulation-depth` sets both the nominal command amplitude and the symmetric duty
+limits in this experiment. For a resistive rating, start at
+`peak = sqrt(2 * watts * rated_ohms) / available_bridge_peak_volts`.
+Use the available differential swing under load, not the supply span by
+convention. Keep that voltage command fixed across synthetic speakers;
+it does not specify their real power. Verify terminal amplitude separately.
+
+Both arms retune each exchange winner with voltage-error injection within
+±0.075 of its normalized coordinates on the nine global-pilot plants.
+Differential evolution uses 16 points × 12 generations × two seeds (1457,
+1458) per arm and family. The fixed filter is 30 µH / 680 nF. Joint search
+adds log resonance (29–43 kHz) and characteristic impedance (2.5–7.5 Ω),
+with `L=Z/(2πf)` and `C=1/(2πfZ)`. Carry over relative tolerances and limit
+estimated idle ripple `1/(2 × 0.9L × 400 kHz)` to 0.10 A p-p per bridge
+peak volt. This triangular estimate is not a hardware current limit.
+Rank feasible designs by estimated distortion excess plus twice any dB
+shortfall from 55 dB audio loop gain. Freeze one per arm before validation.
+
+[Results](data/joint-filter.csv) on 24 fresh drivers and eight RC shunts
+(seed 1459, 4 and 8 Ω). `Screen` counts loads passing the higher-resolution
+screen. A separate 161-duty recheck agreed on every stability decision.
+New summaries report `operating_pass` only when every validation load
+passes its steady screen and all three driven tests. Distortion and ripple
+are separate checks.
+`Tones` counts unprotected 2, 3 and 7 kHz runs with 5 ms ramp, 5 ms settling
+and 10 ms measurement: capacitor fundamental within 1%, rate ≥200 kHz,
+maximum edge gap ≤8 µs. Excess is the worst switching THD/IMD relative to
+the original **lower-level bridge** targets, not distortion at 0.84 rail.
+Ripple is the largest idle edge-to-edge current change in mA per peak volt.
+
+| Family | LC (µH / µF) | Screen /32 | Tones /96 | Excess dB | Ripple |
+|---|---:|---:|---:|---:|---:|
+| Broad fixed | 30 / 0.680 | 32 | 91 | −5.28 | 33.5 |
+| Broad joint | 22.11 / 1.295 | 32 | 96 | −8.76 | 44.7 |
+| Current fixed | 30 / 0.680 | 32 | 93 | −6.63 | 41.3 |
+| Current joint | 19.52 / 1.461 | 28 | 96 | −13.85 | 63.1 |
+| Ideal fixed | 30 / 0.680 | 30 | 92 | −5.57 | 34.9 |
+| Ideal joint | 18.81 / 1.583 | 32 | 96 | −11.70 | 53.9 |
+
+Four of the twelve fixed-filter tone misses were gap-only. Other failures
+included collapse to ~22 kHz despite passing the steady sweep. The joint
+current design failed steady stability on four drivers despite passing all
+tones. Require both checks. The broad and ideal joint finalists passed both;
+all three joint picks sit near the lower resonance bound. This is a local
+pilot, not evidence of an optimum or qualification for hardware.
+
+### Reusing the sustained-tone waveform for THD
+
+`joint_filter.sustained` now reads tracking and terminal THD from one
+switching simulation per tone. The old probe requested the fundamental
+and second harmonic only. Include every harmonic through 22 kHz instead:
+up to the 11th, 7th and 3rd at 2, 3 and 7 kHz. Report `peak_thd_{hz}_db`
+only for tracked tones. The design-level worst `peak_thd_db` is NaN if any
+tone failed. It is a diagnostic, not a new pass threshold.
+
+[Paired replay](data/shared-waveform.csv) on the six frozen designs above:
+compare both spectral requests on each identical bench, alternating order
+by design, plant and tone. Summed process CPU time on shiro (10 workers,
+one thread each, no idle preparation) was 86.75 s versus 87.68 s (+1.1%).
+All 576 tracking decisions matched. Where both spectra resolved, the first
+two amplitudes agreed within 1e-10 relative or 1e-15 absolute, and switching
+rate and maximum gap were identical. Four additional slow-mode runs were
+too slow to resolve the wider spectrum; all already failed tracking.
+Doubling the 10 ms measurement window on every fourth load of the joint
+picks (72 tones) changed THD by at most 0.000071 dB.
+
+Worst terminal THD at 0.84 modulation was −84.98 dB (broad joint), −91.62 dB
+(current joint) and −86.61 dB (ideal joint). The current design still fails
+four steady screens. Keep the standard lower-level bridge tests: they use
+other frequencies, drive levels, output and windows. `socd.opt.verify`
+already checks tracking on each of those THD/IMD traces. Sharing adds a
+high-level measurement cheaply; it does not remove any existing simulation.
+
+### Does scoring more modulation depths improve terminal THD?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.joint_filter --depth-profile --out runs/experiments/depth-profile
+```
+
+Both arms co-design the controller and LC with the same 384 evaluations per
+family and arm (seeds 1461 and 1462). The `joint` control scores 1 and 6 kHz
+at 25% and 50%. `profile` adds the midpoint from 50% to the requested peak
+and the peak itself (67% and 84% by default). Both minimize the worst
+estimated bridge distortion excess across the training plants and test
+conditions. The targets, IMD levels, gain penalty and ripple limit are
+unchanged. This is a worst-case objective, not an average over amplitudes.
+
+Freeze one pick per family and arm before using the 32 new loads (seed
+1463). Simulate terminal THD and tracking at all eight frequency/level
+combinations plus 2, 3 and 7 kHz at peak. These last frequencies were not
+in the THD objective. As before, the screen estimates up to the fifth
+harmonic at the bridge; the terminal check measures all harmonics through
+22 kHz. Keep the original bridge THD/IMD qualification separate. A missing
+worst-case THD means at least one run did not track or resolve.
+
+[Frozen picks and depth curves](data/depth-profile.csv). All six picks
+met the original bridge THD/IMD targets on every test load and tracked
+every 25%, 50% and 67% tone. At 84% the controls missed 9/480 and the
+profile picks missed 20/480. Nineteen of those twenty profile misses
+were too slow to resolve the spectrum. One exceeded the 8 µs gap limit.
+A separate 161-duty sweep agreed with the screen for all 192 cases.
+
+[Second panel and paired comparison](data/depth-confirm.csv). With no
+reselection, repeat `verify` on `holdout((4., 8.), seed=1464)` with
+`levels=(.84,)`. The controls missed 7/480 and the profile picks missed
+12/480. Pooling both panels, compare terminal THD on the 2, 3 and 7 kHz
+cases where both picks tracked. Negative changes favor the profile.
+Count tracking misses separately across **all five** peak tones.
+
+| Family | Control misses /320 | Profile misses /320 | Paired tones | Median THD change | Worst paired THD, control → profile |
+|---|---:|---:|---:|---:|---:|
+| Broad | 11 | 8 | 185 | −3.78 dB | −88.05 → −85.94 dB |
+| Current | 0 | 8 | 188 | −2.81 dB | −96.22 → −86.47 dB |
+| Ideal | 5 | 16 | 182 | −0.49 dB | −87.31 → −82.57 dB |
+
+Only the current control passed all steady and driven checks on both
+panels. Its worst terminal THD across all five peak tones was −91.05 dB.
+The profile improved the median but worsened the worst paired result in
+every family on both panels. Do not substitute the estimated bridge
+profile for verification of the terminal signal. Each cell represents one
+selected design, not a distribution over independent searches.
+
+### Which single THD level should drive the search?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.single_depth --out runs/experiments/single-depth
+```
+
+Vary only the THD amplitude used to search at 1 and 6 kHz. Compare the
+original 25% and 50% pair with 50%, 60%, 70%, 75%, 80% or 84% alone.
+Keep the same IMD tests and targets, gain penalty, joint LC bounds and
+8–92% stability duty range. For each family, start all seven arms from
+the same 16 candidates per seed and use 12 generations. Freeze one
+feasible winner **per seed** (1465 and 1466), not the better of two.
+
+On two fresh 32-load panels (4 and 8 Ω, seeds 1467 and 1469), repeat the
+steady screen and original moderate bridge THD/IMD qualification. Measure
+terminal tracking and distortion at **84%** for 1, 2, 3, 6 and 7 kHz.
+An unresolved spectrum counts as a tracking miss. A design with any
+miss gets no worst-case peak THD number for that panel.
+
+[Results by family, search seed and panel](data/single-depth.csv).
+All picks passed the moderate bridge specification. The last column
+requires the steady screen and all driven checks on both panels, with
+no additional THD threshold at peak. The 42 picks include 25 distinct
+designs: the 50% arm reproduced the control in all six searches.
+
+| THD search level | Screen misses /384 | Peak misses /1920 | Passing picks /6 |
+|---|---:|---:|---:|
+| 25% and 50% | 0 | 6 | 5 |
+| 50% | 0 | 6 | 5 |
+| 60% | 8 | 10 | 2 |
+| 70% | 18 | 13 | 1 |
+| 75% | 15 | 12 | 2 |
+| 80% | 28 | 22 | 1 |
+| 84% | 29 | 22 | 1 |
+
+Of the 98 screen misses, 90 were unstable and eight exceeded the idle
+frequency limit. The 84% arm improved median paired THD by 2.20 dB on
+the 1,133 unseen-frequency cases where all arms tracked. Its worst
+paired result beat the control for one search seed and lost for the
+other. The best individual passing pick was current feedback at 70%
+(seed 1466, worst peak THD −93.12 dB), but the other five 70% picks
+failed at least one check. Prefer 50% for search with these targets;
+keep the 84% operating checks. IMD set the worst distortion excess for
+three of six 50% picks and none above 50%, so changing the THD level
+also changes the balance between THD and IMD.
+
+[Separate bridge accuracy check](data/single-depth-accuracy.csv): compare
+the screen against switching THD for each distinct pick on the first
+driver and RC shunt at each rating (seed 1468, indices 0, 12, 16, 28).
+Use 1 and 6 kHz, the same five-harmonic limit and 22 kHz bandwidth,
+input scaled by inverse idle gain, 5 ms ramp, 5 ms settling and 10 ms
+measurement. All 1,200 tones tracked. Maximum absolute error was 0.031 dB
+or less. This checks the estimate while tracking, not its ability to
+predict loss of tracking or distortion at the speaker terminals.
+
+### Is one two-tone level enough?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.single_depth --imd --out runs/experiments/imd-depth
+```
+
+Hold THD search at 50%. Vary only the amplitudes of the 19 and 20 kHz
+bridge tones. Levels here are **combined peak** (sum of the two equal
+amplitudes), not per-tone levels or RMS. The control uses 30% and 40%.
+Repeat the matched 192-evaluation joint searches above with seeds 1470
+and 1471. Freeze the six picks per arm before checking the same 64 new
+loads (seeds 1472 and 1473). Of the 42 picks, 33 are distinct.
+
+The 40% arm reproduced every candidate and cost in the six control
+searches (1,152 comparisons). Rescoring all 1,938 distinct feasible
+candidates across all seven arms, the worst training-load IMD at 30%
+was always at least 4.68 dB below that at 40%. The objective uses the
+larger of THD and IMD excess. IMD set that score for two of six control
+picks, four at 50% and 60%, five at 70% and all six at 80% and 84%.
+
+The original moderate qualification still checks 25% and 50% THD and
+30% and 40% combined IMD. Also measure IMD at 60% and 84% with the same
+idle-gain correction, 22 kHz bandwidth, order-three products, tracking
+criteria and driver settling as the standard bridge test. These are
+additional diagnostics, not extensions of the −115 dB target. They do
+not replace the five sustained 84% terminal sine tests.
+
+[Results by family, seed and panel](data/imd-depth.csv). All picks passed
+standard bridge qualification. Both extra IMD levels tracked on all loads.
+Every screen miss was an unstable duty orbit. A passing pick must clear
+all screens, standard qualification and all peak sine tests on both panels.
+The IMD columns include **all** picks, even ones failing a separate check.
+
+| Combined search peak | Screen misses /384 | Sine misses /1920 | Passing picks /6 | Worst 40% IMD (dB) | Worst 84% IMD (dB) |
+|---|---:|---:|---:|---:|---:|
+| 30% and 40% | 7 | 0 | 5 | −124.83 | −97.18 |
+| 40% | 7 | 0 | 5 | −124.83 | −97.18 |
+| 50% | 10 | 1 | 3 | −122.31 | −97.38 |
+| 60% | 2 | 0 | 5 | −122.31 | −97.38 |
+| 70% | 20 | 8 | 2 | −122.93 | −97.57 |
+| 80% | 10 | 6 | 5 | −123.89 | −99.70 |
+| 84% | 31 | 14 | 3 | −120.03 | −98.96 |
+
+Replaying the two standard IMD levels separately on 33 distinct picks ×
+64 loads, both tracked in all 2,112 comparisons. The lower level was
+always cleaner (median 6.08 dB, minimum 4.37 dB). Dropping it saved
+[21% of RC and 24% of driver CPU time](data/imd-depth-cost.csv) for the
+standard switching distortion check alone, alternating test order over
+six control picks and four loads (seed 1475, indices 0, 12, 16 and 28).
+
+Prefer 40% combined for these search targets. At 60% only two steady
+checks failed, but both arms lost one pick and the difference in screen
+misses came from one search seed. Worst moderate THD worsened from
+−117.39 to −112.15 dB for only 0.20 dB better worst full-level IMD.
+80% improved the latter by 2.52 dB but introduced sine misses.
+
+[Accuracy check](data/imd-depth-accuracy.csv): four more loads (same
+indices, seed 1474), 33 distinct picks, seven combined levels, 5 ms ramp,
+5 ms settling and 16 common periods. All 924 tracked. Maximum absolute
+bridge IMD estimation error rose from 0.073 dB at 40% to 1.095 dB at
+84%. Check high-level IMD separately if it matters; the lower-level
+score does not bound it.
+
+### Global depth study defaults and load coverage
+
+New `experiments.global_depth` runs include both nominal and maximum-delay
+open circuits. `--extended` compares moderate and rated objectives; the
+older `--max-delay` spelling still runs that comparison. The first two
+commands below explicitly request the old training set for reproduction.
+The broad and ideal families have total order 6; current feedback has
+order 8. These include the two LC states, not the additional load states.
+Architecture and order are therefore confounded in cross-family comparisons.
+
+Panels 1484–1486 contain 72 synthetic drivers and 24 crossover stress
+loads, split equally between 4 and 8 Ω. No 2 Ω cases enter these panels.
+Sweeping the load alone at 8,193 log-spaced points from 20 Hz to 20 kHz,
+8 drivers and 16 shunts dip below 80% of nominal. This uses a common audio
+band for comparison, not a formal test of a manufacturer's rated band.
+
+The 4 Ω stress load puts a series 12 Ω–C branch across 4 Ω. Its magnitude
+approaches 3 Ω at high frequency, with at most 8.21° capacitive phase lag
+in impedance. An audio-band minimum does not specify the impedance at the
+switching frequency. Keep the maximum-delay shunt as a diagnostic. For a
+milder comparison, use 16 Ω and multiply C by 12/16 to preserve the RC
+corner and give a 3.2 Ω floor. This still reproduced five of the six
+panel-1486 instabilities. At nominal LC and 157.5 ns, even a plain 4 Ω
+load rejected both affected picks.
+
+### Do the preferred levels depend on starting from a previous winner?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.global_depth --legacy-nominal-open --out runs/experiments/global-depth
+```
+
+Remove both the parent and the ±0.075 neighborhood from the preceding
+experiments. Keep the same three controller families and orders, voltage
+error input, nine training conditions, gain penalty, ripple limit and 84%
+operating requirement. Draw 32 Sobol points across the full normalized
+controller domain and the log LC design bounds (29–43 kHz, 2.5–7.5 Ω).
+No nominal filter or previously selected controller is inserted. Within
+each family and seed (1476–1478), all five objectives start with exactly
+the same points. Run differential evolution for 48 populations including
+the initial one: 1,536 evaluations per search, eight times the local budget.
+
+The first four arms cross 50% and 70% THD with 40% and 60% combined IMD;
+the fifth scores both at 84%. Keep the cheapest training-feasible point
+per search, counting an empty search as a failure. Test on two new panels
+(seeds 1479 and 1480) using the same acceptance conditions and separate
+high-level IMD diagnostics as above. The independent search unit is a
+family/seed pair, not each load or tone played on the same controller.
+
+All 45 searches found feasible points (69,120 evaluations, 43 distinct
+winners). Each pick was outside the old local box in at least one
+controller coordinate. [Per-panel results](data/global-depth.csv) below
+count **designs**, requiring every load and tone to pass a given check.
+Each design faces 64 screens, 64 standard bridge distortion checks and
+320 sustained terminal sines at 84%. All extra IMD probes tracked.
+
+| Arm | THD / combined IMD | Screen /9 | Standard /9 | Tracking /9 | All /9 |
+|---|---|---:|---:|---:|---:|
+| A | 50% / 40% | 6 | 8 | 9 | 5 |
+| B | 50% / 60% | 4 | 7 | 9 | 2 |
+| C | 70% / 40% | 3 | 8 | 7 | 3 |
+| D | 70% / 60% | 6 | 8 | 7 | 5 |
+| E | 84% / 84% | 7 | 6 | 9 | 4 |
+
+The earlier tracking penalty at maximum modulation did not repeat. E
+lost all three broad picks to moderate distortion, but passed two current
+and two ideal picks. A passed two broad, one current and two ideal picks.
+C and D shared two broad picks, including the one responsible for eight
+of the nine missed sines in each arm. All nine misses in each arm occurred
+on the first panel. Of 105 failed screen rows, 99 were unstable and six
+exceeded the upper idle frequency limit.
+
+After seeing these results, we [checked all six A and E current-feedback
+picks](data/global-confirm.csv) on another 32 loads (1481). The same one
+A and two E picks passed. Across all three panels E passed 281/288 steady
+checks versus 268/288 for A; both passed every standard check and sine.
+E seed 1478 had the best worst-case peak terminal THD among the passing
+picks: −105.18 dB across 480 tones, with worst 84% bridge IMD −117.87 dB.
+Its filter is 15.18 µH / 1.777 µF (30.64 kHz).
+
+Keep both moderate and rated objectives in contention. This comparison
+changed the search domain and budget together, so it cannot isolate parent
+bias. [Search histories](data/global-depth-convergence.csv) show 41 of 45
+searches improved their penalized training score in the final quarter,
+21 in the last two populations. Compare costs within an arm only; targets
+are unchanged but the operating points being scored differ.
+
+### Does rated-level optimization win as the budget grows?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.global_depth --extended --legacy-nominal-open --out runs/experiments/extended-depth
+```
+
+Compare A (50% THD / 40% combined IMD) with E (84% / 84%) using the
+same full-domain search as above. Add seeds 1482 and 1483 to the original
+three. Each of the 15 family/seed pairs gets two matched searches of 192
+populations × 32 points. At 1,536, 3,072 and 6,144 evaluations take the
+lowest-cost feasible design **so far**, not the best on validation. These
+are nested checkpoints, not three independent runs. Test all checkpoints
+on the same two fresh panels (1484 and 1485), reusing the waveform results
+when a design survives unchanged. The budget is per search, not per family.
+
+Compare the number of designs passing every required check, then worst
+rated terminal THD and worst rated bridge IMD within family/seed pairs
+where both designs pass. A lower training cost alone is not a win.
+
+[Validation results](data/extended-depth.csv), 90 distinct picks. The 18
+repeated searches reproduced every row through evaluation 1,536. All
+picks passed the nine training conditions even when rechecked at 1,000
+harmonics and 500 frequency points instead of 350 and 128.
+
+| Budget | Objective | Passed /15 | Failed steady checks /960 | Missed peak sines /4,800 | Failed standard checks /960 |
+|---:|---|---:|---:|---:|---:|
+| 1,536 | A | 10 | 8 | 3 | 14 |
+| 1,536 | E | 6 | 20 | 24 | 80 |
+| 3,072 | A | 7 | 60 | 3 | 0 |
+| 3,072 | E | 0 | 118 | 26 | 0 |
+| 6,144 | A | 0 | 189 | 16 | 2 |
+| 6,144 | E | 0 | 220 | 71 | 0 |
+
+At 1,536 only four matched pairs passed both ways. E won two of four on
+worst rated THD and two of four on worst rated IMD. No pairs qualified
+at either larger budget. At 6,144 all 15 E designs and two A designs
+missed at least one sine, including unresolved spectra. The separate
+84% IMD probe also missed 38/960 cases for E and 2/960 for A.
+[Training scores](data/extended-depth-convergence.csv) improved in the
+last quarter of all 30 searches at every checkpoint, by a median 4.94,
+2.79 and 0.50 dB respectively. More search improved those scores while
+reducing the number of designs that worked on new loads.
+
+**Delay and load interaction.** At 6,144 all 409 failed steady checks
+were unstable, 407 with a loudspeaker. Every design failed on each fresh
+panel separately, and each also failed the steady screen on both earlier
+panels (1479 and 1480). Replaying just those 409 fresh failures, 395
+remained unstable with nominal LC values, two with nominal delay (150 ns),
+and none with pure resistance in place of the reactive load. These are
+separate changes, each holding the other plant parameters fixed.
+
+The training set includes 157.5 ns only with a resistor. As a [post hoc
+check](data/extended-depth-delay.csv), change only delay to 157.5 ns on
+the 8 Ω training speaker or open circuit. Either test flags 5/6, 20/20
+and 30/30 of the picks with steady misses at the three budgets, plus four
+picks that passed every original check. Screening and higher resolution
+agree on these decisions. This identifies a missing training condition;
+it does not establish how well a search with that condition will do.
+
+### Does including maximum delay at open circuit fix the convergence problem?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.global_depth --max-delay --out runs/experiments/max-delay
+```
+
+Repeat the extended search with a tenth condition: the candidate's LC
+at nominal component values, open load and 157.5 ns delay. Keep the
+150 ns open circuit too. Both constrain stability and operating limits
+without contributing to THD, IMD or gain. Match the original starting
+populations, budgets and panels 1484–1485. Since those panels informed
+the choice of condition, compare both sets of 6,144-evaluation picks
+again on 32 new loads (1486), without reselecting any design.
+
+All 30 starts matched the previous experiment. All 90 checkpoint picks
+passed the higher-resolution training screen and the 8 Ω training speaker
+at maximum delay. On [the original two panels](data/max-delay.csv), all
+5,760 steady checks passed. A design still has to pass standard distortion
+and all five sustained sines on every load.
+
+| Budget | Objective | Designs passing before → after /15 | Failed steady checks before → after /960 | Missed peak sines before → after /4,800 |
+|---:|---|---:|---:|---:|
+| 1,536 | A | 10 → 10 | 8 → 0 | 3 → 3 |
+| 1,536 | E | 6 → 9 | 20 → 0 | 24 → 6 |
+| 3,072 | A | 7 → 14 | 60 → 0 | 3 → 0 |
+| 3,072 | E | 0 → 13 | 118 → 0 | 26 → 7 |
+| 6,144 | A | 0 → 14 | 189 → 0 | 16 → 2 |
+| 6,144 | E | 0 → 14 | 220 → 0 | 71 → 0 |
+
+On [panel 1486 alone](data/max-delay-confirm.csv), adding the constraint
+raised the pass count from 0 to 27 of 30 and reduced steady failures from
+214 to 6 of 960. Across all 96 loads, 13/15 A and 14/15 E picks passed.
+[All six remaining instabilities](data/max-delay-failures.csv) were on the
+same three 4 Ω RC-shunted loads, for current A seed 1477 and ideal A seed
+1476. Current E seed 1482 failed standard distortion on every load.
+[Retesting the 4 Ω training shunt at 157.5 ns](data/max-delay-shunt.csv)
+caught both unstable designs and two more broad A picks. This was a
+post hoc test; the shunt was not added to the optimization.
+
+Among 12 matched pairs passing all three panels, E improved worst rated
+terminal THD in eight (median change −0.81 dB), but improved worst rated
+bridge IMD in three (median +1.05 dB). A won both moderate metrics in all
+12 pairs (median advantages 7.36 dB THD and 10.70 dB IMD). In the three
+passing current-feedback pairs, E won both rated metrics each time. Its
+seed 1483 design had the best worst-case rated terminal THD of all passing
+picks: −110.95 dB over 480 sines, with worst rated bridge IMD −127.00 dB.
+
+### Compute budget for joint searches
+
+`joint_filter`, `single_depth`, `global_depth` and `delay_floor` batch the whole
+deferred DE generation. A population of 32 on ten corners makes ten batched
+scan calls, still testing all 320 design/corner combinations. The default is
+CPU. For example, on shiro with the CUDA extra installed:
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt --extra cuda python -m experiments.global_depth --min-delay-ns 50 --workers 16 --gpu-workers 8 --out runs/experiments/global-delay
+```
+
+Each GPU worker owns a CUDA context; reduce this count on smaller devices.
+After the picks are frozen the search processes exit and all CPU slots
+become available for switching. Identical designs share validation results
+within a panel. Longer driver simulations go first. Different reference paths,
+amplitudes, observation ports or time windows still need separate tests.
+
+Warmed screening replay on shiro (9800X3D, RTX 4070 Ti): first and last 32
+rows of each of the three families × A/E × 25/50 ns on seed 1476, 768 rows
+total. The scalar 16-process CPU path took 16.47 s, batched CPU 15.14 s,
+and 2/4/6/8 GPU workers took 9.05/5.19/4.61/4.17 s. All feasibility decisions
+matched the archived rows; maximum absolute cost difference was below 9e−9.
+These are single warmed timings, not whole-run speedups. Changing backends
+can still break close ties in an evolving population.
+
+### Is the propagation-delay floor limiting performance?
+
+```sh
+OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 uv run --locked --extra opt python -m experiments.delay_floor --out runs/experiments/delay-floor
+```
+
+For quick iteration use one search seed (1476), 48 populations of 32
+points and one new 32-load panel (1487). Reuse the six fixed 150 ns
+[training picks](data/max-delay.csv) at the same 1,536-evaluation budget.
+Run 24 new searches: broad, current and ideal × moderate (A) and rated
+(E) × minimum nominal delay of 100, 75, 50 or 25 ns. All four ranges
+include 150 ns. Keep the original Sobol controller and LC coordinates;
+append a stratified log-delay coordinate with the same ranks at each floor.
+The ceiling comes from fitting a +5% delayed edge into half a cycle at
+400 kHz, the lowest permitted idle frequency. This is a necessary bound,
+not a guarantee that shorter pulses at other duties will pass.
+
+Scale all ten training conditions and all held-out delays relative to each
+candidate's nominal value, including the maximum-delay open circuit. The
+floor applies to nominal propagation delay, not to every tolerance draw:
+a 50 ns pick can be tested at 47.5 ns. This models symmetric pure delay,
+not dead time. Freeze the lowest-cost feasible pick before replaying the
+same five 84% sines, moderate distortion checks and two IMD probes on each
+load. Count a missing feasible pick as a failed search. A blank
+`min_delay_ns` denotes the fixed control. One seed cannot separate a
+hardware limit from search variance; use this pilot to choose follow-ups.
+
+[Pilot results](data/delay-floor.csv). All 30 picks passed the ten training
+conditions at higher resolution. The pass column requires steady stability,
+standard bridge distortion and all five rated sines on every new load. The
+THD column shows the lowest worst-case rated terminal THD among passes.
+
+| Delay specification | Chosen nominal range (ns) | Passing picks /6 | Best rated THD (dB) |
+|---|---:|---:|---:|
+| Fixed 150 ns | 150 | 4 | −93.63 |
+| ≥100 ns | 102.3–135.5 | 4 | −99.91 |
+| ≥75 ns | 80.5–135.3 | 4 | −100.84 |
+| ≥50 ns | 77.0–93.6 | 6 | −107.28 |
+| ≥25 ns | 63.6–91.6 | 3 | −98.27 |
+
+The 50 ns searches found five distinct designs (both broad objectives
+selected the same one). All four matched pairs that passed with fixed delay
+improved both rated THD and rated IMD with the 50 ns floor. The best THD
+came from current E at 93.57 ns, with worst rated bridge IMD −118.66 dB.
+That same design was legal in the 25 ns and 75 ns searches. Their weaker
+results reflect the finite search, not a penalty for allowing faster hardware.
+
+## Stage 1: equal-order baseline and physical sensitivity
+
+`stage1.py` crosses eight families with **every total order 4–12** and
+seeds 1490–1492. The two LC states count toward order; load states do not.
+Each job starts from scratch with 32 Sobol points and uses 48 populations
+(1,536 evaluations), including failed proposals. The 216 jobs therefore cost
+331,776 evaluations. No winners from earlier experiments seed this study.
+
+The families are constrained cascade, independent sections, broad pole/zero
+ranges, ideal and leaky integration, separate current feedback, coupled states
+with current taps, and hybrid. All drive the primary voltage path with the
+voltage error. Hybrid exchanges an existing real voltage pole in the current
+family for an origin pole, keeping the separate current path. At even orders
+this consumes the only real voltage pole; at odd orders a real lead remains.
+Equal order does **not** imply equal search dimension or identical bounds.
+Compare independent and broad as alternative parameter ranges, not different
+sensor topologies. The 384/768/1,152/1,536 cost history helps flag searches
+still improving; a failure to find a feasible point is not proof none exists.
+
+Optimize LC and nominal propagation delay (50 ns floor) with the same ripple
+and gain penalties as the global delay study. Minimize the worst estimated
+bridge excess over −110 dB THD (1 and 6 kHz at 50% and 84%) and −115 dB IMD
+(19/20 kHz at 40% and 84% combined). Require 8–92% duty and 400–650 kHz idle.
+The 11 training plants include open circuit **and** a plain 4 Ω resistor at
++5% delay, both at nominal LC. The maximum-delay RC shunt stays diagnostic.
+
+`stage1_validation.py` freezes one minimum-cost feasible point per search.
+At 500 frequency points and 1,000 harmonics on CPU it rechecks training,
+24 new drivers (panel 1493) and nine diagnostic shunts. Four of these loads
+(nominal 4/8 Ω and the first new driver of each rating) get switching tests.
+A baseline pass requires all 35 non-stress screens, measured standard bridge
+THD/IMD meeting their targets and complete tracking and finite results on
+all four switching loads. Rated bridge distortion and worst 84% terminal THD
+(1, 2, 3, 6, 7 kHz) rank performance; rated distortion is **not** another hard
+pass threshold. This is a shortlist, not confirmation on unseen hardware.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 OMP_NUM_THREADS=1
+# Select an available CUDA device before launching. Add --resume to continue.
+uv run --locked --extra opt --extra cuda python -m experiments.stage1 --out runs/stage1 --workers 32 --gpu-workers 18
+# Reuses completed per-pick checks. Run again after the last search if overlapping.
+uv run --locked --extra opt python -m experiments.stage1_validation --out runs/stage1 --workers 26
+uv run --locked --extra opt python -m experiments.physical --out runs/stage1 --workers 26
+```
+
+`physical.py` keeps orders with at least two passing seeds. Within each family
+it prefers more passes, then lower median worst rated bridge excess, then
+lower order. Also include the lowest repeatable order. Keep **all** passing
+seeds of each selection. Add the single best passing terminal THD design
+as an exploratory comparison if it is not already among those seeds.
+No controller or delay is adjusted after selection.
+
+The pilot compares ideal, 30 mΩ winding resistance, 10 mΩ series capacitor
+resistance, both losses, one additional 10 MHz pole after the error summer,
+and all three together. These are sensitivity probes, not part specifications.
+The output and voltage feedback both use the actual terminal voltage
+`v_C + ESR · C · dv_C/dt`, including instantaneous load conductance.
+The added pole filters both signal and feedback; its phase lag is **in
+addition** to the optimized pure delay. The 33-duty screen tests 4 and 8 Ω
+at nominal delay plus open circuit and 4 Ω at +5%. For the combined case at
+nominal 4 Ω, repeat five sustained terminal tones if the steady screen passes.
+The shortest sampled steady pulse is a design input, not a guaranteed minimum
+under transients. Minimality is checked on the original model, before adding
+the bandwidth pole. No clipping, noise, dead time or active device limits are
+modeled by these perturbations.
+
+### Baseline results on dev
+
+[216 searches](data/stage1.csv) → [186 feasible picks](data/stage1-validation.csv)
+→ 64 baseline passes, 47 of which also passed all nine diagnostic shunts.
+Nine of the 64 also met the standard numerical bridge targets at rated drive.
+Independent voltage feedback at order 7 was the only family/order to do so
+on every seed. No current sensor was needed for that result.
+
+| Total order | Feasible searches /24 | Baseline passes /24 | Median feasible proposals /1,536 |
+|---:|---:|---:|---:|
+| 4 | 21 | 0 | 464.5 |
+| 5 | 24 | 8 | 335 |
+| 6 | 21 | 13 | 180 |
+| 7 | 24 | 17 | 184.5 |
+| 8 | 22 | 11 | 70 |
+| 9 | 23 | 6 | 33 |
+| 10 | 20 | 6 | 16.5 |
+| 11 | 17 | 2 | 3.5 |
+| 12 | 14 | 1 | 1 |
+
+Only one proposal in the median order-12 search was feasible. This compares
+what we found at equal cost, not each architecture's ultimate capability.
+For a simpler reference, independent order 5 passed all three seeds, with
+worst rated terminal THD of −103.90, −102.29 and −104.68 dB respectively.
+
+### Physical design priorities
+
+The [pilot](data/stage1-physical.csv) covered 25 frozen designs. All were
+numerically minimal on the resistive and open plants. To separate numerical
+failures from component sensitivity, `python -m experiments.physical --out runs/stage1 --workers 24 --confirm`
+rechecked all 37 in-band misses with radius below one at 1,000 frequency
+points and 4,000 harmonics. All 37 passed at this resolution. Counting those
+rechecks, the number passing all four screens was 25 ideal, 25 with winding
+resistance, 6 with capacitor ESR, 6 with both losses, 7 with the pole only,
+and 23 with all three. The apparent improvement with all effects present
+is fragile: ESR introduces phase lead and the extra pole introduces lag.
+
+We then crossed 5/10/15 mΩ ESR with 8/10/12 MHz bandwidth at 30 mΩ DCR
+for the independent order-7 trio, at the higher resolution. These are
+**post-hoc sensitivity tests**, not a measured component distribution.
+[Results including retries](data/stage1-physical-confirm.csv).
+
+| Seed | L (µH) | C (µF) | Delay (ns) | Worst baseline terminal THD (dB) | Rated bridge THD / IMD (dB) | Perturbed screens /36 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1490 | 17.07 | 1.416 | 75.61 | −105.92 | −111.18 / −115.54 | 32 |
+| 1491 | 16.17 | 1.682 | 107.73 | −106.94 | −115.80 / −116.21 | 35 |
+| 1492 | 15.58 | 1.709 | 59.54 | −121.80 | −122.36 / −131.14 | 27 |
+
+The central 10 mΩ / 10 MHz case passed all 12 screens. Away from it, all
+nine instability misses were maximum-delay open circuits. Another five
+misses exceeded 650 kHz on seed 1492. Start from **1491**, not the lowest
+THD alone. Its single miss (5 mΩ, 8 MHz, maximum-delay open, radius 1.033)
+remains a design blocker. Keep 1492 as a distortion benchmark.
+
+The next realization should implement the five controller poles as two
+biquads and a first-order section. Check the 13.75 kHz pole pair (Q 5.65)
+and 60.64 kHz zero pair (Q 13.37) of 1491 against component tolerances and
+internal headroom. Fit measured capacitor impedance and active path phase
+**independently**; do not count phase already in measured propagation delay
+twice. Optimize with the low-ESR / slow-path open corner and high-ESR /
+fast-path loaded corner, then reserve fresh drivers for switching, startup
+and overload checks before treating any result as buildable.
+
+[Stage 2 research proposal](stage2.md): search physical realizations and
+clipping recovery together, with a matched retrofit control.
+
+[Component generation experiments](generation.md): exhaustive passive RC graphs,
+delay construction, one-amplifier coverage and switchable growth. Stage 1 is
+a benchmark only, not a source of candidates.
+
+[Generator follow-up](generation-followup.md): delay margin, behavioral diversity,
+and performance-directed growth with actual clip transitions.
+
 ## Convergence on a fixed plant
 
 ```sh

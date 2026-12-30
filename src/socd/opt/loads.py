@@ -105,6 +105,25 @@ class Plant:
         return list(np.linalg.eigvals(a[2:, 2:])), list(np.linalg.eigvals(a)), 1/lc
 
 
+@dataclass(frozen=True)
+class _PlantBatch:
+    """One load topology, paired component and delay values per population row."""
+    plants: tuple[Plant, ...]
+    delay_s: np.ndarray
+
+    def matrices(self, size, order):
+        if len(self.plants) == 1:
+            return self.plants[0].matrices(size, order)
+        a, b = zip(*(p.matrices(1, order) for p in self.plants), strict=True)
+        return np.concatenate(a), np.concatenate(b)
+
+    def voltage_factors(self):
+        if len(self.plants) == 1:
+            return self.plants[0].voltage_factors()
+        z, p, gain = zip(*(plant.voltage_factors() for plant in self.plants), strict=True)
+        return list(np.asarray(z).T), list(np.asarray(p).T), np.asarray(gain)
+
+
 NOMINAL = Plant()
 
 

@@ -26,11 +26,25 @@ class DistortionTests(unittest.TestCase):
             drive = .5 / abs(bench.response(6000))
             short = bench.distortion(6000, drive, cycles=2)
             with patch('socd.sim._distortion._diagonal', return_value=None):
-                general = bench.distortion(6000, drive, cycles=2)
+                general = replace(bench).distortion(6000, drive, cycles=2)
             np.testing.assert_allclose(short.amplitudes, general.amplitudes, atol=1e-12)
             self.assertAlmostEqual(short.thd_db, -106.62347, delta=.001)
             repeated = bench.distortion(6000, drive, cycles=2)
             np.testing.assert_allclose(short.amplitudes, repeated.amplitudes, atol=1e-13)
+
+    def test_duplicate_measurements_share_idle_and_switching_windows(self):
+        from socd.opt import Measurements
+        from socd.opt.verify import distortion
+        from socd.sim import _distortion, _transient
+
+        bench = self.amp.at_idle(target_frequency_hz=500e3)
+        tests = Measurements(thd=((1000., .25), (1000., .25), (1000., .5)), imd_levels=(.2, .2))
+        with (patch.object(_transient, '_periodic_state', wraps=_transient._periodic_state) as seed,
+              patch.object(_distortion, 'measure', wraps=_distortion.measure) as measure):
+            result = distortion(bench, tests)
+        self.assertEqual(seed.call_count, 1)
+        self.assertEqual(measure.call_count, 3)
+        self.assertEqual(result, distortion(bench, replace(tests, thd=tests.thd[1:], imd_levels=(.2,))))
 
     def test_coherent_periods_follow_the_common_frequency(self):
         bench = self.amp.at_idle(target_frequency_hz=500e3)

@@ -300,7 +300,20 @@ The low-level Sobol runner accepts requirements as JSON:
 
 ```bash
 uv run --locked python -m socd.opt --orders 5 --requirements '{"max_spectral_radius":0.98,"stability_duty_range":[0.1,0.9]}'
+uv run --locked python -m socd.opt --orders 5 --modulation-depth 0.84
 ```
+
+The workbench takes **modulation depth** as a percentage. In Python use
+`Requirements().with_modulation(.84)`, or pass `--modulation-depth 0.84`
+instead of `stability_duty_range` on the command line. For a bridge switching
+between −1 and +1, high duty fraction `D` gives mean bridge level `2D − 1`.
+Peak depth `m` therefore requires stability from `(1 − m)/2` to `(1 + m)/2`:
+80% gives 10–90% duty and 84% gives 8–92%. Depth is a voltage fraction,
+not a power fraction. Use the explicit duty interval for asymmetric limits.
+
+The characterization range widens if necessary and never shrinks automatically.
+This sets steady-orbit stability, not the amplitude of the separate THD/IMD
+tests. Steady stability alone does not establish sustained tracking.
 
 | Requirement | Default | Applies to |
 | --- | --- | --- |
@@ -356,6 +369,32 @@ Best THD and best IMD are independent minima among passing rows and may be
 from different candidates. A dash means no passing candidate. These are
 [estimates](distortion.md), not measured hardware performance.
 
+## Optimizing propagation delay
+
+Keep a fixed delay by default, or make nominal delay the last search coordinate:
+
+```python
+from socd.opt import Plant, Problem, Space
+
+problem = Problem(Space(5, "mixed"), plants=(Plant(4), Plant(8))).with_delay()
+points = problem.space.sobol(power=4, seed=229)
+print(problem.space.values(points)["delay_s"] * 1e9)
+```
+
+`with_delay(minimum_s=50e-9)` searches logarithmically from a **nominal**
+floor. The slowest corner must still fit inside half a cycle at the minimum
+idle frequency; this sets the search ceiling. All existing plant delays are
+ratios to the first plant's positive delay. A 157.5 ns corner against 150 ns
+becomes 105 ns when the search chooses 100 ns. The helper adds ±5% on the
+first load and, for LC models, nominal and +5% open circuits. Other loads
+retain their specified ratios. A 50 ns choice can therefore be tested at
+47.5 ns. Propagation delay is not dead time.
+
+Use **Optimize propagation delay** in the workbench, or pass
+`--min-delay-ns 50` to `python -m socd.opt` or `python -m experiments.global_depth`.
+The latter retains the experiment's matched ten-condition envelope. Saved
+studies store the mapping and replay the original design at each corner.
+
 ## Rechecks and corners
 
 ```python
@@ -369,7 +408,8 @@ if first.retry.any():
     retry = Problem(space).evaluate(points[first.retry], options=replace(DEFAULT_OPTIONS, harmonics=1000))
     print("new passes", retry.feasible.sum())
 if first.feasible.any():
-    corners = (Plant(), Plant(load_ohm=3.), Plant(capacitance_f=714e-9))
+    corners = (Plant(), Plant(load_ohm=3.), Plant(capacitance_f=714e-9),
+               Plant(None), Plant(None, delay_s=157.5e-9))
     check = Problem(space, plants=corners).evaluate(points[first.feasible], mode="adaptive")
     print("pass all corners", check.feasible.sum())
 ```

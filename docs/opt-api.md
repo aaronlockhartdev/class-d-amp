@@ -92,6 +92,12 @@ and at least one plant. The first plant is nominal.
   to 1. Lower scaled scores win. To maximize `audio_gain_db`, for example,
   set `best=65, reference=15`. `problem.scales` maps each metric to its endpoints.
 
+`problem.with_delay(minimum_s=50e-9)` returns a new problem with a final
+logarithmic propagation-delay coordinate, ±5% first-load corners and, for
+LC models, nominal and slow open circuits. Generate points from the new
+`problem.space`; `space.values(points)["delay_s"]` gives nominal seconds.
+[Corner scaling and limits](optimization.md#optimizing-propagation-delay).
+
 `problem.evaluate(points, *, mode="screen", options=DEFAULT_OPTIONS)`
 returns an `Evaluation`. Use `mode="adaptive"` to refine. Default search
 options use CPU, a 10 kHz–1 MHz search band and a CUDA workspace setting
@@ -172,11 +178,17 @@ adaptive=0, switching=0, options=DEFAULT_OPTIONS)`
 - `adaptive`: maximum adaptive rechecks per job per budget. `switching`: maximum
   switching checks of adaptive passes, between 0 and `adaptive`. Neither
   counts against the screen budget.
+- Screen budgets count proposed designs, not simulator calls. Within one study
+  execution, methods with identical initial coordinates share the first scan.
+  Surviving points and other methods can reuse completed adaptive checks and switching results
+  at later checkpoints. Every checkpoint still records its own candidate IDs.
+  No approximate coordinate matching or sharing across studies is used.
 
 `study.run(directory, *, backend=None, workers=None, resources=None, progress=None, overwrite=None)` creates a
 **new** directory and returns a `Run` after completion. The backend override
-takes precedence over `options.backend`. With `workers`, CPU requires one; CUDA
-defaults to four. A callable `progress(run)` gets updates as each job
+takes precedence over `options.backend`. CPU defaults to one search at a time
+with Numba parallelism. CPU `workers=N` for N > 1 selects `Resources(N)`.
+CUDA defaults to four concurrent searches. A callable `progress(run)` gets updates as each job
 advances. Use a local filesystem supporting POSIX advisory locks.
 To replace an inactive study, pass its exact directory name as confirmation,
 e.g. `study.run("runs/lead", overwrite="lead")`. The previous study moves to
@@ -188,8 +200,10 @@ parameter slots. Earlier studies cannot be opened or resumed.
 ## Sharing workers across experiments
 
 Use `resources` instead of `workers` to overlap searches and switching checks
-under one CPU budget. Set `NUMBA_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`,
-`OMP_NUM_THREADS=1` and the corresponding limit for your BLAS before launch.
+under one CPU budget. Before launch, set `OPENBLAS_NUM_THREADS=1`,
+`OMP_NUM_THREADS=1` and the corresponding limit for your BLAS. Use
+`NUMBA_NUM_THREADS=1` for GPU hosts and process-per-search experiments.
+For batched CPU analysis, leave Numba enough threads for the CPU budget.
 
 ```python
 from socd.opt import Resources
@@ -210,9 +224,15 @@ jobs. Each yields `(stage, function, inputs)` and receives results in input
 order. Only that job waits for its batch.
 Generator code (including writes to shared reports) runs on the calling thread.
 
+For deterministic switching jobs only, `switching_key=` can return a hashable
+identity for an input. Calls with the same function and key share one result
+within this execution, including in-flight calls. Treat those results as
+read-only. The study runner keys by exact coordinates and physical plant.
+
 - `search` and `scan` share `gpu_streams` nonblocking CUDA streams on one visible
-  device. Set `CUDA_VISIBLE_DEVICES` before launch. Zero selects one serial host
-  analysis worker. Pass the matching backend to the numerical functions.
+  device. Set `CUDA_VISIBLE_DEVICES` before launch. Zero selects one CPU
+  analysis call at a time, with Numba threads drawn from free CPU slots.
+  Pass the matching backend to the numerical functions.
   For CPU-heavy state-space sweeps, `resources.execute(jobs, analysis_processes=True)`
   gives each analysis worker its own Python interpreter. This requires picklable
   search and scan calls, the same entry-point guard as switching, and enough
@@ -220,9 +240,10 @@ Generator code (including writes to shared reports) runs on the calling thread.
   The default thread pool shares a context and accepts local functions.
 - `switching` uses spawned processes; use importable, picklable functions and
   protect the entry point with `if __name__ == '__main__'`.
-- `cpu_workers` bounds all in-flight calls, including analysis. Limit Numba and
-  BLAS threads to one **before importing numerical libraries**. Workers
-  mask Numba to one thread but don't change global BLAS settings.
+- `cpu_workers` bounds the total slots, including analysis. Process workers
+  and GPU hosts mask Numba to one thread. CPU `analysis_processes=True`
+  uses up to `cpu_workers` independent single-threaded processes. BLAS
+  settings are not changed.
 
 `execute` returns elapsed seconds, task counts and time waiting for each mix
 of stages. Wait times indicate overlap, not hardware utilization. See

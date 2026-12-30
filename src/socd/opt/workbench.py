@@ -105,6 +105,7 @@ def _(METHOD_GUIDE, fields, mo, section, tip):
         "order": mo.ui.dropdown(list(range(3, 13)), value=3, label="Loop order"),
         "feedback": mo.ui.dropdown(["voltage", "mixed"], value="voltage", label="Feedback"),
         "loads": mo.ui.text("4", placeholder="4, 8", label="Loads (Ω)"),
+        "modulation": mo.ui.slider(1, 99, step=1, value=80, show_value=True, label="Modulation depth (%)"),
         "objectives": mo.ui.dropdown(["Distortion and gain", "Standard objectives"], value="Distortion and gain",
                                      label="Objectives"),
         "seeds": mo.ui.text("229", placeholder="229, 230", label="Seeds"),
@@ -118,6 +119,7 @@ def _(METHOD_GUIDE, fields, mo, section, tip):
             tip(basic["order"], "Includes two output filter states."),
             tip(basic["feedback"], "Mixed adds current and bridge feedback."),
             tip(basic["loads"], "Comma-separated; first load is nominal."),
+            tip(basic["modulation"], "Peak bridge voltage as a percentage of full scale; 80% requires 10–90% duty."),
         )),
         section("Methods", fields(*(methods[name] for name in METHOD_GUIDE)),
                 mo.accordion({"Compare methods": mo.md(_guide)})),
@@ -163,10 +165,10 @@ def _(Measurements, Plant, Requirements, fields, mo, section, tip):
         "inductance": mo.ui.number(.1, step=.1, value=_plant.inductance_h*1e6, label="Inductance (µH)"),
         "capacitance": mo.ui.number(1, step=1, value=_plant.capacitance_f*1e9, label="Capacitance (nF)"),
         "delay": mo.ui.number(0, step=1, value=_plant.delay_s*1e9, label="Delay (ns)"),
+        "optimize_delay": mo.ui.switch(label="Optimize propagation delay"),
+        "min_delay": mo.ui.number(1, step=1, value=50, label="Minimum nominal delay (ns)"),
         "idle": mo.ui.range_slider(10, 1000, step=5, value=[f/1000 for f in _limits.idle_frequency_range_hz],
                                    show_value=True, label="Idle frequency (kHz)"),
-        "duty": mo.ui.range_slider(5, 95, step=1, value=[d*100 for d in _limits.stability_duty_range],
-                                   show_value=True, label="Stable duty (%)"),
         "radius": mo.ui.number(.01, 1, step=.01, value=_limits.max_spectral_radius, label="Max spectral radius"),
         "thd": mo.ui.number(value=_tests.thd_target_db, label="THD target (dB)"),
         "imd": mo.ui.number(value=_tests.imd_target_db, label="IMD target (dB)"),
@@ -179,9 +181,11 @@ def _(Measurements, Plant, Requirements, fields, mo, section, tip):
             tip(advanced["reference"], "Where the input signal enters the loop."),
         )),
         section("Output stage", fields(advanced["inductance"], advanced["capacitance"], advanced["delay"])),
+        section("Propagation delay", fields(advanced["optimize_delay"], advanced["min_delay"]),
+                mo.md("When enabled, replace fixed delay with a search from this minimum. "
+                      "Check ±5% on the first load and nominal and +5% with no load.")),
         section("Operating limits", fields(
             tip(advanced["idle"], "Switching frequency at 50% duty."),
-            tip(advanced["duty"], "Set one end below 50% and the other above."),
             tip(advanced["radius"], "Lower limits require faster decay."),
         )),
         section("Distortion targets", fields(advanced["thd"], advanced["imd"]),
@@ -239,8 +243,6 @@ def _(Measurements, Objective, Plant, Problem, Requirements, Space, Study, advan
     _require(_budgets == sorted(set(_budgets)) and _budgets[0] > 0 and all(n % _pop == 0 for n in _budgets), _hint)
     _require(_b["switching"] <= _b["adaptive"],
              "**Switching tests** cannot exceed **Adaptive rechecks**. Set both to zero for screening only.")
-    _require(_a["duty"][0] < 50 < _a["duty"][1],
-             "**Stable duty:** set the lower limit below 50% and the upper limit above 50% in advanced options.")
     _require(_a["idle"][0] < _a["idle"][1], "**Idle frequency:** choose two different limits in advanced options.")
     _goals = [Objective("distortion_db", -40, 50), Objective("audio_gain_db", 65, 15)]
     try:
@@ -248,11 +250,12 @@ def _(Measurements, Objective, Plant, Problem, Requirements, Space, Study, advan
             Space(_b["order"], _b["feedback"], _a["reference"]),
             _goals if _b["objectives"] == "Distortion and gain" else None,
             requirements=Requirements(idle_frequency_range_hz=[v*1000 for v in _a["idle"]],
-                                      stability_duty_range=[v/100 for v in _a["duty"]],
-                                      max_spectral_radius=_a["radius"]),
+                                      max_spectral_radius=_a["radius"]).with_modulation(_b["modulation"]/100),
             measurements=Measurements(thd_target_db=_a["thd"], imd_target_db=_a["imd"]),
             plants=[Plant(r, _a["inductance"]/1e6, _a["capacitance"]/1e9, _a["delay"]/1e9) for r in _loads],
         )
+        if _a["optimize_delay"]:
+            _problem = _problem.with_delay(_a["min_delay"]/1e9)
         study = Study(_problem, methods=_methods, seeds=_seeds, population=_a["population"], budgets=_budgets,
                       adaptive=_b["adaptive"], switching=_b["switching"])
     except ValueError as _error:
@@ -261,7 +264,10 @@ def _(Measurements, Objective, Plant, Problem, Requirements, Space, Study, advan
     _searches = f"{_count} {'search' if _count == 1 else 'searches'}"
     _total = f"{_searches} × {study.budgets[-1]:,} screens each = **{study.evaluations:,} CPU screens**"
     _schedule = ", ".join(str(n) for n in study.budgets)
+    _left, _right = _problem.requirements.stability_duty_range
     mo.vstack([mo.md("## Review and run"), mo.md(_total),
+               mo.md(f"**{_b['modulation']}% modulation** requires steady stability from "
+                     f"**{100*_left:g}% to {100*_right:g}% duty**. Distortion tests use separate levels."),
                mo.accordion({f"Preview · checkpoints at {_schedule} screens per search": mo.plain_text(study.describe())})])
     return (study,)
 

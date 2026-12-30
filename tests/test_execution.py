@@ -40,6 +40,32 @@ class ExecutionTests(unittest.TestCase):
         for name in ('a', 'b'):
             self.assertIn((name, ['5', '3']), events)
 
+    def test_switching_reuses_inflight_and_completed_work_only_when_requested(self):
+        def job():
+            batch = yield 'switching', abs, [-1, -1, -2]
+            self.assertEqual(batch, [1, 1, 2])
+            repeat = yield 'switching', abs, [-2]
+            self.assertEqual(repeat, [2])
+
+        stats = Resources(3).execute([job(), job()], switching_key=int)
+        self.assertEqual(stats['tasks'], {'switching': 2})
+
+    def test_cpu_analysis_uses_free_slots_and_runs_each_job_once(self):
+        from numba import config, get_num_threads
+
+        seen = []
+
+        def scan(value):
+            seen.append(value)
+            return get_num_threads()
+
+        def job():
+            widths = yield 'search', scan, [1, 2]
+            self.assertEqual(widths, [min(3, config.NUMBA_NUM_THREADS)]*2)
+
+        Resources(3).execute([job()])
+        self.assertEqual(seen, [1, 2])
+
     def test_spawned_analysis_shares_the_pool_across_stages(self):
         def job():
             search, = yield 'search', _pid, [None]

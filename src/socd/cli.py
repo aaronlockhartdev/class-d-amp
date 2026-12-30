@@ -117,7 +117,7 @@ def _estimate(label, estimate):
 
 
 def _opt(args):
-    from .opt import Run, Study
+    from .opt import Resources, Run, Study
 
     action = args.action
     if action == "workbench":
@@ -176,6 +176,13 @@ def _opt(args):
             console.print(_heading(run, status, rate), soft_wrap=True)
         last = now
 
+    def scheduling(study):
+        if args.workers is not None or not study.switching:
+            return {"workers": args.workers}
+        slots = os.process_cpu_count() or 1
+        cuda = (getattr(args, 'backend', None) or study.options.backend) == 'cuda'
+        return {"resources": Resources(slots, min(4, slots) if cuda else 0)}
+
     if action in ("run", "describe"):
         study = _load(args.file, "study", Study)
         console.rule("Study plan", style="cyan")
@@ -196,13 +203,13 @@ def _opt(args):
                 raise ValueError("overwrite cancelled") from exc
         console.print(f"Monitor: socd opt watch {directory}", style="bold cyan", soft_wrap=True)
         with _live() as live:
-            run = study.run(directory, backend=args.backend, workers=args.workers, progress=progress,
+            run = study.run(directory, backend=args.backend, **scheduling(study), progress=progress,
                             overwrite=confirmation)
     else:
         run = Run.open(args.directory)
         if action == "resume":
             with _live() as live:
-                run.resume(workers=args.workers, progress=progress)
+                run.resume(**scheduling(run.study), progress=progress)
         elif action == "pareto":
             front = run.pareto()
             if not front:
@@ -289,7 +296,7 @@ def main(argv=None):
             p.add_argument("--overwrite", action="store_true", help="confirm and archive an existing study first")
             p.add_argument("--backend", choices=("cpu", "cuda"))
         if name in ("run", "resume"):
-            p.add_argument("--workers", type=int, help="concurrent searches (CUDA: 4, CPU: 1)")
+            p.add_argument("--workers", type=int, help="CPU slots for scans and switching, or concurrent CUDA searches")
     args = parser.parse_args(argv)
     try:
         if args.command == "sim":

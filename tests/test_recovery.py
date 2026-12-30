@@ -1,4 +1,5 @@
 import unittest
+from importlib.util import find_spec
 from unittest.mock import patch
 
 import numpy as np
@@ -70,6 +71,25 @@ class RecoveryTests(unittest.TestCase):
         for target in (point, other.loop.solve().branches[1], other.loop.solve(.4).branches[-1]):
             with self.assertRaises(ValueError):
                 other.recovery(target, [0.], duration=.001)
+
+    @unittest.skipUnless(find_spec('pymoo'), 'requires the opt extra')
+    def test_generated_splits_match_independent_reference(self):
+        from experiments.reference_recovery import automatic, matched, reference
+
+        plant, model, split = reference(NCORE)
+        fixed = bypass_fixture(1.)
+        hz = np.geomspace(20., 4e6, 128)
+        for pair in matched(plant, model, np.empty(0), split).values():
+            for actual, expected in zip(pair[:2], fixed, strict=True):
+                np.testing.assert_allclose(actual.loop.response(hz), expected.loop.response(hz), rtol=1e-6)
+            changes, run = automatic(pair, 1.1)
+            self.assertEqual(len(changes), 2)
+            self.assertLess(changes[0], .001)
+            self.assertGreater(changes[1], .001)
+            np.testing.assert_allclose(run.frequency_hz[-4:], 496146., rtol=.002)
+        plant, model, split = reference(AES_SECOND)
+        for full, reduced, off in matched(plant, model, np.empty(0), split).values():
+            self.assertEqual((len(full._systems[0].a), len(reduced._systems[0].a), len(off)), (6, 4, 2))
 
     def test_scheduled_bypass_after_overload(self):
         for factor in np.linspace(.99, 1.01, 16):

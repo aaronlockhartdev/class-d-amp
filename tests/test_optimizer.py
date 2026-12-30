@@ -153,6 +153,16 @@ class SearchSpaceTests(unittest.TestCase):
         self.assertTrue(np.isnan(result.diagnostics["first_instability_duty"].item()))
         self.assertAlmostEqual(result.diagnostics["stable_power_fraction"].item(), .81)
 
+    def test_modulation_sets_symmetric_stability_with_room_for_characterization(self):
+        limits = Requirements()
+        self.assertEqual(limits.with_modulation(.8), limits)
+        self.assertEqual(limits.with_modulation(.84).stability_duty_range, (.08, .92))
+        self.assertEqual(limits.with_modulation(.84).characterization_duty_range, (.05, .95))
+        self.assertEqual(limits.with_modulation(.95).characterization_duty_range, (.025, .975))
+        for invalid in [None, True, 0, -1, 1, np.nan, "80", [.84]]:
+            with self.assertRaisesRegex(ValueError, "modulation depth"):
+                limits.with_modulation(invalid)
+
     def test_requirements_validation(self):
         for kwargs in ({"max_spectral_radius": 1.1}, {"max_spectral_radius": 0.},
                        {"stability_duty_range": (.01, .99)}, {"stability_duty_range": (.5, .9)},

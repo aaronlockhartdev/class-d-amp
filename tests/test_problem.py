@@ -28,6 +28,47 @@ from socd.sim import Loop
 
 
 class ControllerTests(unittest.TestCase):
+    def test_delay_coordinate_round_trip_and_corner_scaling(self):
+        from socd.opt.study import _problem, problem_spec
+
+        nominal = Plant(delay_s=100e-9)
+        for controller in (Space(3), Space(4, 'mixed'), Architecture('v-r-r+i-r-r')):
+            fixed = Problem(controller, plants=(nominal, Plant(8, delay_s=103e-9)))
+            problem = fixed.with_delay()
+            self.assertEqual(_problem(problem_spec(problem)), problem)
+            self.assertEqual(_problem(problem_spec(fixed)), fixed)
+            self.assertEqual(problem.space.dimension, controller.dimension+1)
+            points = problem.space.sobol(1, 229)
+            points[:, -1] = [0., .25]
+            delays = problem.space.values(points)['delay_s']
+            self.assertEqual(delays[0], 50e-9)
+            self.assertEqual([p.load_ohm for p in problem.plants], [4, 8, 4, 4, None, None])
+            for p, ratio in zip(problem.plants, (1, 1.03, .95, 1.05, 1, 1.05), strict=True):
+                loop = problem.space.decode(points, p)
+                np.testing.assert_allclose(loop.delay, delays*ratio, atol=0.)
+                model, failed = problem.space.screen_batch(points, p)
+                np.testing.assert_allclose(model._circuits[2], loop.delay, atol=0.)
+                if failed is not None:
+                    self.assertFalse(failed.any())
+                amp = problem.space.amplifier(points[0], p)
+                self.assertEqual(amp.loop.delay, loop.delay[0])
+        for floor in (0, -1, True, np.inf, np.nan, 2e-6):
+            with self.assertRaises(ValueError):
+                fixed.with_delay(floor)
+        with self.assertRaises(ValueError):
+            Problem(Space(3), plants=(Plant(delay_s=0),)).with_delay()
+
+    def test_duplicate_points_and_plants_scanned_once(self):
+        spec = Problem(Space(3), plants=(Plant(), Plant(), Plant(8)))
+        points = spec.space.sobol(1, 229)
+        with patch.object(Space, 'screen_batch', autospec=True, side_effect=Space.screen_batch) as scan:
+            result = spec.evaluate(points[[1, 0, 1]])
+        self.assertEqual([len(c.args[1]) for c in scan.call_args_list], [2, 2])
+        expected = replace(spec, plants=(Plant(), Plant(8))).evaluate(points)
+        for group in ('objectives', 'diagnostics', 'constraints'):
+            for name, values in getattr(expected, group).items():
+                np.testing.assert_allclose(getattr(result, group)[name], values[[1, 0, 1]])
+
     def test_three_spellings_share_one_decoder(self):
         short = Architecture("v-ir-rr+i-c-r")
         words = Architecture("voltage: poles=origin,real zeros=real,real + current: zeros=real poles=pair")

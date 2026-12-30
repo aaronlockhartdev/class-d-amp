@@ -56,10 +56,15 @@ def splits(paths):
             if keep.all() and (len(paths) == 1 or current == 'keep'):
                 continue
             for j, top in enumerate(subsets(zeros)):
-                if keep.sum() == top.sum():
+                if 0 <= keep.sum() - top.sum() <= len(poles) - len(zeros):
                     yield ('cascade', i, j, current)
             if keep.any() and not keep.all():
                 yield ('parallel', i, -1, current)
+
+
+def section_gain(p, z):
+    # Unit DC gain (1 kHz normalization for the integrator).
+    return np.prod(np.where(p == 0, 2*np.pi*1e3, abs(p)))/np.prod(abs(z))
 
 
 def residues(p, z, gain):
@@ -67,8 +72,11 @@ def residues(p, z, gain):
     return np.array([gain*np.prod(root-z)/np.prod(root-p[p != root]) for root in p])
 
 
-def circuits(plant, model, x, split, *, injection=None, capacitor=False):
+def circuits(plant, model, x, split, *, injection=None, capacitor=False, middle=None, recovery_khz=None):
     kind, i, j, current = split
+    if (middle is not None or recovery_khz is not None) and (
+            kind != 'cascade' or (len(model.paths) == 2 and current != 'keep')):
+        raise ValueError('staged and retuned bypass require a cascade with current sensing unchanged')
     paths = factors(model, x)
     p, z, gain = paths[0]
     keep = subsets(p)[i]
@@ -111,14 +119,13 @@ def circuits(plant, model, x, split, *, injection=None, capacitor=False):
 
     if kind == 'cascade':
         top = subsets(z)[j]
-        # Give each complete factor unit DC gain (1 kHz normalization for the integrator).
-        g = np.prod(np.where(p[keep] == 0, 2*np.pi*1e3, abs(p[keep])))/np.prod(abs(z[top]))
-        inner = block(sensor, p[keep], residues(p[keep], z[top], g), g)
+        g = section_gain(p[keep], z[top])
+        inner = block(sensor, p[keep], residues(p[keep], z[top], g), g if keep.sum() == top.sum() else 0.)
         if extra:
             inner -= extra[0]*ref
     else:
         weights = residues(p, z, gain)
-        inner = block(sensor, p[keep], weights[keep], gain)
+        inner = block(sensor, p[keep], weights[keep], gain if len(p) == len(z) else 0.)
     sense = np.zeros_like(inner)
     if len(paths) == 2:
         pc, zc, gc = paths[1]
@@ -129,7 +136,17 @@ def circuits(plant, model, x, split, *, injection=None, capacitor=False):
     cut = cursor
     reduced = inner + sense
     if kind == 'cascade':
-        full = block(inner, p[~keep], residues(p[~keep], z[~top], gain/g), gain/g)
+        if middle is not None:
+            pm, zm = subsets(p)[middle[0]], subsets(z)[middle[1]]
+            if (extra or (pm & keep).any() or (zm & top).any() or not 0 < pm.sum() < (~keep).sum()
+                    or pm.sum() != zm.sum()):
+                raise ValueError('expected a separate equal-degree middle section without extra taps')
+            gm = section_gain(p[pm], z[zm])
+            inner = block(inner, p[pm], residues(p[pm], z[zm], gm), gm)
+            intermediate, mid_cut = inner + sense, cursor
+            keep, top, g = keep | pm, top | zm, g*gm
+        direct = gain/g if (~keep).sum() == (~top).sum() else 0.
+        full = block(inner, p[~keep], residues(p[~keep], z[~top], gain/g), direct)
     else:
         full = inner + block(sensor, p[~keep], weights[~keep], 0.)
     if len(paths) == 2 and current != 'keep':
@@ -146,7 +163,19 @@ def circuits(plant, model, x, split, *, injection=None, capacitor=False):
         return Amplifier(a[:m, :m].copy(), np.c_[b[:m], a[:m, -1]], np.stack([out[:m], measured]),
                          [[0., out[-1]-beta], [float(not capacitor), 0.]], plant.delay_s)
 
-    normal, bypass = amp(full, size), amp(reduced, cut)
+    normal = amp(full, size)
+    if middle is not None:
+        stage = amp(intermediate, mid_cut)
+    if recovery_khz is not None:
+        # Switch the RC rate and readout only in bypass. Keep the same low-pass state.
+        pole, zero = recovery_khz
+        if (subsets(p)[i].sum() != 1 or subsets(z)[j].sum() != 1 or extra
+                or not (0 < pole < np.inf and 0 < zero < np.inf)):
+            raise ValueError('expected a first-order lead section and positive frequencies')
+        lowpass = np.eye(size+1)[n]
+        a[n] = 2*np.pi*1000*pole*(sensor-lowpass)
+        reduced = lowpass + (pole/zero)*(sensor-lowpass) + sense
+    bypass = amp(reduced, cut)
     # Compare both comparator inputs, including the integrated reference path.
     freq = np.geomspace(20., 4e6, 128)
     expected = model.amplifier(x, plant)
@@ -163,7 +192,8 @@ def circuits(plant, model, x, split, *, injection=None, capacitor=False):
             lhs = s[:, :, None]*np.eye(len(taps)) - a[n:, n:-1]
             wanted += np.sum(np.linalg.solve(lhs, taps)*full[n:-1], axis=1) - extra[0]*correction
         np.testing.assert_allclose(reference(normal), wanted, rtol=1e-6, atol=1e-12)
-    return normal, bypass, a[cut:, cut:-1]
+    pair = normal, bypass, a[cut:, cut:-1]
+    return pair if middle is None else (*pair, stage)
 
 
 def evaluate(task):
@@ -183,30 +213,30 @@ def evaluate(task):
     return [dict(row, **trial(normal, bypass, inactive, points, target, *args)) for args in trials]
 
 
-def trial(normal, bypass, inactive, points, target, hold_us, policy, level, width_us=500, late=False,
-          driven=None, preset=None):
+def handover(normal, bypass, inactive, idle, voltage, hold_us, policy, level, width_us=500, preset=None):
     # Switch out the correction 5 us after overload begins, not at the moment of release.
-    start = normal.transient(.000505, initial=target, input_voltage=[(0., 0.), (.0005, level)])
+    start = normal.transient(.000505, initial=idle, input_voltage=[(0., 0.), (.0005, level)])
     assert start.status == TransientStatus.OK
     state = start.final_state
     initial = replace(state, x=state.x[:-len(inactive)])
     hold = hold_us*1e-6
     remaining = (width_us-5)*1e-6
-    if driven is not None:
-        target = driven
-    voltage = target.state.input_voltage
-    case = {'hold_us': hold_us, 'policy': policy, 'level': level, 'width_us': width_us, 'return': voltage}
     steps = [(0., level), (remaining, voltage)]
     if policy.startswith('sync'):
-        probe = bypass.transient(remaining+hold+20e-6, initial=initial, input_voltage=steps)
+        window = 80e-6 if policy == 'sync_gated' else 20e-6
+        probe = bypass.transient(remaining+hold+window, initial=initial, input_voltage=steps)
         assert probe.status == TransientStatus.OK
         edges = probe.switching_times_s
+        if policy in ('sync_rising', 'sync_gated'):
+            edges = edges[probe.switching_levels == 1]
+            if policy == 'sync_gated':
+                edges = qualified_edges(edges, probe.duty, remaining, voltage)
         after = edges[edges >= remaining+hold]
         if not after.size:
-            return dict(case, actual_us=np.nan, carrier=False, confirmed_s=np.nan, min_ns=np.nan,
-                        end='NO_EDGE', pulse_us=np.nan, after_entry_ns=np.nan)
+            return None
         hold = after[0]+200e-9-remaining
-    run = bypass.transient(remaining+hold, initial=initial, input_voltage=steps)
+    # At zero hold the returning command belongs to the full loop, not the bypass.
+    run = bypass.transient(remaining+hold, initial=initial, input_voltage=steps if hold else level)
     assert run.status == TransientStatus.OK
     disabled = state.x[-len(inactive):]
     if policy.startswith('sync_charge'):
@@ -217,10 +247,35 @@ def trial(normal, bypass, inactive, points, target, hold_us, policy, level, widt
         disabled = np.zeros_like(disabled)
     else:
         disabled = np.sum(expm(inactive*(remaining+hold))*disabled, axis=1)
-        if policy == 'sync_bleed':
+        if policy in ('sync_bleed', 'sync_rising', 'sync_gated'):
             # Add identical 5 us discharge to every disconnected state, including an ideal integrator.
             disabled *= np.exp(-(remaining+hold)/5e-6)
     restart = replace(run.final_state, x=np.r_[run.final_state.x, disabled])
+    edges = np.r_[start.switching_times_s-.000505-remaining, run.switching_times_s-remaining]
+    return restart, hold, edges
+
+
+def qualified_edges(rises, duty, release, voltage):
+    """Only use completed, post-release cycles available at the rising bridge edge."""
+    if len(duty) < 4:
+        return rises[:0]
+    means = np.lib.stride_tricks.sliding_window_view(2*duty-1, 4)
+    ready = (rises[:-4] >= release) & (np.max(abs(means-voltage), axis=1) <= .1) & (np.ptp(means, axis=1) <= .02)
+    return rises[4:][ready]
+
+
+def trial(normal, bypass, inactive, points, target, hold_us, policy, level, width_us=500, late=False,
+          driven=None, preset=None):
+    idle = target
+    if driven is not None:
+        target = driven
+    voltage = target.state.input_voltage
+    case = {'hold_us': hold_us, 'policy': policy, 'level': level, 'width_us': width_us, 'return': voltage}
+    result = handover(normal, bypass, inactive, idle, voltage, hold_us, policy, level, width_us, preset)
+    if result is None:
+        return dict(case, actual_us=np.nan, carrier=False, confirmed_s=np.nan, min_ns=np.nan,
+                    end='NO_EDGE', pulse_us=np.nan, after_entry_ns=np.nan)
+    restart, hold, edges = result
     result = normal.recovery(target, [voltage], initial=restart, duration=.002-hold)
     assert result.status.item() == TransientStatus.OK
     end = ''
@@ -231,8 +286,8 @@ def trial(normal, bypass, inactive, points, target, hold_us, policy, level, widt
             end = points.classify(trace, target_frequency_hz=target.frequency_hz).outcome.name
             if end not in ('UNSETTLED', 'PERIODIC_OTHER'):
                 break
-    edges = np.r_[start.switching_times_s-.000505-remaining, run.switching_times_s-remaining,
-                  trace.switching_times_s+hold]
+    edges = np.r_[edges, trace.switching_times_s+hold]
+    remaining = (width_us-5)*1e-6
     edges = edges[edges <= .002]
     pulses = np.diff(edges)
     pulse = pulses.min()

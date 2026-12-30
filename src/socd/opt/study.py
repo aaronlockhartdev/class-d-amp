@@ -18,7 +18,14 @@ from .controller import (
 )
 from .execution import Resources
 from .loads import Plant
-from .screen import DEFAULT_OPTIONS, Measurements, Objective, Problem, Requirements
+from .screen import (
+    DEFAULT_OPTIONS,
+    Measurements,
+    Objective,
+    Problem,
+    Requirements,
+    _DelaySpace,
+)
 from .space import Space
 
 METHOD_GUIDE = {
@@ -35,6 +42,9 @@ SCORING = "slew-64-min-500us"
 
 def space_spec(space):
     """Store declarations, not compiled slots. Preserve ties even for unnamed bounds."""
+    if isinstance(space, _DelaySpace):
+        return {"version": 3, "controller": space_spec(space.controller), "minimum_s": space.minimum_s,
+                "maximum_s": space.maximum_s, "reference_s": space.reference_s}
     if isinstance(space, Space):
         return {"version": 2, **asdict(space)}
     ranges, ids = {}, {}
@@ -55,6 +65,8 @@ def space_spec(space):
 
 
 def _space(spec):
+    if spec["version"] == 3:
+        return _DelaySpace(_space(spec["controller"]), spec["minimum_s"], spec["maximum_s"], spec["reference_s"])
     if spec["version"] != 2:
         raise ValueError("unsupported space format")
     if "order" in spec:
@@ -150,9 +162,9 @@ class Study:
             return resources
         if workers is None:
             return 4 if cuda else 1
-        if type(workers) is not int or workers < 1 or (not cuda and workers != 1):
-            raise ValueError("use positive workers; concurrent searches require CUDA")
-        return workers
+        if type(workers) is not int or workers < 1:
+            raise ValueError("use positive workers")
+        return Resources(workers) if not cuda and workers > 1 else workers
 
     def describe(self):
         problem = self.problem
@@ -215,6 +227,8 @@ class Study:
         done = {(r["job"], int(r["evaluations"])) for r in reports}
         lock = Lock()
         trials = {}
+        starts = {} if len(self.methods) > 1 else None
+        adaptive_rows, measurements = {}, {}
 
         def execute(job, budget):
             method, seed = self.jobs[job]
@@ -236,7 +250,9 @@ class Study:
             def analyze(_):
                 if job not in trials:
                     trials[job] = Trial(directory, self.problem, method, population=self.population, seed=seed,
-                                        options=self.options, resume=directory.exists())
+                                        options=self.options, resume=directory.exists(), starts=starts)
+                    trials[job].adaptive_rows = adaptive_rows
+                    trials[job].measurements = measurements
                 trial = trials[job]
                 if budget == self.budgets[-1]:
                     del trials[job]
@@ -260,7 +276,11 @@ class Study:
 
         order = {job: i for i, job in enumerate(self.jobs)}
         if isinstance(workers, Resources):
-            workers.execute(pipeline(job) for job in self.jobs)
+            def switching_key(task):
+                problem, point, plant, _ = task
+                return point.tobytes(), problem.plants[plant]
+
+            workers.execute((pipeline(job) for job in self.jobs), switching_key=switching_key)
         else:
             for budget in self.budgets:
                 jobs = [job for job in self.jobs if (job, budget) not in done]

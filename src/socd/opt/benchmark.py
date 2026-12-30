@@ -2,7 +2,7 @@
 import argparse
 import csv
 import json
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 from threading import Lock
@@ -78,7 +78,9 @@ def _measure(task):
                      measurements=problem.measurements)
 
 
-def _switching(path, problem, x, chosen, options, source):
+def _switching(path, problem, x, chosen, options, source, cache=None):
+    if cache is None:
+        cache = {}
     plants = problem.plants
     jobs = [(i, j) for i in chosen for j, plant in enumerate(plants) if plant.load_ohm is not None]
     if path.exists():
@@ -87,9 +89,12 @@ def _switching(path, problem, x, chosen, options, source):
         if [(int(r["candidate"]), int(r["plant"])) for r in rows] != jobs:
             raise ValueError(f"{path}: switching replay diverged")
     else:
-        tasks = [(problem, x[i], j, options) for i, j in jobs]
-        results = yield "switching", _measure, tasks
-        rows = [{"candidate": i, "plant": j, **r} for (i, j), r in zip(jobs, results, strict=True)]
+        keys = [(x[i].tobytes(), plants[j]) for i, j in jobs]
+        missing = {k: (problem, x[i], j, options) for k, (i, j) in zip(keys, jobs, strict=True) if k not in cache}
+        if missing:
+            results = yield "switching", _measure, list(missing.values())
+            cache.update(zip(missing, results, strict=True))
+        rows = [{"candidate": i, "plant": j, **cache[k]} for (i, j), k in zip(jobs, keys, strict=True)]
         if source is not None:
             for record in rows:
                 record["generation"], record["row"] = source[record["candidate"]]
@@ -98,11 +103,42 @@ def _switching(path, problem, x, chosen, options, source):
     return int(good.all(axis=1).sum())
 
 
-def _recheck(path, problem, points, options, mode, source=None):
+def _shared_evaluation(problem, points, options, mode, cache):
+    """One cache per study and fidelity. Resolve our rows before waiting on another stream."""
+    keys = [p.tobytes() for p in points]
+    missing = {}
+    for key, point in zip(keys, points, strict=True):
+        if key not in cache:
+            future = Future()
+            if cache.setdefault(key, future) is future:
+                missing[key] = point
+    if missing:
+        try:
+            fresh = problem.evaluate(np.array(list(missing.values())), mode=mode, options=options)
+            for i, key in enumerate(missing):
+                cache[key].set_result((fresh, i))
+        except BaseException as exc:
+            for key in missing:
+                if not cache[key].done():
+                    cache[key].set_exception(exc)
+            raise
+        if len(missing) == len(keys):
+            return fresh
+    rows = [cache[key].result() for key in keys]
+    return Evaluation(**{
+        group: {k: np.array([getattr(batch, group)[k][i] for batch, i in rows]) for k in columns}
+        for group, columns in vars(rows[0][0]).items()
+    })
+
+
+def _recheck(path, problem, points, options, mode, source=None, cache=None):
     if path.exists():
         return _load(path, points, source)
     start = perf_counter()
-    result = problem.evaluate(points, mode=mode, options=options)
+    if cache is None:
+        result = problem.evaluate(points, mode=mode, options=options)
+    else:
+        result = _shared_evaluation(problem, points, options, mode, cache)
     seconds = perf_counter() - start
     _save(path, points, result, seconds, source)
     return result, seconds
@@ -112,13 +148,15 @@ class Trial:
     """One live optimizer per job. Only an interrupted job needs checkpoint replay."""
 
     def __init__(self, directory, problem, method, *, population, seed, options=DEFAULT_OPTIONS,
-                 resume=False, archive=None, experiment=None):
+                 resume=False, archive=None, experiment=None, starts=None):
         self.directory = Path(directory)
         self.search = Search(problem, method, population=population, seed=seed)
         self.options = options
         self.archive = archive
         self.history = []
         self.resume = resume
+        self.starts = starts
+        self.adaptive_rows, self.measurements = {}, {}
         self.config = {"problem": problem_spec(problem), "method": method, "seed": seed,
                        "population": population, "options": asdict(options),
                        "scoring": SCORING, "experiment": experiment}
@@ -139,6 +177,8 @@ class Trial:
             replay = path.exists()
             if replay:
                 result, seconds = _load(path, x)
+            elif not search.generation and self.starts is not None:
+                result = _shared_evaluation(search.problem, x, self.options, "screen", self.starts)
             else:
                 result = search.problem.evaluate(x, options=self.options)
             f, cv = search.tell(x, result)
@@ -169,7 +209,8 @@ class Trial:
         if progress:
             progress("adaptive", row)
         report, checks = _verify(self.directory, self.search.problem, self.search.front, generations,
-                                 adaptive, switching, self.options, progress, archive, self.search)
+                                 adaptive, switching, self.options, progress, archive, self.search,
+                                 self.adaptive_rows, self.measurements)
         return {**row, **report}, checks
 
 
@@ -187,7 +228,7 @@ def _pareto(directory, space, search):
 
 
 def _verify(directory, problem, front, generations, adaptive, switching, options, progress=None,
-            archive=None, search=None):
+            archive=None, search=None, adaptive_rows=None, measurements=None):
     summary, checks = {}, None
     selected = front.select(adaptive)
     x = front.points[selected]
@@ -201,7 +242,7 @@ def _verify(directory, problem, front, generations, adaptive, switching, options
         path = directory / "adaptive" / f"{generations:06d}.npz"
         fine = replace(options, harmonics=max(1500, options.harmonics),
                        cuda_workspace_mib=max(1024, options.cuda_workspace_mib))
-        result, seconds = _recheck(path, problem, x, fine, "adaptive", source)
+        result, seconds = _recheck(path, problem, x, fine, "adaptive", source, adaptive_rows)
         if archive is None:
             f, cv = scores(result, problem.scales)
             verified.update(x[cv == 0], f[cv == 0])
@@ -219,7 +260,7 @@ def _verify(directory, problem, front, generations, adaptive, switching, options
             if progress:
                 progress("switching", summary)
             path = directory / "switching" / f"{generations:06d}.csv"
-            checks = _switching(path, problem, x, chosen, options, source)
+            checks = _switching(path, problem, x, chosen, options, source, measurements)
             summary["simulated"] = len(chosen)
     return summary, checks
 
