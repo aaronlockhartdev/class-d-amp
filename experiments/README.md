@@ -2104,6 +2104,45 @@ a benchmark only, not a source of candidates.
 [Generator follow-up](generation-followup.md): delay margin, behavioral diversity,
 and performance-directed growth with actual clip transitions.
 
+[Active-RC synthesis and pruning](active-search.md): five archive policies, one to
+six active channels, joint-load refinement and frozen switching measurements.
+
+[Loaded RC graphs and recovery](loaded.md): real output loading, stricter screening,
+continuous distortion objectives and a paired test of recovery-time pressure.
+
+[Matched evolutionary comparison](evolution.md): four search policies from identical
+random starts, including electrical diversity, local sizing and near-miss parents.
+
+[From-scratch component study](scratch.md): 32 isolated populations, randomized
+pin wiring, no starting circuits, donors or score archives.
+
+[Component graph pilot](parts.md): evolve actual R, C and switched connections
+at amplifier, comparator and detector pins, including independent starts.
+
+[Variable controller wiring](mesh.md): compare ordinary and topology-diverse
+selection with coupled sections, parallel paths and a matched cascade control.
+
+[Cross-connected controllers](graph.md): evolve RC returns, sensing and reference
+wiring at 500 kHz; compare matched feedback loops with direct and error drive.
+
+[500 kHz challenge](challenge.md): compare a hard carrier window with a target and
+an in-band reserve, then require the same window and recovery checks from both.
+
+[Large fixed-priority synthesis study](study.md): compare retrofit, retained-path
+and free recovery topologies at 2–6 physical channels with a common hardware model.
+
+[Fixed priorities and autonomous recovery](priorities.md): the schedule comparison
+is archived. New searches use fixed parent and implementation rankings.
+
+[Paired operating configurations](paired.md): recovery-first growth and crossover,
+shared versus dedicated hardware, single-mode recovery scans and forced handoffs.
+
+[Multimode search and clip recovery](multimode.md): optimize the intended orbit without
+scoring alternatives, then test a switched comparator tap on the same finalists.
+
+[Carrier freedom and output damping](carrier.md): matched frequency-window and
+circuit searches, smoothness checks, damping losses and switching replay.
+
 ## Convergence on a fixed plant
 
 ```sh

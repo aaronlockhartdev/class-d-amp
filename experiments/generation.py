@@ -25,7 +25,9 @@ def modes(system):
     p, v = np.linalg.eig(a)
     c = -(observe[:, 0:1] @ v)[:, 0] * np.linalg.solve(v, b[..., None])[..., 0] / p
     basis = np.linalg.qr(c.conj()[..., None], mode='complete')[0][:, :, 1:]
-    return p, c, basis
+    # NumPy returns real arrays for an all-real spectrum. The event Jacobian
+    # accumulates complex corrections even for that batch.
+    return p.astype(complex, copy=False), c.astype(complex, copy=False), basis.astype(complex, copy=False)
 
 
 @njit(cache=True)
@@ -112,13 +114,13 @@ def track(model, frequency, delay, worst, matrix):
 
 
 @njit(cache=True)
-def screen(poles, weights, bases, delays):
+def screen(poles, weights, bases, delays, band=(400e3, 650e3), target=TARGET, max_delay=MAX_DELAY):
     # In-band waveform, stable idle, other stable idle, worst radius, idle Hz, unresolved idle.
     rows = np.zeros((len(delays), 6))
     rows[:, 3] = np.inf
     matrix = np.empty((poles.shape[1]-1, poles.shape[1]-1), np.complex128)
     for j, delay in enumerate(delays):
-        if not MIN_DELAY <= delay <= MAX_DELAY:
+        if not MIN_DELAY <= delay <= max_delay:
             continue
         p, c = poles[j], weights[j]
         model = p, c, bases[j], np.linalg.norm(c)
@@ -133,9 +135,9 @@ def screen(poles, weights, bases, delays):
                 if np.isnan(rho):
                     rows[j, 5] = 1
                 stable += int(rho < 1)
-                if 400e3 <= hz <= 650e3 and rho < np.inf:
+                if band[0] <= hz <= band[1] and rho < np.inf:
                     rows[j, 0] = 1
-                    if rho < 1 and abs(hz-TARGET) < abs(selected-TARGET):
+                    if rho < 1 and abs(hz-target) < abs(selected-target):
                         best, selected = rho, hz
             prev, left = f, right
         if best < 1:
@@ -151,12 +153,13 @@ def proposals(p, c, arm, draws):
     return np.array([propose(p[i], c[i], arm, draws[i]) for i in range(len(p))])
 
 
-def evaluate(build, arm, draws, delay=None):
+def evaluate(build, arm, draws, delay=None, band=(400e3, 650e3), *, multimode=False):
     model = modes(build(4., slice(None)))
     if delay is None:
         delay = proposals(*model[:2], arm, draws)
     valid = (delay >= MIN_DELAY) & (delay <= MAX_DELAY)
-    results = screen(*model, delay)
+    target = sum(band)/2 if multimode else TARGET
+    results = screen(*model, delay, band, target)
     worst = results[:, 3].copy()
     competing = results[:, 2].astype(bool)
     unresolved = results[:, 5].astype(bool)
@@ -165,13 +168,13 @@ def evaluate(build, arm, draws, delay=None):
         keep = np.flatnonzero(worst < 1)
         if not len(keep):
             break
-        other = screen(*modes(build(load, keep)), delay[keep])
+        other = screen(*modes(build(load, keep)), delay[keep], band, target)
         competing[keep] |= other[:, 2].astype(bool)
         unresolved[keep] |= other[:, 5].astype(bool)
         worst[keep] = np.maximum(worst[keep], other[:, 3])
         if load == 8.:
             eight = (worst < 1).sum()
-    passed = (worst < 1) & ~competing & ~unresolved
+    passed = (worst < 1) if multimode else (worst < 1) & ~competing & ~unresolved
     counts = {'attempts': len(draws), 'valid': valid.sum(), 'orbit': int(results[:, 0].sum()),
               'stable': int(results[:, 1].sum()), 'competing': int(results[:, 2].sum()),
               'duty': (results[:, 3] < 1).sum(), 'eight': eight,
@@ -205,14 +208,16 @@ def warm():
     passive((0, 4))
 
 
-def run(worker, tasks, path, workers):
+def run(worker, tasks, path, workers, *, append=False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with ProcessPoolExecutor(workers, initializer=warm) as pool, path.open('w', newline='') as file:
+    mode = 'a' if append else 'w'
+    with ProcessPoolExecutor(workers, initializer=warm) as pool, path.open(mode, newline='') as file:
         writer = None
         for rows in pool.map(worker, tasks):
             if writer is None:
                 writer = csv.DictWriter(file, fieldnames=rows[0])
-                writer.writeheader()
+                if not file.tell():
+                    writer.writeheader()
             writer.writerows(rows)
             file.flush()
 

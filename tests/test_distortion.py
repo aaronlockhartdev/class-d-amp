@@ -117,6 +117,31 @@ class DistortionTests(unittest.TestCase):
         self.assertTrue((measured.switching_frequency_hz > 200e3).all())
         self.assertEqual(amp.distortion(6000, .1, bandwidth_hz=20000).amplitudes.shape, (2, 3))
 
+    def test_dynamic_reference_matches_matrix_replay(self):
+        # The reference excites both shared and reference-only poles. Include
+        # a complex conjugate pair, command feedthrough and terminal sensing.
+        amp = Amplifier([[-1e5, 0, 0], [0, -2e5, 3e5], [0, -3e5, -2e5]],
+                        [[1e5, -2e4], [0, 2e5], [0, 0]], [[1, -.1, 0], [1, 0, .2]],
+                        [[0, -.7], [0, 0]], 1e-6)
+        bench = amp.at_idle()
+        self.assertIsNotNone(bench._tone_states[0][1])
+        for method, args in [('distortion', (6000, .5)), ('imd', ((19000, 20000), (.2, .2)))]:
+            fast = getattr(bench, method)(*args)
+            with patch('socd.sim._distortion._diagonal', return_value=None):
+                reference = getattr(replace(bench), method)(*args)
+            np.testing.assert_allclose(fast.amplitudes, reference.amplitudes, rtol=1e-9, atol=1e-11)
+
+    def test_fast_reference_pole_matches_direct_sinusoidal_drive(self):
+        # The matrix integrator cannot span a carrier half-cycle with this
+        # 10 ps pole. Its exact sinusoidal gain, however, is known.
+        fast = Amplifier(np.diag([-1e5, -1e11]), np.diag([1e5, 1e11]),
+                         [[1, -1], [1, 0]], np.zeros((2, 2)), 1e-6)
+        direct = Amplifier([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], 1e-6)
+        level = .4 / abs(1 + 2j*np.pi*6000/1e11)
+        expected = direct.distortion(6000, level, cycles=16)
+        result = fast.distortion(6000, .4, cycles=16)
+        np.testing.assert_allclose(result.amplitudes, expected.amplitudes, atol=1e-10)
+
     def test_close_tones_on_reconstructed_loop(self):
         pair = (19000, 20000)
         target = 500e3

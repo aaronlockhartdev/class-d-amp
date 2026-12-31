@@ -160,22 +160,24 @@ def estimate(result, lines):
 
 
 def _diagonal(model):
-    """Diagonalize well-conditioned, stable plants with a direct reference."""
-    if model.d or model.input_b.any() or not model.b.size:
+    """Stable modal basis, including states with zero bridge excitation."""
+    if model.d or not model.b.size:
         return None
     try:
         with np.errstate(over="raise", invalid="raise", divide="raise"):
             poles, basis = np.linalg.eig(model.a)
-            if (poles.real >= 0).any() or np.linalg.cond(basis) > 1e4:
-                return None
-            # Normalize each state so its constant-bridge equilibrium is u.
-            scale = -np.linalg.solve(basis, model.b) / poles
-            if abs(scale).min() <= 1e-10 * abs(scale).max():
+            scale = np.ones(poles.size)
+            if np.linalg.cond(basis) > 1e4:
+                # Equilibrate the left and right eigenvectors in state coordinates.
+                scale = np.sqrt(np.linalg.norm(basis, axis=1) / np.linalg.norm(np.linalg.inv(basis), axis=0))
+                poles, basis = np.linalg.eig(model.a * scale / scale[:, None])
+                if np.linalg.cond(basis) > 1e4:
+                    return None
+            if (poles.real >= 0).any():
                 return None
             keep = poles.imag >= 0
-            project = np.linalg.inv(basis)[keep] / scale[keep, None]
-            basis *= scale
-            # The real part of one doubled column includes its conjugate.
+            project = np.linalg.inv(basis)[keep] / scale
+            basis *= scale[:, None]
             basis[:, poles.imag > 0] *= 2
             return poles[keep], project, basis[:, keep]
     except (FloatingPointError, np.linalg.LinAlgError):
@@ -197,8 +199,18 @@ def _drive(model, delay, state, omega, amplitude, duration, ramp, modes):
         poles, project, basis = modes
         n = poles.size
         operator = np.r_[poles, 1j*frequencies]
-        c = np.r_[np.einsum('i,ij->j', model.c, basis), model.input_d * weights].astype(complex)
-        initial = np.r_[np.einsum('ij,j->i', project, x), -1j*np.exp(1j*phases)]
+        # Subtract the exact sinusoidal particular solution. Only the residual
+        # sees bridge steps; restore the forced state at every segment boundary.
+        forced = np.zeros((x.size, len(weights)), complex)
+        if model.input_b.any():
+            for j, w in enumerate(frequencies):
+                forced[:, j] = weights[j] * np.linalg.solve(1j*w*np.eye(x.size) - model.a, model.input_b)
+        oscillators = -1j*np.exp(1j*phases)
+        c = np.r_[np.einsum('i,ij->j', model.c, basis),
+                  np.einsum('i,ij->j', model.c, forced) + model.input_d * weights]
+        residual = x - np.einsum('ij,j->i', forced, oscillators).real
+        initial = np.r_[np.einsum('ij,j->i', project, residual), oscillators]
+        equilibrium = np.r_[-np.einsum('ij,j->i', project, model.b) / poles, np.zeros(len(weights), complex)]
     else:
         n = model.b.size
         size = n + 2*len(weights)
@@ -216,12 +228,16 @@ def _drive(model, delay, state, omega, amplitude, duration, ramp, modes):
             initial[k:k+2] = np.sin(phases[j]), np.cos(phases[j])
     status, t, final, output, _, _, switches, head, _, _ = run(
         operator, c, model.d, delay, initial, bridge, pending, np.zeros((1, 3)), duration, 1e-15, 1_000_000,
+        # The ramp starts at the idle comparator crossing. Projection roundoff
+        # must not schedule a second switch at the same time.
+        equilibrium=equilibrium if modes is not None else None, on_edge=ramp and not model.d,
     )
     if status != TransientStatus.OK:
         if modes is not None:
             return _drive(model, delay, state, omega, amplitude, duration, ramp, None)
         raise ArithmeticError(f"tone simulation: {TransientStatus(status).name}")
-    x = final[:n] if modes is None else np.einsum('ij,j->i', basis, final[:n]).real
+    x = final[:n] if modes is None else (np.einsum('ij,j->i', basis, final[:n])
+                                        + np.einsum('ij,j->i', forced, final[n:])).real
     return (x, output, switches[head:] - t, phase + omega*t), switches[:head]
 
 

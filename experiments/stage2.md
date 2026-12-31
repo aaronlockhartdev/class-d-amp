@@ -15,7 +15,9 @@ The [Stage 1 validation](stage1_validation.py) selected for normal operation. It
 - [The physical pilot](README.md#physical-design-priorities) found nine instability misses, all at maximum delay on open circuit, and five over-frequency misses on loaded plants. Test low ESR with slow electronics and high ESR with fast electronics separately. Do not assume the pilot's single extra pole is the response of a real amplifier.
 
 ## Representation and search
+## Representation and search
 
+Use [fixed priorities](priorities.md) throughout. Keep qualification failures first. For detector tuning, rank parents by pulse deferrals, worst restoration time, limiting time and entries, in that order. For implementation selection, put entries first among these tie-breaks. Do not rotate or shuffle objectives.
 Each candidate specifies one component graph, accessible measurement ports, controllable connections, and a causal protection policy. Compile normal and protected operation from **the same parts and physical storage**. A protection-free design is the special case with no switched connections. Use static graph structure to batch matrix assembly, not to restrict the population to one topology.
 
 - Start with fresh component graphs. Keep reference and feedback paths distinct. Charge for sensor loading, polarity inversions, noise and delay. Derive transfer functions for diagnostics; do not fit to a Stage 1 controller.

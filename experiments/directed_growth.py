@@ -23,11 +23,11 @@ def circuit(topo, u, delay, load, switch=-1):
     return amp, -c[0] @ np.linalg.solve(a, b)
 
 
-def release(amp, idle, shunt, level, hold):
+def clip_state(amp, idle, shunt, level, hold, phase=.25):
     # A reference-window detector connects the shunt during the over-range step.
     # Both models use the same physical state coordinates, including capacitor voltages.
     # Start between edges: reversing exactly at a decision creates coincident toggles.
-    start = amp.transient(.25/idle.branches[0].refined_frequency_hz.item(),
+    start = amp.transient(phase/idle.branches[0].refined_frequency_hz.item(),
                           initial=idle._tone_states[0][0])
     if start.status != TransientStatus.OK:
         raise ArithmeticError('initial phase')
@@ -38,11 +38,16 @@ def release(amp, idle, shunt, level, hold):
         raise ArithmeticError('clip transition')
     rail = clipped.final_state.bridge == np.sign(level) and (
         not len(clipped.switching_times_s) or clipped.switching_times_s[-1] < hold-5e-6)
+    return clipped.final_state, bool(rail)
+
+
+def release(amp, idle, shunt, level, hold):
+    state, rail = clip_state(amp, idle, shunt, level, hold)
     recovery = amp.recovery(idle.branches[0], [0.], duration=TIMEOUT,
-                            initial=clipped.final_state, rtol=1e-3)
+                            initial=state, rtol=1e-3)
     if recovery.status[0] != TransientStatus.OK:
         raise ArithmeticError('release transition')
-    return recovery.confirmation_s[0]*1e6, bool(rail)
+    return recovery.confirmation_s[0]*1e6, rail
 
 
 def tone(idle, frequency, amplitude):
