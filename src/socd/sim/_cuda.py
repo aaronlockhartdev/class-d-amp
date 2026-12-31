@@ -14,12 +14,32 @@ _THREADS = 32
 _WORKSPACE = 64 << 20
 
 
-@cache
-def _kernels(matrix_order=0):
+class Device:
+    """Bind launches to the requested CUDA device without changing the caller's device."""
+
+    def __init__(self, index):
+        self.index = index
+
+    def roots(self, rows, rtol):
+        with _cupy().cuda.Device(self.index):
+            return roots(rows, rtol)
+
+    def trajectories(self, rows, duration, settings):
+        with _cupy().cuda.Device(self.index):
+            return trajectories(rows, duration, settings)
+
+
+def _cupy():
     try:
         import cupy as cp
     except ImportError as exc:
-        raise RuntimeError("install the cuda extra to use the CUDA analytic backend") from exc
+        raise RuntimeError("install the cuda extra to use a CUDA backend") from exc
+    return cp
+
+
+@cache
+def _kernels(device_id, matrix_order):
+    cp = _cupy()
     code = Path(__file__).with_name("edges.cu").read_text()
     if matrix_order:
         matrix = Path(__file__).with_name("matrix.cu").read_text()
@@ -42,6 +62,7 @@ def _chunks(indices, row_bytes):
 
 
 def roots(rows: list[Scan], rtol):
+    device_id = _cupy().cuda.runtime.getDevice()
     values = [[] for _ in rows]
 
     def group(row):
@@ -50,7 +71,7 @@ def roots(rows: list[Scan], rtol):
         return False, row.diagonal[0].size, row.grid.size
 
     for (matrix, n, width), indices in _groups(rows, group):
-        cp, bracket, refine = _kernels(n if matrix else 0)
+        cp, bracket, refine = _kernels(device_id, n if matrix else 0)
         row_bytes = 8 * n * (n + 2) if matrix else 32 * n
         for ids in _chunks(indices, row_bytes + 32 * width + 32):
             # Duty rows share the same modal coefficients and usually the same frequency grid.
@@ -58,7 +79,7 @@ def roots(rows: list[Scan], rtol):
             representatives, axes, lookup = [], [], []
             for i in ids:
                 job = rows[i]
-                circuit = circuits.setdefault(id(job.system), len(circuits))
+                circuit = circuits.setdefault((id(job.system), job.delay), len(circuits))
                 axis = grids.setdefault(id(job.grid), len(grids))
                 if circuit == len(representatives):
                     representatives.append(job)
@@ -112,7 +133,7 @@ def _scratch(n, matrix):
 
 
 @cache
-def _switch_kernel(n, matrix):
+def _switch_kernel(device_id, n, matrix):
     import cupy as cp
 
     options = (f"-DORDER={n}",) + (("-DMATRIX",) if matrix else ())
@@ -155,22 +176,49 @@ def _device_batch(jobs, duration, settings, capacity, stride):
         cp.empty((count, pitch), dtype=states.dtype),
         np.int32(pitch),
     )
-    kernel = _switch_kernel(order, matrix)
+    kernel = _switch_kernel(cp.cuda.runtime.getDevice(), order, matrix)
     kernel(((count + _THREADS - 1) // _THREADS,), (_THREADS,), args)
     return summary, states, events
 
 
-def _launch(jobs, duration, settings, capacity):
+def _launch(jobs, duration, settings, capacity, budget):
+    import cupy as cp
+
     count = len(jobs)
     # Avoid power-of-two strides thrashing the CPU cache when gathering traces.
     stride = count + 16 if count % 512 == 0 else count
     summary, states, events = _device_batch(jobs, duration, settings, capacity, stride)
     info = summary.get()
-    times = events[: int(info[:, 4].max())].get()
+    used = events[: int(info[:, 4].max()), :count]
+    times = used.get()
+    # Keep only the used part of the event buffer for on-device spectral work.
+    # Copy to row-major order so adjacent reduction lanes read adjacent switches.
+    edges = None
+    width = int(info[:, 5].max())
+    if width and count * width * 8 <= budget:
+        pending = jobs[0].pending.size
+        edges = cp.empty((count, width))
+        if pending:
+            edges[:, : min(width, pending)] = cp.asarray(np.stack([j.pending for j in jobs])[:, :width])
+        if width > pending:
+            cp.add(
+                used[: width - pending].T,
+                cp.asarray([j.delay for j in jobs])[:, None],
+                out=edges[:, pending:],
+            )
     final = states.get()
     return [
         EventResult(
-            int(code), t, int(level), int(step), int(head), state, times[: int(length), i].copy(), worst, peak
+            int(code),
+            t,
+            int(level),
+            int(step),
+            int(head),
+            state,
+            times[: int(length), i].copy(),
+            worst,
+            peak,
+            None if edges is None else (edges, i),
         )
         for i, ((code, t, level, step, length, head, worst, peak), state) in enumerate(
             zip(info, final, strict=True)
@@ -180,13 +228,11 @@ def _launch(jobs, duration, settings, capacity):
 
 def trajectories(rows: list[Trajectory], duration, settings):
     # Parallelism is across independent traces, never across dependent relay decisions.
-    try:
-        import cupy as cp
-    except ImportError as exc:
-        raise RuntimeError("install the cuda extra to use CUDA switching") from exc
+    cp = _cupy()
     if not cp.cuda.is_available():
         raise RuntimeError("CUDA switching requires a compatible NVIDIA driver")
     results = [None] * len(rows)
+    budget = _WORKSPACE if len(rows) > 1 else 0
     for _, ids in _groups(rows, lambda r: (r.operator.shape, r.pending.size, len(r.steps))):
         row = rows[ids[0]]
         n = row.x.size
@@ -198,7 +244,9 @@ def trajectories(rows: list[Trajectory], duration, settings):
         while ids:
             retry = []
             for chunk in _chunks(ids, fixed + 16 * capacity):
-                outputs = _launch([rows[i] for i in chunk], duration, settings, capacity)
+                outputs = _launch([rows[i] for i in chunk], duration, settings, capacity, budget)
+                if outputs[0].device_edges is not None:
+                    budget -= outputs[0].device_edges[0].nbytes
                 for i, result in zip(chunk, outputs, strict=True):
                     if result.status == _events.Status.EVENT_LIMIT and capacity < settings.max_events:
                         retry.append(i)

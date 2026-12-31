@@ -20,7 +20,7 @@ def compare(label, loop, frequencies, amplitude, *, timing=False):
     loops = [loop] * len(seeds)
 
     def run():
-        return engine.batch(loops, 0.0005, initial=seeds)
+        return engine.run(loops, 0.0005, initial=seeds)
 
     def matrix():
         with patch.object(_basis, "_decompose", lambda m: None):

@@ -1,0 +1,44 @@
+[project]
+site_name = "socd"
+site_description = "Simulate self-oscillating Class-D amplifiers and measure their distortion"
+site_dir = "build/docs"
+nav = [
+  { "Start here" = "index.md" },
+  { "Guides" = [
+    { "Choose and verify a mode" = "guides/modes.md" },
+    { "Compare prediction and measurement" = "guides/distortion.md" },
+    { "Run batches on CPU and CUDA" = "guides/batches.md" },
+  ] },
+  { "API reference" = [
+    { "Circuits and inputs" = "api/model.md" },
+    { "Periodic analysis" = "api/analytic.md" },
+    { "Switching and replay" = "api/switching.md" },
+    { "Operating mode and spectra" = "api/measurements.md" },
+    { "Distortion" = "api/distortion.md" },
+    { "Execution" = "api/execution.md" },
+  ] },
+  { "Architecture" = [
+    { "Boundaries and data flow" = "architecture/index.md" },
+    { "Solvers and numerical checks" = "architecture/solvers.md" },
+    { "Spectra and prediction" = "architecture/analysis.md" },
+    { "Batching and scheduling" = "architecture/execution.md" },
+  ] },
+]
+
+[project.theme]
+features = ["navigation.sections", "navigation.top", "content.code.copy", "search.highlight"]
+
+[project.plugins.mkdocstrings.handlers.python]
+paths = ["src"]
+options.docstring_style = "google"
+options.filters = ["!^_"]
+options.show_root_heading = true
+options.show_root_full_path = false
+options.heading_level = 2
+options.show_source = false
+options.show_if_no_docstring = true
+options.show_signature_annotations = true
+options.separate_signature = true
+options.members_order = "source"
+options.inherited_members = ["shape"]
+options.merge_init_into_class = true

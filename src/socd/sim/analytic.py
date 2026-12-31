@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike
 
 from . import _modal, _periodic
 from ._backend import Backend, Scan, backend
+from ._batch import ResultBatch, column, offsets
 from .model import Loop, Modes, State, real, scalar
 
 
@@ -35,6 +36,7 @@ class Cycle:
 
     @property
     def spectral_radius(self) -> float | None:
+        """Largest multiplier magnitude, zero for an empty section, None if untested."""
         if self.multipliers is not None:
             return float(np.max(abs(self.multipliers), initial=0.0))
         return None
@@ -44,6 +46,29 @@ class Cycle:
         """None for untested, infeasible or numerically marginal cycles."""
         radius = self.spectral_radius
         return None if radius is None or abs(radius - 1) <= 1e-6 else radius < 1
+
+
+class CycleBatch(ResultBatch):
+    """One tuple of detected modes per circuit/duty cell. No branch is selected."""
+
+    count = column("_count")
+
+    def __init__(self, sweeps, duties):
+        super().__init__((len(sweeps), duties))
+        cells = [modes for sweep in sweeps for modes in sweep]
+        self._offsets = offsets(cells)
+        self._count = np.diff(self._offsets)
+        self._cycles = tuple(c for modes in cells for c in modes)
+
+    @classmethod
+    def _concat(cls, parts):
+        rows = [row for part in parts for row in part]
+        if len(parts[0].shape) == 1:
+            return cls([rows], len(rows))[0]
+        return cls(rows, parts[0].shape[1])
+
+    def _item(self, i):
+        return self._cycles[self._offsets[i] : self._offsets[i + 1]]
 
 
 def _duty(value):
@@ -108,7 +133,13 @@ def _grid(loop, band, grid):
 
 @dataclass(frozen=True, kw_only=True)
 class Analytic:
-    """Find regular two-edge modes, ordered by frequency. Search resolution is not a proof of coverage."""
+    """Find regular two-edge modes, ordered by increasing frequency.
+
+    The frequency range is in Hz. Frequency points seed a logarithmic
+    search; waveform points check polarity within constant-drive segments.
+    Frequency tolerance is relative. Disable stability only to skip computing
+    the return map, not the waveform check.
+    """
 
     backend: Backend = "cpu"
     frequency_range_hz: tuple[float, float] = (1e3, 1e6)
@@ -131,15 +162,20 @@ class Analytic:
         if not isinstance(self.stability, bool):
             raise TypeError("stability must be boolean")
 
-    def solve(self, loop: Loop, duty: float = 0.5) -> tuple[Cycle, ...]:
-        """All detected modes at one duty, including unstable ones. No default mode selection."""
-        return self.sweep(loop, [_duty(duty)])[0]
+    def solve(self, loop: Loop | list[Loop], duty: ArrayLike = 0.5) -> tuple[Cycle, ...] | CycleBatch:
+        """Return all detected modes at each circuit and duty in (0, 1).
 
-    def sweep(self, loop: Loop, duties: ArrayLike) -> list[tuple[Cycle, ...]]:
-        """One tuple per requested duty, in input order, without inferring branch identity."""
-        return self.batch([loop], duties)[0]
+        A scalar circuit and scalar duty return a tuple, possibly empty.
+        Collections form a Cartesian product with circuit first and duty
+        second. Singleton collections retain their axis.
+        """
+        one = isinstance(loop, Loop)
+        rows = self._solve([loop] if one else list(loop), duty)
+        if one:
+            rows = rows[0]
+        return rows[..., 0] if np.ndim(duty) == 0 else rows
 
-    def batch(self, loops: list[Loop], duties: ArrayLike = 0.5) -> list[list[tuple[Cycle, ...]]]:
+    def _solve(self, loops: list[Loop], duties: ArrayLike = 0.5) -> CycleBatch:
         """One sweep per circuit, with a common duty axis. Device work spans all rows."""
         device = backend(self.backend)
         h = np.atleast_1d(real(duties, "duties"))
@@ -157,15 +193,18 @@ class Analytic:
             for j, k in zip(order, order[::-1]):
                 if h[j] > 0.5 and h[k] < 0.5 and abs((1 - h[j]) - h[k]) <= 2e-15 * h[k]:
                     mirrors[int(j)] = int(k)
+        prepared = {}
         for loop in loops:
             result = [()] * len(duties)
             results.append(result)
             if not loop.poles.size:
                 continue
-            diagonal = _diagonal(loop._system)
+            key = id(loop._system)
+            if key not in prepared:
+                prepared[key] = _diagonal(loop._system), _grid(loop, self.frequency_range_hz, base)
+            diagonal, full = prepared[key]
             if diagonal is None and not loop.delay and _identical_edges(loop._system):
                 continue
-            full = _grid(loop, self.frequency_range_hz, base)
             for j, duty in enumerate(duties):
                 if j in mirrors and isinstance(loop._system, Modes):
                     continue
@@ -202,7 +241,7 @@ class Analytic:
                             Cycle(duties[j], p.frequency_hz, -p.dc_input, p.dc_gain, loop, p.multipliers)
                             for p in row[k]
                         )
-        return results
+        return CycleBatch(results, len(duties))
 
     def _cycles(self, loop, duty, frequencies):
         return tuple(c for f in frequencies if (c := self._cycle(loop, duty, f)) is not None)

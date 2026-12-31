@@ -25,6 +25,13 @@ def scalar(value, name):
     return x.item()
 
 
+def positive(value, name):
+    x = scalar(value, name)
+    if x <= 0:
+        raise ValueError(f"{name} must be positive")
+    return x
+
+
 def _roots(values):
     roots = np.array(values, complex)
     if roots.ndim != 1 or not np.isfinite(roots).all():
@@ -185,8 +192,14 @@ class Loop:
             value = k * np.prod(s[..., None] - z, axis=-1) / np.prod(s[..., None] - p, axis=-1)
         else:
             m = self._system
-            state = np.linalg.solve(s[..., None, None] * np.eye(m.b.size) - m.a, m.b)
-            value = np.sum(state * m.c, axis=-1) + m.d
+            # Bound the dense resolvent workspace for wide harmonic sweeps.
+            value = np.empty(f.shape, complex)
+            block = max(1, (1 << 20) // m.a.size)
+            eye = np.eye(m.b.size)
+            for i in range(0, f.size, block):
+                frequencies = np.ravel(s)[i : i + block]
+                state = np.linalg.solve(frequencies[:, None, None] * eye - m.a, m.b)
+                value.flat[i : i + block] = np.sum(state * m.c, axis=-1) + m.d
         return value * np.exp(-s * self.delay)
 
 

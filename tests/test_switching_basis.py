@@ -38,11 +38,11 @@ class SwitchingBasisTests(unittest.TestCase):
         for device in devices():
             engine = Switching(backend=device)
             with patch.object(_basis, "_decompose", wraps=_basis._decompose) as decompose:
-                first = engine.batch(loops, 0.0005, initial=states)
+                first = engine.run(loops, 0.0005, initial=states)
                 decompose.assert_called_once()
-            second = engine.batch(loops, 0.0005, initial=[r.final_state for r in first])
+            second = engine.run(loops, 0.0005, initial=[r.final_state for r in first])
             with patch.object(_basis, "_decompose", return_value=None):
-                reference = engine.batch(loops, 0.001, initial=states)
+                reference = engine.run(loops, 0.001, initial=states)
             for a, b, ref in zip(first, second, reference, strict=True):
                 self.assertTrue(all(r.status == Status.OK and not r.matrix_retry for r in (a, b, ref)))
                 np.testing.assert_allclose(
@@ -80,11 +80,11 @@ class SwitchingBasisTests(unittest.TestCase):
                 return results
 
             with patch.object(impl, "trajectories", perturb):
-                traces = engine.batch(loops, 0.0005, initial=seeds)
+                traces = engine.run(loops, 0.0005, initial=seeds)
             self.assertEqual(batches, [(64, [1, 1, 1]), (engine.max_windows, [2, 2, 2, 2])])
             self.assertEqual([t.matrix_retry for t in traces], [True, False, False, False, True])
             with patch.object(_basis, "_decompose", return_value=None):
-                reference = engine.batch(loops, 0.0005, initial=seeds)
+                reference = engine.run(loops, 0.0005, initial=seeds)
             for trace, ref in zip(traces, reference, strict=True):
                 self.assertEqual(trace.status, Status.OK)
                 np.testing.assert_allclose(
@@ -98,9 +98,9 @@ class SwitchingBasisTests(unittest.TestCase):
         cycles = Analytic().solve(loop)
         for device in devices():
             engine = Switching(backend=device)
-            auto = engine.batch([loop] * 3, 0.000125, initial=cycles)
+            auto = engine.run([loop] * 3, 0.000125, initial=cycles)
             with patch.object(_basis, "_decompose", return_value=None):
-                matrix = engine.batch([loop] * 3, 0.000125, initial=cycles)
+                matrix = engine.run([loop] * 3, 0.000125, initial=cycles)
             for traces in (auto, matrix):
                 self.assertEqual([t.sensitive for t in traces], [False, True, False])
                 for t in traces:

@@ -17,9 +17,9 @@ def compare(label, loops, duration, tones=()):
 
     def run(i):
         if i:
-            return engine.batch(loops, duration, tones=tones)
+            return engine.run(loops, duration, tones=tones)
         with patch.object(_cuda, "_SPECIALIZE_THROUGH", 0):
-            return engine.batch(loops, duration, tones=tones)
+            return engine.run(loops, duration, tones=tones)
 
     # Warm both kernels and verify the actual batch, including delayed events beyond the window.
     edges = 0

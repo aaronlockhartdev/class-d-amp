@@ -34,37 +34,42 @@ def _decompose(m):
         and _accurate(np.linalg.solve(basis.T, weights) - m.c, abs(m.c))
     ):
         return None
-    return p, basis, weights, np.linalg.solve(basis, m.input_b)
+    drive = np.linalg.solve(basis, m.input_b) if m.input_b.any() else None
+    return p, basis, weights, drive
 
 
 def _convert(m, decomposition, states, ids):
     p, basis, weights, drive = decomposition
     x = np.stack([states[i].x for i in ids]) / m.scale
-    if not states[ids[0]].tones:
-        z = np.linalg.solve(basis, x.T).T
-        valid = _accurate(z @ basis.T - x, abs(z) @ abs(basis.T) + abs(x))
-        poles = np.broadcast_to(p.astype(complex), z.shape)
-        c = np.broadcast_to(weights.astype(complex), z.shape)
-        return valid, poles, c, z.astype(complex), None
-
-    # A tone contributes a particular solution plus one rotating phasor, not two matrix states.
     tones = [states[i].tones for i in ids]
-    jw = 2j * np.pi * np.array([[t.frequency_hz for t in row] for row in tones])
-    amplitude = np.array([[t.amplitude for t in row] for row in tones])
-    phase = np.array([[t.phase_rad for t in row] for row in tones])
-    phasor = -1j * np.exp(1j * phase)
-    forced = (drive / (jw[..., None] - p)) @ basis.T
-    valid = _accurate(
-        jw[..., None] * forced - forced @ m.a.T - m.input_b,
-        abs(jw[..., None] * forced) + abs(forced) @ abs(m.a.T) + abs(m.input_b),
-    ).all(axis=1)
-    forced *= amplitude[..., None]
-    particular = (forced * phasor[..., None]).sum(axis=1).real
+    forced = None
+    valid = np.ones(len(ids), dtype=bool)
+    particular = 0.0
+    if tones[0]:
+        jw = 2j * np.pi * np.array([[t.frequency_hz for t in row] for row in tones])
+        amplitude = np.array([[t.amplitude for t in row] for row in tones])
+        phase = np.array([[t.phase_rad for t in row] for row in tones])
+        phasor = -1j * np.exp(1j * phase)
+        direct = m.input_d if m.measurement is not None else -1.0
+        feed = direct * amplitude
+        # Pure comparator injection needs no state correction or forced-response solve.
+        if drive is not None:
+            forced = (drive / (jw[..., None] - p)) @ basis.T
+            valid = _accurate(
+                jw[..., None] * forced - forced @ m.a.T - m.input_b,
+                abs(jw[..., None] * forced) + abs(forced) @ abs(m.a.T) + abs(m.input_b),
+            ).all(axis=1)
+            forced *= amplitude[..., None]
+            particular = (forced * phasor[..., None]).sum(axis=1).real
+            feed = forced @ m.c + feed
     z = np.linalg.solve(basis, (x - particular).T).T
     valid &= _accurate(z @ basis.T + particular - x, abs(z) @ abs(basis.T) + abs(particular) + abs(x))
-    poles = np.column_stack((np.broadcast_to(p, z.shape), jw))
-    direct = m.input_d if m.measurement is not None else -1.0
-    c = np.column_stack((np.broadcast_to(weights, z.shape), forced @ m.c + direct * amplitude))
+    poles = np.broadcast_to(p.astype(complex, copy=False), z.shape)
+    c = np.broadcast_to(weights.astype(complex, copy=False), z.shape)
+    if not tones[0]:
+        return valid, poles, c, z.astype(complex, copy=False), None
+    poles = np.column_stack((poles, jw))
+    c = np.column_stack((c, feed))
     initial = np.column_stack((z, phasor))
     valid &= np.isfinite(c).all(axis=1) & np.isfinite(initial).all(axis=1)
     return valid, poles, c, initial, forced

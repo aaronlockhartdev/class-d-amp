@@ -41,10 +41,9 @@ def _roots(job, rtol):
 
 
 @njit(cache=True, nogil=True)
-def _run(p, c, direct, delay, x, bridge, pending, steps, on_edge, duration, tol, limit, windows):
+def _run(p, c, direct, delay, x, bridge, pending, steps, on_edge, duration, tol, times, shifts, windows):
     workspace = _events._workspace(p) if p.ndim == 2 else None
     x = x.copy()
-    times = np.empty(limit)
     status, t, drive, step, count, head, worst, peak = _events.evolve(
         p,
         c,
@@ -59,23 +58,25 @@ def _run(p, c, direct, delay, x, bridge, pending, steps, on_edge, duration, tol,
         windows,
         on_edge,
         times,
+        shifts,
         np.empty_like(x),
         workspace,
     )
-    return EventResult(status, t, drive, step, head, x, times[:count].copy(), worst, peak)
+    return EventResult(status, t, drive, step, head, x, times[:count].copy(), worst, peak, None)
 
 
 def trajectories(rows: list[Trajectory], duration, settings):
     def run_batch(chunk):
+        times = np.empty(settings.max_events)
+        shifts = np.empty_like(times)
         return [
-            _run(*row, duration, settings.time_tol_s, settings.max_events, settings.max_windows)
-            for row in chunk
+            _run(*row, duration, settings.time_tol_s, times, shifts, settings.max_windows) for row in chunk
         ]
 
-    if len(rows) < 64 or get_num_threads() == 1:
+    workers = settings.cpu_threads or min(8, get_num_threads())
+    if len(rows) < 64 or workers == 1:
         yield from run_batch(rows)
         return
-    workers = min(8, get_num_threads())
     size = (len(rows) + workers - 1) // workers
     with ThreadPoolExecutor(workers) as pool:
         for batch in pool.map(run_batch, (rows[i : i + size] for i in range(0, len(rows), size))):

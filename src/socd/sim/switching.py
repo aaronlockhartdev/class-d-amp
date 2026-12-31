@@ -9,13 +9,18 @@ from numpy.typing import ArrayLike
 
 from . import _basis, _events
 from ._backend import Backend, Trajectory, backend
+from ._batch import ResultBatch, column, offsets
 from ._events import Status
 from .analytic import Cycle
-from .model import Loop, Matrix, Modes, State, Tone, real, scalar
+from .model import Loop, Matrix, Modes, State, Tone, positive, real, scalar
+
+_SENSITIVE_GAIN = 1e7
 
 
 @dataclass(frozen=True, eq=False)
 class Waveform:
+    """Uniform right-limit samples. Comparator error is feedback minus threshold."""
+
     time_s: np.ndarray
     bridge: np.ndarray
     drive: np.ndarray
@@ -44,24 +49,27 @@ class Trace:
     @property
     def sensitive(self):
         """Large propagation of decision timing perturbations, not a solver failure."""
-        return self.sensitivity_gain > 1e7
+        return self.sensitivity_gain > _SENSITIVE_GAIN
 
     @property
     def periods_s(self):
+        """Complete rising-to-rising intervals after transport delay."""
         return np.diff(self.switching_times_s[self.switching_levels == 1])
 
     @property
     def frequency_hz(self):
+        """Reciprocal period for each complete bridge cycle."""
         return 1 / self.periods_s
 
     @property
     def duty(self):
+        """Fraction of each complete cycle spent at +1."""
         rise = np.flatnonzero(self.switching_levels == 1)[:-1]
         return (self.switching_times_s[rise + 1] - self.switching_times_s[rise]) / self.periods_s
 
     def sample(self, sample_rate_hz: float) -> Waveform:
         """Right-continuous samples on [0, duration_s). Replay never changes event timing."""
-        rate = _positive(sample_rate_hz, "sample_rate_hz")
+        rate = positive(sample_rate_hz, "sample_rate_hz")
         times = np.arange(0.0, self.duration_s, 1 / rate)
         times = times[times < self.duration_s]
         state, switches = self.initial_state, self.switching_times_s
@@ -89,11 +97,62 @@ class Trace:
         return Waveform(times, levels, drive, values, threshold, output)
 
 
-def _positive(value, name):
-    x = scalar(value, name)
-    if x <= 0:
-        raise ValueError(f"{name} must be positive")
-    return x
+class TraceBatch(ResultBatch):
+    """Store comparator events together; reconstruct a trace only when indexed."""
+
+    status = column("_status")
+    duration_s = column("_duration")
+    timing_uncertainty_s = column("_uncertainty")
+    numerically_uncertain = column("_uncertain")
+    sensitivity_gain = column("_gain")
+    matrix_retry = column("_retry")
+
+    def __init__(self, states, steps, results, retried, tol, workers, *, physical=False):
+        self._workers = workers
+        self._tol = tol
+        super().__init__((len(states),))
+        self._states, self._steps = states, steps
+        self._status = np.array([r.status for r in results], dtype=int)
+        self._duration = np.array([r.elapsed for r in results], dtype=float)
+        self._uncertainty = np.array([r.uncertainty for r in results], dtype=float)
+        self._gain = np.array([r.gain for r in results], dtype=float)
+        self._retry = np.zeros(len(states), bool)
+        self._retry[list(retried)] = True
+        self._uncertain = (self._status == Status.UNRESOLVED) | ~(self._uncertainty <= tol)
+        rows = [r.decisions for r in results]
+        bounds = offsets(rows)
+        events = np.concatenate(rows) if len(rows) > 1 else None
+        for i, r in enumerate(results):
+            loop = states[i].loop
+            x = r.x if physical else r.x[: loop.poles.size].copy()
+            if not physical and isinstance(loop._system, Matrix):
+                x *= loop._system.scale
+            self._uncertain[i] |= not np.isfinite(x).all()
+            times = r.decisions if events is None else events[bounds[i] : bounds[i + 1]]
+            results[i] = r._replace(x=x, decisions=times)
+        self._results = results
+
+    @classmethod
+    def _concat(cls, parts):
+        states, steps, results, retried = [], [], [], []
+        for part in parts:
+            for i in part._indices:
+                if part._retry[i]:
+                    retried.append(len(states))
+                states.append(part._states[i])
+                steps.append(part._steps[i])
+                results.append(part._results[i])
+        # The device batches have already restored physical state units.
+        return cls(states, steps, results, retried, parts[0]._tol, parts[0]._workers, physical=True)
+
+    @property
+    def sensitive(self):
+        return self.sensitivity_gain > _SENSITIVE_GAIN
+
+    def _item(self, i):
+        return _trace(
+            self._states[i], self._steps[i], self._results[i], bool(self._uncertain[i]), bool(self._retry[i])
+        )
 
 
 def _schedule(excitation, duration):
@@ -190,35 +249,61 @@ def _initial(loop, initial, bridge, tones):
 
 @dataclass(frozen=True, kw_only=True)
 class Switching:
-    """Event-driven simulation. time_tol_s is a local root tolerance, not a time step."""
+    """Run an event-driven relay with transport delay.
+
+    time_tol_s controls local crossing refinement, not the sampling rate.
+    max_events caps decisions per trace and max_windows bounds the search
+    per segment. cpu_threads limits host switching workers.
+    """
 
     backend: Backend = "cpu"
     time_tol_s: float = 1e-15
     max_events: int = 100_000
     max_windows: int = 8192
+    cpu_threads: int | None = None
 
     def __post_init__(self):
-        object.__setattr__(self, "time_tol_s", _positive(self.time_tol_s, "time_tol_s"))
+        object.__setattr__(self, "time_tol_s", positive(self.time_tol_s, "time_tol_s"))
+        if self.cpu_threads is not None and (
+            isinstance(self.cpu_threads, bool) or index(self.cpu_threads) < 1
+        ):
+            raise ValueError("cpu_threads must be a positive integer")
         for limit in (self.max_events, self.max_windows):
             if isinstance(limit, bool) or index(limit) < 1:
                 raise ValueError("event and window limits must be positive integers")
 
     def run(
         self,
-        loop: Loop,
+        loop: Loop | Iterable[Loop],
         duration: float,
         *,
         drive: ArrayLike | None = None,
         tones: Iterable[Tone] | None = None,
-        initial: State | Cycle | None = None,
+        initial: State | Cycle | None | list[State | Cycle | None] = None,
+        tones_by_row: Iterable[Iterable[Tone]] | None = None,
         initial_bridge: int = 1,
-    ) -> Trace:
-        """Drive is a constant or increasing (seconds, level) steps from t=0. Omit to inherit."""
-        return self.batch(
-            [loop], duration, drive=drive, tones=tones, initial=[initial], initial_bridge=initial_bridge
-        )[0]
+    ) -> Trace | TraceBatch:
+        """Simulate for duration seconds and return a trace or ordered trace batch.
 
-    def batch(
+        Use a scalar drive or increasing (seconds, level) steps from zero.
+        Omit drive and tones to inherit from the initial state. Tones sum
+        within one row; tones_by_row gives each circuit its own excitation.
+        Supply one seed per circuit for collections. A seed overrides
+        initial_bridge, which otherwise must be +1 or -1.
+        """
+        one = isinstance(loop, Loop)
+        rows = self._run(
+            [loop] if one else list(loop),
+            duration,
+            drive=drive,
+            tones=tones,
+            initial=[initial] if one else initial,
+            tones_by_row=tones_by_row,
+            initial_bridge=initial_bridge,
+        )
+        return rows[0] if one else rows
+
+    def _run(
         self,
         loops: list[Loop],
         duration: float,
@@ -226,13 +311,15 @@ class Switching:
         drive: ArrayLike | None = None,
         tones: Iterable[Tone] | None = None,
         initial: list[State | Cycle | None] | None = None,
+        tones_by_row: Iterable[Iterable[Tone]] | None = None,
         initial_bridge: int = 1,
-    ) -> list[Trace]:
+    ) -> TraceBatch:
         """Independent trajectories in circuit order. Supplied tones are summed and shared.
-        Omit tones to inherit a separate excitation from each initial state.
+        Supply tones_by_row to vary excitation without discarding a cycle seed.
+        Omit both to inherit the tones of each initial state.
         """
         device = backend(self.backend)
-        duration = _positive(duration, "duration")
+        duration = positive(duration, "duration")
         if initial is None:
             initial = [None] * len(loops)
         if len(initial) != len(loops):
@@ -240,9 +327,12 @@ class Switching:
         schedule = None if drive is None else _schedule(drive, duration)
         if tones is not None:
             tones = _tones(tones)
+        if tones_by_row is not None and tones is not None:
+            raise ValueError("provide tones or tones_by_row, not both")
+        rows = map(_tones, tones_by_row) if tones_by_row is not None else [tones] * len(loops)
         states, steps, edges = [], [], []
-        for loop, seed in zip(loops, initial, strict=True):
-            state = _initial(loop, seed, initial_bridge, tones)
+        for loop, seed, excitation in zip(loops, initial, rows, strict=True):
+            state = _initial(loop, seed, initial_bridge, excitation)
             applied = schedule if schedule is not None else np.array([[0.0, state.drive, 0.0]])
             control, edge = _controls(state, applied, isinstance(seed, Cycle))
             steps.append(control)
@@ -256,13 +346,10 @@ class Switching:
             m = state.loop._system
             if isinstance(m, Matrix) and id(m) not in driven:
                 driven[id(m)] = m.driven
-            return _job(state, steps[i], edges[i], driven.get(id(m)))
+            return _prepare(state, steps[i], edges[i], driven.get(id(m)))
 
         results, retried = _basis.simulate(states, steps, edges, duration, self, device, prepare)
-        return [
-            _trace(state, steps[i], results[i], self.time_tol_s, i in retried)
-            for i, state in enumerate(states)
-        ]
+        return TraceBatch(states, steps, results, retried, self.time_tol_s, self.cpu_threads)
 
 
 def _controls(state, schedule, periodic):
@@ -282,24 +369,17 @@ def _controls(state, schedule, periodic):
     return steps, on_edge
 
 
-def _job(state, steps, on_edge, driven=None):
+def _prepare(state, steps, on_edge, driven=None):
     op, c, d, x, _ = _dynamics(state, driven)
     return Trajectory(op, c, d, state.loop.delay, x, state.bridge, state.pending_s, steps, on_edge)
 
 
-def _prepare(state, schedule, periodic):
-    return _job(state, *_controls(state, schedule, periodic))
-
-
-def _trace(state, steps, result, tol, retried):
-    code, t, bridge, step, head, x, decisions, uncertainty, gain = result
+def _trace(state, steps, result, uncertain, retried):
+    code, t, bridge, step, head, x, decisions, uncertainty, gain, _ = result
     loop = state.loop
     m = loop._system
     switches = np.concatenate((state.pending_s, decisions + loop.delay))
     level = steps[step, 2 if isinstance(m, Matrix) and m.measurement is not None else 1]
-    x = x[: loop.poles.size].copy()
-    if isinstance(m, Matrix):
-        x *= m.scale
     pending = np.minimum(switches[head:] - t, loop.delay)
     phases = tuple(
         Tone(a.frequency_hz, a.amplitude, (a.phase_rad + 2 * np.pi * a.frequency_hz * t) % (2 * np.pi))
@@ -308,7 +388,6 @@ def _trace(state, steps, result, tol, retried):
     final = State(loop, x, bridge, level, pending, phases)
     levels = np.empty(head, dtype=int)
     levels[::2], levels[1::2] = -state.bridge, state.bridge
-    uncertain = code == Status.UNRESOLVED or not uncertainty <= tol or not np.isfinite(x).all()
     return Trace(
         Status(code),
         t,

@@ -10,44 +10,6 @@ from reference_loops import NCORE, cascade, figure2, reconstructed
 from scipy.signal import tf2ss
 
 from socd.sim import Loop, Status, Switching, Tone, _basis
-from socd.sim._cuda import trajectories
-
-
-def modal_batch(rows, duration, settings, n, propagate=trajectories):
-    # Homogeneous batch, zero DC, no drive steps. The last pairs of states generate sine inputs.
-    assert all(len(r.steps) == 1 and r.steps[0, 2] == 0 for r in rows)
-    op = np.stack([r.operator for r in rows])
-    x = np.stack([r.x for r in rows])
-    c = np.stack([r.c for r in rows])
-    a = op[:, :n, :n]
-    p, v = np.linalg.eig(a)
-    if np.any(p.real >= 0) or np.any(np.linalg.cond(v) >= 1e5):
-        raise ValueError("nondecaying or ill-conditioned modes")
-    # Scale eigenvectors so each dynamic coordinate satisfies z' = p (z - bridge).
-    basis = v * (-np.linalg.solve(v, op[:, :n, -2:-1])[:, :, 0] / p)[:, None, :]
-    if np.any(np.linalg.cond(basis) >= 1e5):
-        raise ValueError("weak or absent bridge coupling")
-    # Add the forced response of the physical states to each complex tone generator.
-    omega = 1j * np.diagonal(op[:, n:-2:2, n + 1 : -2 : 2], axis1=1, axis2=2)
-    tone = x[:, n::2] - 1j * x[:, n + 1 :: 2]
-    poles = np.column_stack((p, omega))
-    weights = (c[:, None, :n] @ basis)[:, 0]
-    if tone.size:
-        forced = np.linalg.solve(
-            omega[:, :, None, None] * np.eye(n) - a[:, None], op[:, :n, n:-2:2].transpose(0, 2, 1)[..., None]
-        )[..., 0].transpose(0, 2, 1)
-        x[:, :n] -= (forced @ tone[..., None])[..., 0].real
-        weights = np.column_stack((weights, c[:, n::2] + (c[:, None, :n] @ forced)[:, 0]))
-    z = np.linalg.solve(basis, x[:, :n, None])[:, :, 0]
-    initial = np.column_stack((z, tone))
-    jobs = [
-        r._replace(operator=poles[i], c=weights[i].astype(complex, copy=False), x=initial[i])
-        for i, r in enumerate(rows)
-    ]
-    results = list(propagate(jobs, duration, settings))
-    transform = np.concatenate((basis, forced), axis=2) if tone.size else basis
-    final = (transform @ np.stack([r[5] for r in results])[..., None])[..., 0].real
-    return [r._replace(x=final[i]) for i, r in enumerate(results)]
 
 
 def compare(label, loops, duration, tones=()):
@@ -56,9 +18,9 @@ def compare(label, loops, duration, tones=()):
     def run(auto, initial=None):
         args = {"tones": tones if initial is None else None, "initial": initial}
         if auto:
-            return engine.batch(loops, duration, **args)
+            return engine.run(loops, duration, **args)
         with patch.object(_basis, "_decompose", lambda m: None):
-            return engine.batch(loops, duration, **args)
+            return engine.run(loops, duration, **args)
 
     dense, trial = run(False), run(True)
     worst = 0.0

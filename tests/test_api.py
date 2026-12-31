@@ -26,7 +26,7 @@ class SimulatorTests(unittest.TestCase):
         for loop in loops:
             for h in (0.23, 0.5, 0.67):
                 delta = 1e-5
-                (left,), (point,), (right,) = Analytic().sweep(loop, [h - delta, h, h + delta])
+                (left,), (point,), (right,) = Analytic().solve(loop, [h - delta, h, h + delta])
                 expected = 4 * delta / (right.dc_input - left.dc_input)
                 np.testing.assert_allclose(point.dc_gain, expected, rtol=1e-7)
         (idle,) = Analytic().solve(loops[-1])
@@ -45,7 +45,7 @@ class SimulatorTests(unittest.TestCase):
         for band in [(250e3, 400e3), (100e3, 250e3)]:
             (point,) = Analytic(frequency_range_hz=band).solve(loop)
             self.assertAlmostEqual(point.frequency_hz, 250e3)
-        a, b, c = Analytic(frequency_range_hz=(200e3, 260e3)).sweep(loop, [0.5, 0.1, 0.5])
+        a, b, c = Analytic(frequency_range_hz=(200e3, 260e3)).solve(loop, [0.5, 0.1, 0.5])
         self.assertFalse(b)
         self.assertEqual(a[0].frequency_hz, c[0].frequency_hz)
         self.assertFalse(Analytic().solve(Loop.from_zpk([], [], 1.0)))
@@ -105,7 +105,7 @@ class SimulatorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Loop.from_zpk(*args)
         loop = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
-        for duty in (0, 1, np.nan, [0.2, 0.5]):
+        for duty in (0, 1, np.nan, [[0.2, 0.5]]):
             with self.assertRaises(ValueError):
                 Analytic().solve(loop, duty)
         for opts in (

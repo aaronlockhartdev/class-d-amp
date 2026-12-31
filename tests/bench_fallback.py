@@ -5,7 +5,6 @@ from statistics import median
 from time import perf_counter
 
 import numpy as np
-from bench_basis import modal_batch
 from numba import njit
 
 from socd.sim import Loop, State, Status, Switching
@@ -44,6 +43,21 @@ def job(delta):
     return _prepare(State(loop, np.zeros(2)), np.zeros((1, 3)), False)
 
 
+def modal_batch(rows, duration, settings, propagate):
+    # Deliberately bypass production preflight to stress cancellation in these two-state RCs.
+    a = np.stack([r.operator[:2, :2] for r in rows])
+    b = np.stack([r.operator[:2, -2:-1] for r in rows])
+    p, v = np.linalg.eig(a)
+    basis = v * (-np.linalg.solve(v, b)[:, :, 0] / p)[:, None, :]
+    jobs = [
+        r._replace(operator=poles.astype(complex), c=T[1].astype(complex), x=np.zeros(2, complex))
+        for r, poles, T in zip(rows, p, basis, strict=True)
+    ]
+    return [
+        r._replace(x=T @ r.x.real) for T, r in zip(basis, propagate(jobs, duration, settings), strict=True)
+    ]
+
+
 def compare(device, deltas):
     settings = Switching(backend=device)
     propagate = backend(device).trajectories
@@ -54,7 +68,7 @@ def compare(device, deltas):
         if not windows:
             return list(propagate(rows, duration, settings)), 0
         trial = replace(settings, max_windows=windows)
-        results = modal_batch(rows, duration, trial, 2, propagate)
+        results = modal_batch(rows, duration, trial, propagate)
         retry = []
         for i, r in enumerate(results):
             if r[0] == Status.UNRESOLVED or (
@@ -92,7 +106,7 @@ def drift():
     settings = Switching(backend="cuda")
     rows = [job(20)]
     (dense,) = backend("cuda").trajectories(rows, 0.003, settings)
-    (modal,) = modal_batch(rows, 0.003, settings, 2)
+    (modal,) = modal_batch(rows, 0.003, settings, backend("cuda").trajectories)
     assert dense[0] == modal[0] == Status.OK
     local = crossing_error(modal[6], rows[0].delay, 100020.0)
     print(f"3 ms, local {local * 1e15:.4g} fs, accumulated {max(abs(modal[6] - dense[6])) * 1e12:.4g} ps")

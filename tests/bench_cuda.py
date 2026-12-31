@@ -40,7 +40,7 @@ def main():
             opts = old.SolverOptions(backend="cuda", frequency_points=500, harmonics=500, stability=stability)
             engine = Analytic(backend="cuda", frequency_points=500, stability=stability)
             before, baseline = measure(lambda a=archive, h=duties, o=opts: a.solve(h, options=o))
-            after, rows = measure(lambda a=engine, l=loops, h=duties: a.batch(l, h))
+            after, rows = measure(lambda a=engine, l=loops, h=duties: a.solve(l, h))
             points = [p for row in rows for (p,) in row]
             assert len(points) == samples * count == sum(len(b.duties) for b in baseline.branches)
             for key, tol in [("frequency_hz", 1.0), ("dc_input", 1e-7), ("dc_gain", 0.2)]:
@@ -64,8 +64,8 @@ def main():
         for d in np.linspace(29.7e-9, 36.3e-9, 32)
     ]
     duties = [0.3, 0.5, 0.8]
-    cpu_ms, cpu = measure(lambda: Analytic().batch(loops, duties))
-    gpu_ms, gpu = measure(lambda: Analytic(backend="cuda").batch(loops, duties))
+    cpu_ms, cpu = measure(lambda: Analytic().solve(loops, duties))
+    gpu_ms, gpu = measure(lambda: Analytic(backend="cuda").solve(loops, duties))
     for left, right in zip(cpu, gpu, strict=True):
         for (p,), (q,) in zip(left, right, strict=True):
             np.testing.assert_allclose(p.frequency_hz, q.frequency_hz, rtol=1e-9)
@@ -76,7 +76,7 @@ def main():
     archive = old.Loop.from_zpk(*zpk, delay=delays)
     loops = [Loop.from_zpk(*zpk, delay=d) for d in delays]
     before, reference = measure(lambda: archive.transient(0.0005))
-    after, actual = measure(lambda: Switching(backend="cuda").batch(loops, 0.0005))
+    after, actual = measure(lambda: Switching(backend="cuda").run(loops, 0.0005))
     for a, b in zip(reference, actual, strict=True):
         assert a.status == b.status == 0
         np.testing.assert_allclose(a.switching_times_s, b.switching_times_s, atol=1e-12, rtol=0)

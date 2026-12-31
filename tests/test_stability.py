@@ -62,7 +62,7 @@ class StabilityTests(unittest.TestCase):
             self.assertAlmostEqual(r.spectral_radius, radius, delta=1e-5)
             self.assertEqual(r.multipliers.shape, (4,))
         self.assertEqual([low.stable, reverse.stable, high.stable], [True, False, True])
-        for points in Analytic().sweep(loop, [0.3, 0.5]):
+        for points in Analytic().solve(loop, [0.3, 0.5]):
             self.assertEqual(len(points), 3)
             for point in points:
                 radius = perturbed_radius(circuit, point.duty, point.frequency_hz)
@@ -73,7 +73,7 @@ class StabilityTests(unittest.TestCase):
 
     def test_waveform_rejection_and_unstable_endpoints(self):
         loop = fixture_loop(*reconstructed(NCORE))
-        a, b, c = Analytic().sweep(loop, [0.05, 0.1, 0.95])
+        a, b, c = Analytic().solve(loop, [0.05, 0.1, 0.95])
         self.assertEqual(len(b), 2)
         self.assertTrue(b[-1].stable)
         self.assertFalse(a[-1].stable)

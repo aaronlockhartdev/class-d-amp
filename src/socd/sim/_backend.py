@@ -1,12 +1,12 @@
 """Host array boundary for parallel scans and independent trajectories."""
 
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 
 from .model import Matrix, Modes
 
-type Backend = Literal["cpu", "cuda"]
+type Backend = str  # cpu, cuda (current device), or cuda:N
 
 
 def backend(name: Backend):
@@ -18,7 +18,11 @@ def backend(name: Backend):
         from . import _cuda
 
         return _cuda
-    raise ValueError("backend must be 'cpu' or 'cuda'")
+    if isinstance(name, str) and name.startswith("cuda:") and name[5:].isascii() and name[5:].isdigit():
+        from . import _cuda
+
+        return _cuda.Device(int(name[5:]))
+    raise ValueError("backend must be 'cpu', 'cuda' or 'cuda:N'")
 
 
 class Scan(NamedTuple):
@@ -51,3 +55,4 @@ class EventResult(NamedTuple):
     decisions: np.ndarray
     uncertainty: float
     gain: float
+    device_edges: tuple | None

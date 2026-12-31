@@ -43,7 +43,7 @@ class PutzeysTests(unittest.TestCase):
             for delay in [160e-9, 150e-9]:
                 with self.subTest(load=load, delay=delay):
                     loop = fixture_loop(num.coef, den.coef, delay)
-                    result = Analytic().sweep(loop, duties)
+                    result = Analytic().solve(loop, duties)
                     for (point,) in result:
                         duty, f, dc = point.duty, point.frequency_hz, point.dc_input
                         # Edge equality and sampled comparator polarity between edges (Fig. 6).
@@ -100,7 +100,7 @@ class PutzeysTests(unittest.TestCase):
         ]
         for params, target in [(AES_FIRST, first), (AES_SECOND, second)]:
             loop = fixture_loop(*reconstructed(params))
-            rows = Analytic(stability=False).sweep(loop, np.linspace(0.5, 0.96, 231))
+            rows = Analytic(stability=False).solve(loop, np.linspace(0.5, 0.96, 231))
             gain = np.array([p.dc_gain for (p,) in rows])
             normalized_input = np.array([p.dc_input for (p,) in rows]) * gain[0]
             self.assertTrue(np.all(np.diff(normalized_input) > 0))

@@ -1,0 +1,35 @@
+# Solvers and numerical checks
+
+## Periodic closure instead of a harmonic cutoff
+
+**Problem.** A single-harmonic phase test need not locate a square-wave orbit. A truncated harmonic sum also makes the gain derivative depend on the cutoff. The reference is the equal-edge condition in Putzeys, [Globally Modulated Self-Oscillating Amplifier with Improved Linearity](https://www.hypex.nl/media/3f/62/4a/1682342035/Globally%20modulated%20self-oscillating%20amplifier.pdf), sections 4–6.
+
+**Decision.** For each duty, bracket both directions of edge-error sign change on a logarithmic frequency grid. Include extra samples around narrow resonances. Reject delays at least as long as either pulse. Evaluate falling minus rising feedback at the left limits, retaining the direct jump. Refine candidates, then check comparator polarity within each constant-drive interval. Equal edges alone allow spurious extra transitions.
+
+`_modal.py` uses scalar exponentials for separated stable poles. `_periodic.py` propagates physical matrix states, including repeated poles and hidden states. An explicit circuit may use a diagonal scan but must pass the physical orbit check. A suspect diagonal result triggers a grouped matrix rescan. Complementary duties on native modal systems can reuse the solution because swapping the two interval maps preserves the nonzero eigenvalues.
+
+**Why split ripple and bias?** A periodic zero-mean ripple can be solved with integrated state transitions without inverting a singular A. The separate mean equations determine whether an external constant drive and physical bias actually exist. A valid AC frequency can therefore have no restart state. Differentiate the edge condition including period variation for the local gain. The independent `harmonic_error` function remains a cross-check, not an alternate production root solver.
+
+## Stability is a transverse property
+
+At a transverse decision the incoming velocity `v` and comparator row `C` correct the fixed-time perturbation by `I − v C / (C v)`. Compose the interval maps and restrict the result to the comparator section. This removes arbitrary time translation from the stability test. A multiplier magnitude within 1e−6 of unity is deliberately unclassified. A local multiplier never proves capture from rest.
+
+The reconstructed [Ncore example](https://www.hypex.nl/media/41/a4/c1/1697639958/Ncore%20Technology.pdf) in `tests/reference_loops.py` is useful because multiple basins coexist. Its parameters are a fit, not a hardware schematic. See `tests/test_putzeys.py` and `tests/test_stability.py` for periodic checks.
+
+## Event transport, not a sampled comparator
+
+The free-running engine advances to the next decision, drive step or delayed toggle. Store decisions and applied edges separately: pulses shorter than the delay must survive, including across a continuation boundary. A fixed integration timestep can miss those pulses. The local search uses analytic scalar crossings where available and bounded exponential expansions otherwise. Replay uses the recorded switches; a sample rate cannot alter the simulation.
+
+The state boundary is always the caller's coordinate system for physical matrices. Balancing and modal conversion are internal. Continuous inputs are represented by exact sine generators. For an eligible circuit, subtract the forced response before transforming the homogeneous state and restore it on return. This shares the circuit decomposition across tone sets without pretending the input port is a threshold.
+
+## Modal trial with a bounded retry
+
+**Decision.** `_basis.py` uses native modal ZPK rows directly. For explicit matrices it considers at least two states, no bridge feedthrough, a single control step and zero constant dynamic input. The duration must exceed 250 µs for two states or 100 µs for larger systems. Shorter traces often cost less to propagate than to decompose.
+
+Require stable poles, conditioning below 10⁵ for both eigenvectors and normalized basis, bounded residue cancellation and small scaled residuals for dynamics, input, observation and reconstructed state. Invalid rows stay in matrix form. Key the decomposition by system identity within the batch, while retaining each delay and seed separately.
+
+Cap the speculative modal search at 64 windows or the smaller requested limit. On an unresolved crossing, excessive local uncertainty or nonfinite state, rerun that row once from its original state with the full matrix budget. Group retries with directly routed matrix jobs. Do not resume from a suspect state or retry a mere event-count limit.
+
+**Why monitor two quantities?** Residual divided by crossing slope estimates local time error; a shallow crossing amplifies roundoff even for a well-conditioned basis. An independent signed timing tangent tracks amplification through later decisions. Its peak above 10⁷ is a heuristic warning only. Retrying every sensitive row could replace a real basin transition with a different rounded trajectory. The matrix result is not an accuracy oracle. Monitor the returned attempt and explicitly recheck sensitive designs.
+
+Keep CPU and CUDA summary fields aligned: status, elapsed time, bridge, step, decision count, consumed toggle count, worst timing uncertainty and peak gain. Changes affect `switching.cu`, `_cuda.py`, `_backend.py` and direct kernel benchmarks. Check `tests/test_switching_basis.py` and `tests/test_backends.py` on hardware.

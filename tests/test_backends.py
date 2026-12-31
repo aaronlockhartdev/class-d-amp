@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -23,16 +24,16 @@ def circuits():
 class BatchTests(unittest.TestCase):
     def test_cpu_batch_shape_seeds_and_order(self):
         loops = circuits()
-        sweeps = Analytic().batch(loops, [0.3, 0.5])
+        sweeps = Analytic().solve(loops, [0.3, 0.5])
         seeds = [sweep[1][-1] for sweep in sweeps]
-        traces = Switching().batch(loops, 40e-6, initial=seeds)
+        traces = Switching().run(loops, 40e-6, initial=seeds)
         for loop, sweep, seed, trace in zip(loops, sweeps, seeds, traces, strict=True):
             self.assertEqual(len(sweep), 2)
             self.assertIs(seed.state.loop, loop)
             self.assertIs(trace.status, Status.OK)
             np.testing.assert_allclose(trace.frequency_hz, seed.frequency_hz)
         with self.assertRaises(ValueError):
-            Switching().batch(loops, 0.001, initial=seeds[:-1])
+            Switching().run(loops, 0.001, initial=seeds[:-1])
 
     def test_independent_tone_sweep(self):
         loop = circuits()[1]
@@ -40,7 +41,7 @@ class BatchTests(unittest.TestCase):
         seeds = [State(loop, np.zeros(1), tones=(tone,)) for tone in tones]
         for backend in ["cpu", "cuda"] if os.getenv("SOCD_TEST_CUDA") == "1" else ["cpu"]:
             engine = Switching(backend=backend)
-            batch = engine.batch([loop] * len(seeds), 100e-6, initial=seeds)
+            batch = engine.run([loop] * len(seeds), 100e-6, initial=seeds)
             for trace, tone in zip(batch, tones, strict=True):
                 single = engine.run(loop, 100e-6, tones=[tone])
                 self.assertIs(trace.status, Status.OK)
@@ -59,7 +60,7 @@ class BatchTests(unittest.TestCase):
         # Bisection of the two exponential edge responses with 55-digit decimal arithmetic.
         expected = [391172.509319288, 562996.451067113, 636464.241245095, 649510.532824828, 464905.230427543]
         for backend in ["cpu", "cuda"] if os.getenv("SOCD_TEST_CUDA") == "1" else ["cpu"]:
-            rows = Analytic(backend=backend).sweep(loop, [0.1, 0.25, 0.4, 0.5, 0.85])
+            rows = Analytic(backend=backend).solve(loop, [0.1, 0.25, 0.4, 0.5, 0.85])
             np.testing.assert_allclose([p.frequency_hz for (p,) in rows], expected, rtol=1e-10)
 
     def test_bad_modal_scans_retry_together(self):
@@ -67,7 +68,7 @@ class BatchTests(unittest.TestCase):
 
         loop = circuits()[1]
         duties = [0.3, 0.5, 0.7]
-        expected = Analytic().sweep(loop, duties)
+        expected = Analytic().solve(loop, duties)
         roots = _cpu.roots
         batches = []
 
@@ -77,7 +78,7 @@ class BatchTests(unittest.TestCase):
                 yield [f * 1.01 for f in row] if job.diagonal is not None and job.duty != 0.5 else row
 
         with patch.object(_cpu, "roots", perturb):
-            actual = Analytic().sweep(loop, duties)
+            actual = Analytic().solve(loop, duties)
         self.assertEqual(batches, [duties, [0.3, 0.7]])
         for (p,), (q,) in zip(actual, expected, strict=True):
             self.assertEqual(p.duty, q.duty)
@@ -94,11 +95,21 @@ class BatchTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("SOCD_TEST_CUDA") == "1", "requires CUDA hardware")
 class CudaTests(unittest.TestCase):
+    def test_indexed_device_and_shared_system_with_distinct_delays(self):
+        loop = circuits()[0]
+        loops = [loop, replace(loop, delay=2e-6)]
+        rows = Analytic(backend="cuda:0").solve(loops, [0.5])
+        for item, [(mode,)] in zip(loops, rows, strict=True):
+            (expected,) = Analytic().solve(item)
+            self.assertAlmostEqual(mode.frequency_hz, expected.frequency_hz, delta=1e-5)
+            trace = Switching(backend="cuda:0").run(item, 100e-6, initial=mode)
+            np.testing.assert_allclose(trace.frequency_hz, expected.frequency_hz)
+
     def test_analytic_parity(self):
         loops = circuits()
         duties = [0.3, 0.5, 0.7]
-        cpu = Analytic(frequency_points=48).batch(loops, duties)
-        gpu = Analytic(backend="cuda", frequency_points=48).batch(loops, duties)
+        cpu = Analytic(frequency_points=48).solve(loops, duties)
+        gpu = Analytic(backend="cuda", frequency_points=48).solve(loops, duties)
         for a, b in zip(cpu, gpu, strict=True):
             for left, right in zip(a, b, strict=True):
                 for p, q in zip(left, right, strict=True):
@@ -122,8 +133,8 @@ class CudaTests(unittest.TestCase):
         # Keep the undamped pair's exact resonance outside the band.
         opts = {"frequency_range_hz": (50e3, 1e6), "frequency_points": 270}
         duties = [0.5, 0.3, 0.8]
-        cpu = Analytic(**opts).batch(loops, duties)
-        gpu = Analytic(backend="cuda", **opts).batch(loops, duties)
+        cpu = Analytic(**opts).solve(loops, duties)
+        gpu = Analytic(backend="cuda", **opts).solve(loops, duties)
         self.assertAlmostEqual(gpu[0][0][0].frequency_hz, 450517.010151, places=5)
         for left, right in zip(cpu, gpu, strict=True):
             for (p,), (q,) in zip(left, right, strict=True):
@@ -146,14 +157,16 @@ class CudaTests(unittest.TestCase):
         loops = circuits()
         tones = (Tone(1000, 0.08), Tone(3000, 0.05, 0.2))
         for args in ({}, {"drive": [(0, 0.1), (14e-6, -0.1)], "tones": tones}):
-            cpu = Switching().batch(loops, 40e-6, **args)
-            gpu = Switching(backend="cuda").batch(loops, 40e-6, **args)
+            cpu = Switching().run(loops, 40e-6, **args)
+            gpu = Switching(backend="cuda").run(loops, 40e-6, **args)
             for a, b in zip(cpu, gpu, strict=True):
                 self.assertIs(a.status, Status.OK)
                 self.assertIs(b.status, Status.OK)
                 np.testing.assert_allclose(a.comparator_times_s, b.comparator_times_s, atol=1e-12, rtol=0)
                 np.testing.assert_allclose(a.final_state.x, b.final_state.x, atol=1e-8)
-                np.testing.assert_allclose(a.sample(2e6).feedback, b.sample(2e6).feedback, atol=1e-8)
+                self.assertEqual(a.numerically_uncertain, b.numerically_uncertain)
+                self.assertEqual(a.matrix_retry, b.matrix_retry)
+                np.testing.assert_allclose(a.sensitivity_gain, b.sensitivity_gain, rtol=1e-6, atol=1e-9)
 
     def test_scalar_rail_uses_closed_form(self):
         loop = Loop.from_state_space([[-1e5]], [1e5], [1], delay=1e-6)
@@ -166,7 +179,7 @@ class CudaTests(unittest.TestCase):
         # A cascade needs t*exp(p*t); independent equal poles do not.
         cascade = Loop.from_state_space([[-1e5, 0], [1e5, -1e5]], [1e5, 0], [0, 1], delay=1e-6)
         parallel = Loop.from_state_space(-1e5 * np.eye(2), [1e5, 1e5], [0.5, 0.5], delay=1e-6)
-        [(idle,)], [(seed,)] = Analytic(backend="cuda").batch([parallel, cascade])
+        [(idle,)], [(seed,)] = Analytic(backend="cuda").solve([parallel, cascade], [0.5])
         self.assertAlmostEqual(idle.frequency_hz, 261913.352888, places=5)
         self.assertAlmostEqual(seed.frequency_hz, 67305.397813, places=5)
         trace = Switching(backend="cuda").run(cascade, 100e-6, initial=seed)
@@ -179,10 +192,10 @@ class CudaTests(unittest.TestCase):
         fast = Loop.from_zpk([], [-1e5], 1e5, delay=3e-7)
         slow = circuits()[0]
         loops = [fast, slow]
-        cpu = Switching().batch(loops, 400e-6)
+        cpu = Switching().run(loops, 400e-6)
         self.assertGreater(cpu[0].comparator_times_s.size, 512)
         self.assertLess(cpu[1].comparator_times_s.size, 512)
-        gpu = Switching(backend="cuda").batch(loops * 256, 400e-6)
+        gpu = Switching(backend="cuda").run(loops * 256, 400e-6)
         self.assertEqual(len(gpu), 512)
         for i, trace in enumerate(gpu):
             self.assertIs(trace.status, Status.OK)
@@ -194,8 +207,8 @@ class CudaTests(unittest.TestCase):
     def test_specialization_boundary(self):
         # Exercise both modal and matrix paths either side of the CUDA specialization limit.
         loops = [Loop.from_zpk([], [], 1, delay=1e-6), *cascade(16), *cascade(17), cascade(34)[0]]
-        cpu = Switching().batch(loops, 20e-6)
-        gpu = Switching(backend="cuda").batch(loops, 20e-6)
+        cpu = Switching().run(loops, 20e-6)
+        gpu = Switching(backend="cuda").run(loops, 20e-6)
         for a, b in zip(cpu, gpu, strict=True):
             self.assertIs(a.status, Status.OK)
             self.assertIs(b.status, Status.OK)
@@ -249,6 +262,6 @@ class CudaTests(unittest.TestCase):
         self.assertIs(trace.status, Status.EVENT_LIMIT)
         self.assertEqual(trace.comparator_times_s.size, 600)
         seed = State(loop, np.zeros(1), drive=2.0, pending_s=np.array([1e-7, 2e-7]))
-        first, second = solver.batch([loop, loop], 5e-6, initial=[seed, None])
+        first, second = solver.run([loop, loop], 5e-6, initial=[seed, None])
         np.testing.assert_array_equal(first.switching_times_s, seed.pending_s)
         self.assertGreater(second.comparator_times_s.size, 0)

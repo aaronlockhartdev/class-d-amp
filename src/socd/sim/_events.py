@@ -13,6 +13,8 @@ EPS = np.finfo(np.float64).eps
 
 
 class Status(IntEnum):
+    """Completion of a transient, independent of oscillation and numerical diagnostics."""
+
     OK = 0
     UNRESOLVED = 1
     EVENT_LIMIT = 2
@@ -394,12 +396,12 @@ def evolve(
     max_windows,
     on_edge,
     decisions,
+    shifts,
     following,
     workspace,
 ):
     """Mutates x and decisions. Sensitivity is diagnostic, never fed back into event timing."""
     tangent = np.zeros_like(x)
-    shifts = np.empty_like(decisions)
     noise = 123456789
     worst = peak = 0.0
     # The pending prefix followed by decisions + delay is already a FIFO.

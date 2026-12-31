@@ -21,8 +21,13 @@ def edges(m, duty, period, delay, *, derivatives=False):
     aug[:n, :n] = m.a
     aug[:n, n : 2 * n] = np.eye(n)
     aug[n : 2 * n, -1] = m.b
-    times = np.array([period, period - delay, (1 - duty) * period - delay, duty * period - delay])
-    blocks = expm(times[:, None, None] * aug)[:, :n]
+    times = (period, period - delay, (1 - duty) * period - delay, duty * period - delay)
+    # At idle or zero delay some intervals coincide. Exponentiate them only once.
+    unique = dict.fromkeys(times)
+    blocks = expm(np.asarray(list(unique))[:, None, None] * aug)[:, :n]
+    if len(unique) < 4:
+        lookup = {t: i for i, t in enumerate(unique)}
+        blocks = blocks[[lookup[t] for t in times]]
     j = blocks[:, :, n : 2 * n]
     k, lag, low, high = blocks[:, :, -1]
     rhs = 2 * np.column_stack((duty * k - lag + low, -(1 - duty) * k + lag - high))
@@ -78,13 +83,14 @@ def orbit(m, duty, period, delay, points, stability, rtol):
     basis = np.linalg.qr(m.c[:, None], mode="complete")[0][:, 1:] if stability else np.empty((n, 0))
     jac = basis
     aug = m.driven[:-1, :-1]
-    lag = expm(aug * delay)
+    lag = expm(aug * delay) if delay else None
+    lag_step = expm(aug * (delay / points)) if delay else None
     for start, end, u, width in ((rise, fall, 1, duty * period), (fall, rise, -1, (1 - duty) * period)):
-        switch = lag[:n, :n] @ start - lag[:n, n] * (u + mean)
+        switch = lag[:n, :n] @ start - lag[:n, n] * (u + mean) if delay else start
         for x, drive, duration in ((start, -u, delay), (switch, u, width - delay)):
             if not duration:
                 continue
-            step = expm(aug * (duration / points))
+            step = lag_step if drive != u else expm(aug * (duration / points))
             first = 0 if drive == u and (delay or m.d) else 1
             if not _polarity(step, x, m.c, drive - mean, m.d, dc, u, first, points):
                 return None
