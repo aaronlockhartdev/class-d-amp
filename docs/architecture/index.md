@@ -17,6 +17,8 @@ Loop ── Analytic.solve ── candidate cycles ── selected branch ──
 
 **Consequence.** Cycle selection belongs to the caller. Returning every accepted mode leaves missing points and multiple solutions visible. A frequency sorting index is not a branch label. A seed is valid only for its original loop instance. Do not deduplicate states based on equal transfer functions.
 
+The caller collects the chosen cycles in a `Branch`. Measurements and predictions take that object rather than a frequency band: a band is shared by circuits that switch at different rates, cannot separate two modes inside it and says nothing about duty. The comparison happens on the finished trace, so the simulation stays independent of the periodic solution.
+
 ## 2. Separate persistent data from operations
 
 Models and solver settings are reusable. A prediction model owns expensive characterization. A trace owns an event record and can replay it. Stateless measurements remain functions: a simulation must not need to know which distortion metric will be requested later. The scheduler accepts an operation on a complete slice rather than a catalog of special-cased metrics.

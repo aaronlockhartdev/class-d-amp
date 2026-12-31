@@ -72,6 +72,18 @@ def fixture_loop(numerator, denominator, delay=0.0):
     return Loop.from_zpk(n.roots(), d.roots(), n.coef[-1] / d.coef[-1], delay=delay)
 
 
+def branch(loop, duties=None, *, above_hz=0.0):
+    """The highest-frequency stable mode at each duty, checked to exist above a frequency."""
+    from socd.analysis import Branch
+    from socd.sim import Analytic
+
+    rows = Analytic().solve(loop, np.linspace(0.2, 0.8, 17) if duties is None else duties)
+    return Branch(
+        max((c for c in row if c.stable and c.frequency_hz > above_hz), key=lambda c: c.frequency_hz)
+        for row in rows
+    )
+
+
 def cascade(order):
     """Independent first-order state cascade and its product, spanning 1 kHz–4 MHz."""
     from socd.sim import Loop

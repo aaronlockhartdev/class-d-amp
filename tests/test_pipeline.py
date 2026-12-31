@@ -4,6 +4,7 @@ from functools import partial
 from unittest.mock import patch
 
 import numpy as np
+from reference_loops import branch
 
 from socd.analysis import (
     DistortionBatch,
@@ -27,8 +28,8 @@ class PipelineTests(unittest.TestCase):
             Loop.from_ports([[-a]], [[a, 0]], [[1], [b]], [[0, -1], [0.1, -0.2]], delay=1e-6)
             for a, b in [(1e5, 1.0), (1.2e5, 0.7)]
         ]
-        cls.band = (2e5, 3e5)
-        cls.seeds = [Analytic().solve(loop)[0] for loop in cls.loops]
+        cls.branches = [branch(loop) for loop in cls.loops]
+        cls.seeds = [b.idle for b in cls.branches]
 
     def test_grouped_output_with_independent_windows(self):
         rows = Switching().run(
@@ -50,16 +51,15 @@ class PipelineTests(unittest.TestCase):
     def test_sweep_per_circuit_and_bandwidth(self):
         hz = [5000, 1500, 1000, 1500]
         opts = {"settle_s": 0.001, "bandwidth_hz": 22000}
-        grid = thd_sweep(self.loops, hz, 0.03, self.band, initial=self.seeds, **opts)
+        grid = thd_sweep(self.branches, hz, 0.03, **opts)
         self.assertEqual(grid.shape, (2, 4))
         self.assertTrue(grid.valid.all())
-        for i, loop in enumerate(self.loops):
-            result = thd_sweep(loop, hz, 0.03, self.band, initial=self.seeds[i], **opts)
+        for i, expected in enumerate(self.branches):
+            result = thd_sweep(expected, hz, 0.03, **opts)
             np.testing.assert_allclose(grid.db[i], result.db, atol=1e-8)
 
     def test_prediction_fft_groups_and_invalid_rows(self):
-        cycles = [row[0] for row in Analytic().solve(self.loops[0], np.linspace(0.2, 0.8, 17))]
-        model = DistortionModel(cycles)
+        model = DistortionModel(self.branches[0])
         hz = np.array([[19000, 20000], [18000, 19000], [1000, 20000]])
         amp = np.array([[[0.01, 0.01]], [[0.1, 0.12]], [[2, 2]]])
         result = model.predict_imd(hz, drive=amp, bandwidth_hz=22000)
@@ -77,13 +77,13 @@ class PipelineTests(unittest.TestCase):
 
         def score(rows):
             self.assertIsInstance(rows, TraceBatch)
-            return measure_thd(rows, self.band, start_s=0.001)
+            return measure_thd(rows, self.branches, start_s=0.001)
 
         jobs = [
             Batch(Analytic(), loops, duty=[0.4, 0.5]),
             Batch(Switching(), loops, **opts),
             Batch(Switching(), loops, analyze=score, **opts),
-            Batch(Switching(), loops, analyze=partial(check_mode, frequency_range_hz=self.band), **opts),
+            Batch(Switching(), loops, analyze=partial(check_mode, branch=self.branches), **opts),
             Batch(Switching(), loops, analyze=partial(measure_spectrum, frequencies_hz=[1000]), **opts),
         ]
         with (
@@ -97,7 +97,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(cycles.shape, (6, 2))
         self.assertIsInstance(rows, TraceBatch)
         self.assertIsInstance(results, DistortionBatch)
-        self.assertTrue(modes.in_band.all())
+        self.assertTrue(modes.on_branch.all())
         np.testing.assert_allclose(values, measure_spectrum(rows, [1000]))
         np.testing.assert_allclose(results.db, score(rows).db)
         with self.assertRaisesRegex(ValueError, "one result"):
@@ -112,7 +112,7 @@ class PipelineTests(unittest.TestCase):
         starts = np.array([0, 1e-6, 0.0005, 0.001])
         with patch.object(spectrum, "_integrate", side_effect=AssertionError("unexpected CPU reduction")):
             lines = measure_spectrum(rows, hz, start_s=starts, signal="output")
-            imd = measure_imd(rows, self.band, start_s=0.001, bandwidth_hz=22000)
+            imd = measure_imd(rows, self.branches, start_s=0.001, bandwidth_hz=22000)
         host = list(rows)
         np.testing.assert_allclose(
             lines, measure_spectrum(host, hz, start_s=starts, signal="output"), atol=2e-13
@@ -120,6 +120,6 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(imd.valid.all())
         np.testing.assert_allclose(
             imd.amplitudes,
-            measure_imd(host, self.band, start_s=0.001, bandwidth_hz=22000).amplitudes,
+            measure_imd(host, self.branches, start_s=0.001, bandwidth_hz=22000).amplitudes,
             atol=2e-13,
         )

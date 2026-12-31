@@ -7,7 +7,7 @@ A drive amplitude and a bridge amplitude are generally different. Match the **dr
 ```python
 import numpy as np
 from socd.sim import Analytic, Loop, Switching, Tone
-from socd.analysis import DistortionModel, measure_thd, measure_imd
+from socd.analysis import Branch, DistortionModel, measure_thd, measure_imd
 
 amp = Loop.from_ports(
     [[-2e6, 0], [1e6, -1e6]], [[2e6, 0], [0, 0]],
@@ -15,10 +15,9 @@ amp = Loop.from_ports(
 )
 duties = np.linspace(.2, .8, 17)
 sweep = Analytic().solve(amp, duties)
-points = [c for (c,) in sweep]  # require exactly one detected mode per duty
-model = DistortionModel(points)
-idle = points[8]
-band = (250_000, 550_000)
+branch = Branch(c for (c,) in sweep)  # require exactly one detected mode per duty
+model = DistortionModel(branch)
+idle = branch.idle
 ```
 
 The characterized modulation range here is −0.6 to +0.6 because `m = 2 duty − 1`. A two-tone prediction must accommodate both signs of the **sum** of the bridge peaks. For a multimode circuit, select one continuous, stable branch explicitly before constructing the model.
@@ -29,7 +28,7 @@ The characterized modulation range here is −0.6 to +0.6 because `m = 2 duty �
 sim = Switching()
 pred = model.predict_thd(1000, drive=.25)
 trace = sim.run(amp, .006, initial=idle, tones=[Tone(1000, .25)])
-obs = measure_thd(trace, band, start_s=.002, signal="bridge")
+obs = measure_thd(trace, branch, start_s=.002, signal="bridge")
 assert pred.valid and obs.valid
 print(pred.amplitudes[0], obs.amplitudes[0])  # about 0.1911, not 0.25
 print(pred.db, obs.db)  # about -62.65 and -62.61
@@ -45,7 +44,7 @@ drive = [.2, .2]
 tones = [Tone(f, a) for f, a in zip(freq, drive, strict=True)]
 pair = sim.run(amp, .006, initial=idle, tones=tones)
 predicted = model.predict_imd(freq, drive=drive, order=3, bandwidth_hz=22_000)
-measured = measure_imd(pair, band, start_s=.002, signal="bridge",
+measured = measure_imd(pair, branch, start_s=.002, signal="bridge",
                        order=3, bandwidth_hz=22_000)
 assert predicted.valid and measured.valid
 print(measured.frequencies_hz)  # 19000, 20000, 1000, 18000, 21000

@@ -27,7 +27,7 @@ Replay only to the starting boundary, using the existing final state at the end.
 
 ## Select lines before computing ratios
 
-Use integer bins of a shared excitation period to detect mixed products coinciding with harmonics or other products. Do not assign such energy to an arbitrary product. Check execution status, local numerical reliability, the observed carrier band, constant drive bias, line separation and coherence before reduction. A row that fails an earlier check retains that reason.
+Use integer bins of a shared excitation period to detect mixed products coinciding with harmonics or other products. Do not assign such energy to an arbitrary product. Check execution status, local numerical reliability, agreement of each cycle with the caller's branch at its own duty, the observed carrier band, constant drive bias, line separation and coherence before reduction. A row that fails an earlier check retains that reason.
 
 Combine sidebands with the normalized five-term taper `[1/6, −2/3, 1, −2/3, 1/6]` at offsets −2 through +2. At exactly two periods use offsets `[−3,−1,0,1,3]` and weights `[1/16,−9/16,1,−9/16,1/16]`. Odd sidebands avoid sampling adjacent coherent products. Group equal stencil shapes even if frequencies differ. Measure the carrier rather than substituting its nominal input amplitude. In IMD both carriers contribute to the RSS reference.
 

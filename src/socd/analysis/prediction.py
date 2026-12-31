@@ -11,6 +11,7 @@ from socd.sim.model import Matrix, real
 
 from . import _slew
 from .distortion import Distortion, DistortionBatch, pair, single
+from .operating import Branch
 
 
 @njit(cache=True, nogil=True)
@@ -43,25 +44,19 @@ def _residual(count, bins, omega, amplitude, knots, coefficients):
 
 
 class DistortionModel:
-    """Predict bridge distortion from an ordered, stable branch of one loop.
+    """Predict bridge distortion along one branch.
 
-    Supply four or more cycles with strictly increasing duties, including
-    exactly 0.5. Each must have a finite positive gain. The model predicts
+    Every cycle of the branch needs a finite positive gain. The model predicts
     neither mode capture nor the filtered output waveform.
     """
 
-    def __init__(self, cycles):
-        cycles = tuple(cycles)
-        duties = np.array([c.duty for c in cycles])
-        if len(cycles) < 4 or np.any(np.diff(duties) <= 0) or 0.5 not in duties:
-            raise ValueError("provide at least four increasing duty samples including idle")
-        if any(c.stable is not True or not np.isfinite(c.dc_gain) or c.dc_gain <= 0 for c in cycles):
-            raise ValueError("need stable cycles with positive finite gains")
-        self.loop = cycles[0].state.loop
-        if any(c.state.loop is not self.loop for c in cycles):
-            raise ValueError("cycles must belong to the same loop")
-        frequencies = np.array([c.frequency_hz for c in cycles])
-        self.min_frequency_hz = frequencies.min()
+    def __init__(self, branch: Branch):
+        if not isinstance(branch, Branch):
+            raise TypeError("expected a Branch")
+        cycles, duties = branch.cycles, branch.duty
+        if any(not np.isfinite(c.dc_gain) or c.dc_gain <= 0 for c in cycles):
+            raise ValueError("need positive finite gains")
+        self.branch = branch
         self._m = 2 * duties - 1
         idle = np.searchsorted(self._m, 0.0)
         slopes = 1 / np.array([c.dc_gain for c in cycles])
@@ -70,7 +65,7 @@ class DistortionModel:
         # Move linear terms into the closed-loop denominator before projecting small products.
         curve = CubicHermiteSpline(self._m, dc - self._k * self._m, slopes - self._k)
         with np.errstate(divide="raise", invalid="raise", over="raise"):
-            coeff = _slew.coefficients(self.loop, duties, frequencies)
+            coeff = _slew.coefficients(branch.loop, duties, branch.frequency_hz)
         self._linear = coeff[idle, [0, 1, 3]]
         coeff[:, [0, 1, 3]] -= self._linear
         slew = CubicSpline(self._m, coeff)
@@ -105,7 +100,7 @@ class DistortionModel:
         results = [None] * len(lines)
         limit = min(-self._m[0], self._m[-1])
         for i, line in enumerate(lines):
-            if line.hz.max() >= self.min_frequency_hz / 2:
+            if line.hz.max() >= self.branch.min_frequency_hz / 2:
                 results[i] = Distortion(
                     line.hz, np.full(len(line.bins), np.nan), line.products, "carrier_band"
                 )
@@ -124,7 +119,7 @@ class DistortionModel:
 
     def _input(self, s):
         # The drive enters the comparator directly or via its own undelayed port.
-        m = self.loop._system
+        m = self.branch.loop._system
         if not isinstance(m, Matrix) or m.measurement is None:
             return 1.0
         state = np.linalg.solve(s[:, None, None] * np.eye(len(m.b)) - m.a, m.input_b)
@@ -137,9 +132,9 @@ class DistortionModel:
         n = amplitude.shape[1]
         unique, inverse = np.unique(hz, return_inverse=True)
         s = 2j * np.pi * unique
-        denominator = (self.loop.response(unique) + self._k + self._linear @ np.array([s, s**2, s**3]))[
-            inverse
-        ]
+        denominator = (
+            self.branch.loop.response(unique) + self._k + self._linear @ np.array([s, s**2, s**3])
+        )[inverse]
         omega = 2 * np.pi * hz[:, :n]
         peaks = np.full(hz.shape, np.nan)
         reasons = np.full(len(lines), "drive_unresolved", dtype="U16")

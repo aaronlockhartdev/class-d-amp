@@ -6,7 +6,7 @@ Import from `socd.analysis`. Use `measure_*` to analyze an existing trajectory a
 
 ## Measurement conventions
 
-`frequency_range_hz` is the inclusive switching band. Supply a scalar trace or nonempty one-dimensional trace collection. `start_s` is in seconds, shared or one per trace. The window runs to each trace's end. The default `signal="output"` requires a measurement port. Use `"bridge"` for comparison with predictions or `"drive"` for checking the stimulus.
+`branch` is the expected operating mode, a [Branch](measurements.md) or a collection with one per circuit; `mode_rtol` is its tolerance. Supply a scalar trace or nonempty one-dimensional trace collection. `start_s` is in seconds, shared or one per trace. The window runs to each trace's end. The default `signal="output"` requires a measurement port. Use `"bridge"` for comparison with predictions or `"drive"` for checking the stimulus.
 
 Supply at least two whole periods of the excitation, using the common period for two tones. The number of periods must be integral to within 1e−8 cycles at the highest included integer bin. The measurement combines adjacent Fourier lines with a normalized taper. Increase settling and repeat with longer coherent windows before trusting small products.
 
@@ -22,14 +22,16 @@ The pair must share a period within 1e−12 relative frequency and at most 10,00
 
 ::: socd.analysis.thd_sweep
 
-Runs independent single-tone simulations, not simultaneous excitation. Supply one positive input peak and a positive frequency vector. `settle_s` is the minimum settling time; `cycles` is an integer of at least two. Each row is measured over precisely its last requested periods. Faster tones within an octave may settle longer. Pass `switching=Switching(...)` for custom device and solver settings. A collection of circuits takes one initial condition per circuit; the frequency axis is shared. Failures keep their original positions.
+Runs independent single-tone simulations, not simultaneous excitation. Supply a branch, one positive input peak and a positive frequency vector. Every run starts from the branch's idle cycle. `settle_s` is the minimum settling time; `cycles` is an integer of at least two. Each row is measured over precisely its last requested periods. Faster tones within an octave may settle longer. Pass `switching=Switching(...)` for custom device and solver settings. A collection takes one branch per circuit; the frequency axis is shared. Failures keep their original positions.
 
 ```python
-from socd.analysis import thd_sweep
-from socd.sim import Loop
+import numpy as np
+from socd.analysis import Branch, thd_sweep
+from socd.sim import Analytic, Loop
 
 loop = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
-sweep = thd_sweep(loop, [1000, 5000], .08, (2e5, 3e5),
+branch = Branch(c for (c,) in Analytic().solve(loop, np.linspace(.2, .8, 17)))
+sweep = thd_sweep(branch, [1000, 5000], .08,
                   settle_s=.002, signal="bridge", bandwidth_hz=22000)
 assert sweep.valid.all()
 assert len(sweep[1].amplitudes) == 4
@@ -37,7 +39,7 @@ assert len(sweep[1].amplitudes) == 4
 
 ::: socd.analysis.DistortionModel
 
-Construct once from a sequence of [Cycle](analytic.md) objects, not tuples of candidates. The same circuit instance must underlie every point. `loop` is that circuit and `min_frequency_hz` is the lowest carrier frequency in the supplied characterization. The model does not choose the branch.
+Construct once from a [Branch](measurements.md) whose cycles all have a positive finite gain. It is available as `branch`.
 
 - **Input convention:** provide exactly one of `drive=` (external sine peaks at zero phase and no DC offset) or `modulation=` (target bridge sine peaks). Amplitudes and frequencies must be finite and positive. Explicit modulation outside the characterized range raises `ValueError`. A drive that leads outside it produces an invalid prediction.
 - **Shapes:** THD broadcasts frequencies and peaks. IMD requires increasing frequency pairs and peak pairs, each with a final axis of length two. Leading axes broadcast; the pair axis is consumed. Scalar evaluations return `Distortion`.
@@ -64,7 +66,8 @@ Malformed requests raise errors. Validly specified measurements can still fail p
 | --- | --- |
 | `incomplete` | Simulation stopped early. Inspect `status`. |
 | `numerically_uncertain` | Timing or final state failed a numerical check. |
-| `mode` | Too few complete cycles, an excursion or sustained operation outside the band. Inspect `mode`. |
+| `duty_range` | The signal reached duties outside the branch samples. Extend the sweep. |
+| `mode` | Too few complete cycles, or cycles that deviate from the branch. Inspect `mode`. |
 | `drive_step` | A drive step occurred after the start. Move the window past it. |
 | `carrier_band` | A requested line reaches half the observed median carrier frequency or half the minimum characterized frequency. |
 | `incoherent_window` | Too few excitation periods or a nonintegral window. |

@@ -8,12 +8,12 @@ from typing import NamedTuple
 
 import numpy as np
 
-from socd.sim import Loop, Status, Switching, Tone
+from socd.sim import Status, Switching, Tone
 from socd.sim._batch import ResultBatch, column, offsets
 from socd.sim.model import positive, real, scalar
 
 from ._windows import Windows
-from .operating import ModeCheck, ModeCheckBatch, _check
+from .operating import Branch, ModeCheck, ModeCheckBatch, ModeStatus, _check
 from .spectrum import _spectrum, check_signal
 
 # Bandwidth limits are inclusive. Forgive the rounding of a line computed as n * f.
@@ -197,10 +197,10 @@ class DistortionBatch(ResultBatch):
         )
 
 
-def _measure(trace, band, signal, start_s, select, order, bandwidth):
+def _measure(trace, branch, mode_rtol, signal, start_s, select, order, bandwidth):
     windows = Windows(trace, start_s)
     check_signal(windows.rows, signal)
-    modes = _check(windows, band)
+    modes = _check(windows, branch, mode_rtol)
     n = 1 if select is single else 2
     groups = defaultdict(list)
     results = [None] * len(modes)
@@ -224,7 +224,9 @@ def _measure(trace, band, signal, start_s, select, order, bandwidth):
             reason = "incomplete"
         elif t.numerically_uncertain:
             reason = "numerically_uncertain"
-        elif not mode.in_band:
+        elif mode.status is ModeStatus.DUTY_RANGE:
+            reason = "duty_range"
+        elif not mode.on_branch:
             reason = "mode"
         elif len(t._steps) > 1 and t._steps[-1, 0] > start:
             reason = "drive_step"
@@ -276,54 +278,60 @@ def _measure(trace, band, signal, start_s, select, order, bandwidth):
 
 
 def measure_thd(
-    trace, frequency_range_hz, *, start_s=0.0, signal="output", harmonics=5, bandwidth_hz=None
+    trace,
+    branch,
+    *,
+    start_s=0.0,
+    signal="output",
+    harmonics=5,
+    bandwidth_hz=None,
+    mode_rtol=0.2,
 ) -> Distortion | DistortionBatch:
     """Measure harmonics 2 through harmonics (inclusive) relative to one fundamental.
 
-    Pass a trace or trace sequence, expected switching band in Hz, and a scalar
-    start time in seconds or one per trace. The bandwidth limits included lines.
+    Pass a trace or trace sequence, the expected Branch (several are matched
+    by circuit) and a scalar start time in seconds or one per trace. The
+    bandwidth limits included lines. See check_mode for mode_rtol.
     Use signal="bridge" for circuits without a measurement port.
     """
-    return _measure(trace, frequency_range_hz, signal, start_s, single, harmonics, bandwidth_hz)
+    return _measure(trace, branch, mode_rtol, signal, start_s, single, harmonics, bandwidth_hz)
 
 
 def measure_imd(
-    trace, frequency_range_hz, *, start_s=0.0, signal="output", order=3, bandwidth_hz=None
+    trace, branch, *, start_s=0.0, signal="output", order=3, bandwidth_hz=None, mode_rtol=0.2
 ) -> Distortion | DistortionBatch:
     """Measure distinct mixed products relative to both measured fundamentals in RSS.
 
-    Pass two simultaneous tones per trace, an inclusive switching band in Hz
-    and optional per-row start times. Order is total absolute mixing order
+    Pass two simultaneous tones per trace, the expected Branch (several are
+    matched by circuit) and optional per-row start times. Order is total absolute mixing order
     (2–9); bandwidth limits products only. Ambiguous overlaps raise ValueError.
     """
-    return _measure(trace, frequency_range_hz, signal, start_s, pair, order, bandwidth_hz)
+    return _measure(trace, branch, mode_rtol, signal, start_s, pair, order, bandwidth_hz)
 
 
 def thd_sweep(
-    loop,
+    branch,
     frequencies_hz,
     amplitude,
-    frequency_range_hz,
     *,
     settle_s,
     cycles=4,
-    initial=None,
     switching=None,
     signal="output",
     harmonics=5,
     bandwidth_hz=None,
+    mode_rtol=0.2,
 ):
     """Simulate independent tones and measure the requested final periods after settling.
 
-    Supply one loop or a collection and a shared frequency vector. Each
-    circuit needs its own seed if initial is given. The result has shape
+    Supply one branch or a collection (one per circuit) and a shared frequency
+    vector. Every run starts from the branch's idle cycle. The result has shape
     (F,) or (N,F), in original order. Pass a Switching instance to choose the device.
     """
-    one = isinstance(loop, Loop)
-    loops = [loop] if one else list(loop)
-    seeds = [initial] if one else ([None] * len(loops) if initial is None else list(initial))
-    if not loops or len(seeds) != len(loops):
-        raise ValueError("need at least one loop and one initial condition per circuit")
+    one = isinstance(branch, Branch)
+    branches = [branch] if one else list(branch)
+    if not branches or not all(isinstance(b, Branch) for b in branches):
+        raise TypeError("expected a Branch or a nonempty collection of branches")
     f = np.atleast_1d(real(frequencies_hz, "frequencies_hz"))
     if switching is None:
         switching = Switching()
@@ -332,27 +340,28 @@ def thd_sweep(
     cycles = index(cycles)
     if f.ndim != 1 or np.any(f <= 0) or cycles < 2 or settle < 0:
         raise ValueError("need positive frequencies, at least two cycles and nonnegative settling")
-    results = [None] * (len(loops) * len(f))
+    results = [None] * (len(branches) * len(f))
     _, octaves = np.frexp(f)
     for octave in np.unique(octaves):
-        ids = np.tile(np.flatnonzero(octaves == octave), len(loops))
-        circuits = np.repeat(np.arange(len(loops)), len(ids) // len(loops))
+        ids = np.tile(np.flatnonzero(octaves == octave), len(branches))
+        circuits = np.repeat(np.arange(len(branches)), len(ids) // len(branches))
         duration = settle + cycles / min(f[ids])
         tones = [(Tone(f[i], amplitude),) for i in ids]
         traces = switching.run(
-            [loops[k] for k in circuits],
+            [branches[k].loop for k in circuits],
             duration=duration,
-            initial=[seeds[k] for k in circuits],
+            initial=[branches[k].idle for k in circuits],
             tones_by_row=tones,
         )
         measured = measure_thd(
             traces,
-            frequency_range_hz,
+            branches,
             start_s=duration - cycles / f[ids],
             signal=signal,
             harmonics=harmonics,
             bandwidth_hz=bandwidth_hz,
+            mode_rtol=mode_rtol,
         )
         for i, r in zip(circuits * len(f) + ids, measured, strict=True):
             results[i] = r
-    return DistortionBatch(results, (len(f),) if one else (len(loops), len(f)))
+    return DistortionBatch(results, (len(f),) if one else (len(branches), len(f)))

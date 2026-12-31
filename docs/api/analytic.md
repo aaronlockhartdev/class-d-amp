@@ -35,7 +35,7 @@ Attraction is local to this solution. It is not a guarantee that the loop will s
     options:
       merge_init_into_class: false
 
-`count` is an integer array with the same shape as the batch. `rejected` has the same shape and counts grid samples and candidate roots discarded because the periodic equations were numerically unusable there. Lightly damped resonances cause some; a rejection never affects other cells. If it is nonzero and an expected mode is missing, narrow the band or add realistic damping. Pass `[loop]` to see it for one circuit. Cells hold tuples, not a padded mode axis. A tuple index is **not** a branch identifier.
+`count` is an integer array with the same shape as the batch. `rejected` has the same shape and counts grid samples and candidate roots discarded because the periodic equations were numerically unusable there. Lightly damped resonances cause some; a rejection never affects other cells. If it is nonzero and an expected mode is missing, narrow the band or add realistic damping. Pass `[loop]` to see it for one circuit. Cells hold tuples, not a padded mode axis. A tuple index is **not** a branch identifier. Collect the chosen cycles in a [Branch](measurements.md) to describe one mode over duty.
 
 ```python
 from socd.sim import Analytic, Loop

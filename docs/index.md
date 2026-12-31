@@ -26,7 +26,8 @@ For CUDA, use `uv sync --locked --extra cuda` and `uv run --extra cuda python` o
 The following one-state circuit obeys `x′ = 100000 (bridge − x)`. Its comparator sees `x − drive`. The second output measures `x`. A negative comparator error requests +1, applied one microsecond later.
 
 ```python
-from socd.analysis import check_mode, measure_thd
+import numpy as np
+from socd.analysis import Branch, check_mode, measure_thd
 from socd.sim import Analytic, Loop, Status, Switching, Tone
 
 amp = Loop.from_ports(
@@ -36,23 +37,22 @@ amp = Loop.from_ports(
     D=[[0, -1], [0, 0]],
     delay=1e-6,
 )
-idle, = Analytic().solve(amp)  # this circuit has one detected idle mode
-assert idle.stable
-print(round(idle.frequency_hz))  # 261913
+sweep = Analytic().solve(amp, np.linspace(.2, .8, 17))
+branch = Branch(c for (c,) in sweep)  # this circuit has one detected mode per duty
+print(round(branch.idle.frequency_hz))  # 261913
 
-trace = Switching().run(amp, .006, initial=idle, tones=[Tone(1000, .08)])
+trace = Switching().run(amp, .006, initial=branch.idle, tones=[Tone(1000, .08)])
 assert trace.status is Status.OK
-band = (200_000, 300_000)
-mode = check_mode(trace, band, start_s=.002)
-assert mode.in_band
+mode = check_mode(trace, branch, start_s=.002)
+assert mode.on_branch
 
-result = measure_thd(trace, band, start_s=.002)
+result = measure_thd(trace, branch, start_s=.002)
 if not result.valid:
     raise RuntimeError(result.reason)
 print(result.signal, result.db)
 ```
 
-The **band** checks the switching frequency, not the audio spectrum. The last four milliseconds contain four complete input periods. The measurement uses the output port, so the filter matters. To compare with an analytic prediction, use `signal="bridge"` instead.
+The **branch** says which switching mode you expect: a frequency for every duty. Each simulated cycle is compared with it, so a run that fell into another mode is rejected instead of measured. The last four milliseconds contain four complete input periods. The measurement uses the output port, so the filter matters. To compare with an analytic prediction, use `signal="bridge"` instead.
 
 ## Where to go next
 

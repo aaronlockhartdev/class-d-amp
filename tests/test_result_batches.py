@@ -4,6 +4,7 @@ import numpy as np
 from reference_loops import NCORE, fixture_loop, reconstructed
 
 from socd.analysis import (
+    Branch,
     Distortion,
     DistortionBatch,
     DistortionModel,
@@ -32,10 +33,10 @@ class BatchResults(unittest.TestCase):
         cls.loop = Loop.from_ports(
             [[-2e6, 0], [1e6, -1e6]], [[2e6, 0], [0, 0]], [[0, 1], [0, 0]], [[0, -1], [1, 0]], delay=300e-9
         )
-        cls.band = (250e3, 550e3)
         cls.duties = np.linspace(0.2, 0.8, 17)
         cls.cycles = [c for (c,) in Analytic().solve(cls.loop, cls.duties)]
-        cls.model = DistortionModel(cls.cycles)
+        cls.branch = Branch(cls.cycles)
+        cls.model = DistortionModel(cls.branch)
         cls.traces = Switching().run(
             [cls.loop] * 2,
             0.006,
@@ -78,21 +79,21 @@ class BatchResults(unittest.TestCase):
         )
         failed = Switching(max_events=1).run(self.loop, 0.001, tones=[Tone(1000, 0.25)])
         rows = [traces[0], failed]
-        modes = check_mode(rows, self.band)
+        modes = check_mode(rows, self.branch)
         self.assertIsInstance(modes, ModeCheckBatch)
         self.assertIsInstance(modes[1], ModeCheck)
         self.assertTrue(np.isnan(modes.median_frequency_hz[1]))
         self.assertIsNone(modes[1].median_frequency_hz)
-        result = measure_thd(rows, self.band, signal="bridge")
+        result = measure_thd(rows, self.branch, signal="bridge")
         np.testing.assert_array_equal(result.valid, [True, False])
-        np.testing.assert_array_equal(result.mode.in_band, modes.in_band)
+        np.testing.assert_array_equal(result.mode.on_branch, modes.on_branch)
         self.assertIs(result[1].status, Status.EVENT_LIMIT)
         self.assertTrue(np.isnan(result.db[1]))
         self.assertEqual(result[1].reason, "incomplete")
 
     def test_drive_prediction_and_variable_harmonics(self):
         predicted = self.model.predict_thd([1000, 5000], drive=0.25, bandwidth_hz=22000)
-        measured = measure_thd(self.traces, self.band, signal="bridge", start_s=0.002, bandwidth_hz=22000)
+        measured = measure_thd(self.traces, self.branch, signal="bridge", start_s=0.002, bandwidth_hz=22000)
         self.assertEqual((predicted.method, measured.method), ("predicted", "measured"))
         for results in (predicted, measured):
             self.assertIsInstance(results, DistortionBatch)
@@ -126,7 +127,7 @@ class BatchResults(unittest.TestCase):
             delay=300e-9,
         )
         cycles = [c for (c,) in Analytic().solve(loop, self.duties)]
-        model = DistortionModel(cycles)
+        model = DistortionModel(Branch(cycles))
         frequencies = [[19000, 20000], [18000, 19000]]
         estimates = model.predict_imd(frequencies, drive=[0.2, 0.2], bandwidth_hz=22000)
         traces = Switching().run(
@@ -135,7 +136,7 @@ class BatchResults(unittest.TestCase):
             initial=[cycles[8]] * 2,
             tones_by_row=[[Tone(f, 0.2) for f in pair] for pair in frequencies],
         )
-        actual = measure_imd(traces, self.band, start_s=0.002, signal="bridge", bandwidth_hz=22000)
+        actual = measure_imd(traces, model.branch, start_s=0.002, signal="bridge", bandwidth_hz=22000)
         np.testing.assert_allclose(estimates.amplitudes[:, :2], actual.amplitudes[:, :2], atol=2e-6)
         np.testing.assert_allclose(estimates.db, actual.db, atol=0.1)
         np.testing.assert_array_equal(estimates[1].products, [[-1, 1], [2, -1], [-1, 2]])

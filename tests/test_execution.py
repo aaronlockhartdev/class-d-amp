@@ -5,6 +5,7 @@ from threading import Event
 from unittest.mock import patch
 
 import numpy as np
+from reference_loops import branch
 
 from socd.analysis import measure_thd
 from socd.execution import Batch, Scheduler
@@ -138,7 +139,10 @@ class SchedulerTests(unittest.TestCase):
                     "duration": 0.003,
                     "tones_by_row": [(Tone(1e3 * (i % 3 + 1), 0.1),) for i in range(len(loops))],
                     "analyze": partial(
-                        measure_thd, frequency_range_hz=(2e5, 3e5), start_s=0.001, signal="bridge"
+                        measure_thd,
+                        branch=[branch(self.amp), branch(self.loop)],
+                        start_s=0.001,
+                        signal="bridge",
                     ),
                 },
             ),
@@ -171,7 +175,9 @@ class SchedulerTests(unittest.TestCase):
                 loops,
                 duration=0.003,
                 tones_by_row=[(Tone(1000, 0.02 * (i + 1)),) for i in range(len(loops))],
-                analyze=partial(measure_thd, frequency_range_hz=(2e5, 3e5), start_s=0.001, signal="bridge"),
+                analyze=partial(
+                    measure_thd, branch=[branch(self.amp), branch(self.loop)], start_s=0.001, signal="bridge"
+                ),
             ),
         ]
         scheduler = Scheduler(["cpu", "cuda:0"])

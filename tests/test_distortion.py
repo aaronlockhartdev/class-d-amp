@@ -2,10 +2,11 @@ import unittest
 from dataclasses import replace
 
 import numpy as np
-from reference_loops import AES_FIRST, AES_SECOND, NCORE, fixture_loop, reconstructed
+from reference_loops import AES_FIRST, AES_SECOND, NCORE, branch, fixture_loop, reconstructed
 from scipy.integrate import quad_vec
 
 from socd.analysis import (
+    Branch,
     DistortionModel,
     ModeStatus,
     measure_imd,
@@ -86,8 +87,8 @@ class DistortionTests(unittest.TestCase):
         )
         cls.duties = np.linspace(0.2, 0.8, 17)
         cls.cycles = [c for (c,) in Analytic().solve(cls.loop, cls.duties)]
-        cls.model = DistortionModel(cls.cycles)
-        cls.band = (250e3, 550e3)
+        cls.branch = Branch(cls.cycles)
+        cls.model = DistortionModel(cls.branch)
         cls.single = Switching().run(cls.loop, 0.006, initial=cls.cycles[8], tones=[Tone(1000, 0.32783002)])
 
     def test_coherent_measurement_and_archived_two_pole_reference(self):
@@ -106,8 +107,8 @@ class DistortionTests(unittest.TestCase):
         ):
             self.assertAlmostEqual(predicted.db, estimate, delta=0.01)
             for start in (0.002, 0.004):
-                r = metric(trace, self.band, start_s=start, bandwidth_hz=22000)
-                self.assertTrue(r.valid and r.mode.in_band)
+                r = metric(trace, self.branch, start_s=start, bandwidth_hz=22000)
+                self.assertTrue(r.valid and r.mode.on_branch)
                 np.testing.assert_array_equal(predicted.frequencies_hz, r.frequencies_hz)
                 self.assertAlmostEqual(r.db, observed, delta=0.01)
         np.testing.assert_array_equal(r.frequencies_hz, [19000, 20000, 1000, 18000, 21000])
@@ -115,7 +116,7 @@ class DistortionTests(unittest.TestCase):
 
     def test_prediction_consistent_across_realizations_and_grid_refinement(self):
         zpk = Loop.from_zpk([], [-2e6, -1e6], 2e12, delay=300e-9)
-        refined = DistortionModel(c for (c,) in Analytic().solve(zpk, np.linspace(0.2, 0.8, 33)))
+        refined = DistortionModel(branch(zpk, np.linspace(0.2, 0.8, 33)))
         self.assertAlmostEqual(
             self.model.predict_thd(1000, modulation=0.25).db,
             refined.predict_thd(1000, modulation=0.25).db,
@@ -126,47 +127,45 @@ class DistortionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.model.predict_imd([1000, 2000], modulation=[0.1, 0.1])
         with self.assertRaises(ValueError):
-            DistortionModel(self.cycles[9:])
+            DistortionModel(Branch(self.cycles[9:]))
 
     def test_ncore_high_branch_matches_archived_slew_prediction(self):
         loop = fixture_loop(*reconstructed(NCORE))
-        sweeps = Analytic().solve(loop, self.duties)
-        model = DistortionModel(next(c for c in row if c.frequency_hz > 350e3) for row in sweeps)
+        model = DistortionModel(branch(loop, above_hz=350e3))
         estimate = model.predict_imd([19000, 20000], modulation=[0.2, 0.2], bandwidth_hz=22000)
         self.assertAlmostEqual(estimate.db, -111.13, delta=0.01)
 
     def test_independent_frequency_sweep_preserves_order_and_failures(self):
         f = [1500.0, 6100.0, 1000.0, 1500.0]
-        results = thd_sweep(self.loop, f, 0.2, self.band, settle_s=0.001, initial=self.cycles[8])
+        results = thd_sweep(self.branch, f, 0.2, settle_s=0.001)
         self.assertTrue(all(x.valid for x in results))
         self.assertEqual([x.frequencies_hz[0] for x in results], f)
         self.assertEqual(results[0].db, results[-1].db)
-        partial = thd_sweep(self.loop, f, 0.2, self.band, settle_s=0.001, switching=Switching(max_events=1))
+        partial = thd_sweep(self.branch, f, 0.2, settle_s=0.001, switching=Switching(max_events=1))
         self.assertTrue(all(not x.valid and x.status == Status.EVENT_LIMIT for x in partial))
 
     def test_prediction_tracks_switching_on_reference_loops(self):
         for params in (AES_FIRST, AES_SECOND):
             loop = fixture_loop(*reconstructed(params))
-            points = [c for (c,) in Analytic().solve(loop, np.linspace(0.12, 0.88, 33))]
-            model = DistortionModel(points)
-            band = (0.7 * model.min_frequency_hz, 1.3 * points[16].frequency_hz)
+            expected = branch(loop, np.linspace(0.12, 0.88, 33))
+            model = DistortionModel(expected)
             f = np.array([1000.0, 6000.0, 15000.0])
             for modulation in (0.05, 0.6):
                 drive = modulation * abs(loop.response(f) + model._k)
                 estimate = model.predict_thd(f, drive=drive, harmonics=3)
                 for i in range(len(f)):
                     end = 0.002 + 4 / f[i]
-                    trace = Switching().run(loop, end, initial=points[16], tones=[Tone(f[i], drive[i])])
-                    actual = measure_thd(trace, band, start_s=0.002, signal="bridge", harmonics=3)
+                    trace = Switching().run(loop, end, initial=expected.idle, tones=[Tone(f[i], drive[i])])
+                    actual = measure_thd(trace, expected, start_s=0.002, signal="bridge", harmonics=3)
                     self.assertAlmostEqual(estimate.db[i], actual.db, delta=0.1)
 
     def test_requests_are_checked_before_results(self):
         failed = replace(self.single, status=Status.EVENT_LIMIT)
         with self.assertRaises(ValueError):
-            measure_thd(failed, self.band, signal="nonsense")
+            measure_thd(failed, self.branch, signal="nonsense")
         zpk = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
         with self.assertRaises(ValueError):
-            measure_thd(Switching(max_events=3).run(zpk, 0.001, tones=[Tone(1000, 0.1)]), self.band)
+            measure_thd(Switching(max_events=3).run(zpk, 0.001, tones=[Tone(1000, 0.1)]), branch(zpk))
         # Inclusive limits, although 148.5 / 29.7 rounds to just below 5.
         self.assertEqual(len(self.model.predict_thd(29.7, drive=0.1, bandwidth_hz=148.5).amplitudes), 5)
         high = 1037.0
@@ -180,11 +179,13 @@ class DistortionTests(unittest.TestCase):
             (replace(self.single, status=Status.EVENT_LIMIT), 0, "incomplete"),
             (replace(self.single, numerically_uncertain=True), 0.002, "numerically_uncertain"),
         ):
-            r = measure_thd(trace, self.band, start_s=start)
+            r = measure_thd(trace, self.branch, start_s=start)
             self.assertFalse(r.valid)
             self.assertTrue(np.isnan(r.ratio))
             self.assertEqual(r.reason, reason)
-        bad = measure_thd(self.single, (10e3, 30e3))
-        self.assertIs(bad.mode.status, ModeStatus.OUT_OF_BAND)
+        wrong = Branch(replace(c, frequency_hz=c.frequency_hz / 20) for c in self.cycles)
+        bad = measure_thd(self.single, wrong)
+        self.assertIs(bad.mode.status, ModeStatus.OFF_BRANCH)
+        self.assertEqual(bad.reason, "mode")
         self.assertFalse(bad.valid)
-        self.assertTrue(measure_thd(replace(self.single, sensitivity_gain=1e9), self.band).valid)
+        self.assertTrue(measure_thd(replace(self.single, sensitivity_gain=1e9), self.branch).valid)

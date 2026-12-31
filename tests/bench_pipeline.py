@@ -5,10 +5,11 @@ from statistics import median
 from time import perf_counter
 
 import numpy as np
+from reference_loops import branch
 
 from socd.analysis import DistortionModel, check_mode, measure_thd
 from socd.execution import Scheduler
-from socd.sim import Analytic, Loop, Switching, Tone
+from socd.sim import Loop, Switching, Tone
 
 
 def elapsed(fn):
@@ -23,9 +24,9 @@ def elapsed(fn):
 
 def compare(amp, count):
     loops = [amp] * count
-    band = (2e5, 3e5)
+    expected = branch(amp)
     opts = {"duration": 0.003, "tones_by_row": [(Tone(1000, 0.01 + i * 0.0001),) for i in range(count)]}
-    score = partial(measure_thd, frequency_range_hz=band, start_s=0.001, signal="bridge")
+    score = partial(measure_thd, branch=expected, start_s=0.001, signal="bridge")
     reference = None
     for device in ("cpu", "cuda:0"):
         run = partial(Switching(backend=device).run, loops, **opts)
@@ -38,7 +39,7 @@ def compare(amp, count):
             np.testing.assert_allclose(result.amplitudes, reference, atol=1e-10)
         timings = {
             "simulate": elapsed(run),
-            "mode": elapsed(partial(check_mode, rows, band)),
+            "mode": elapsed(partial(check_mode, rows, expected)),
             "bridge": elapsed(partial(score, rows)),
             "output": elapsed(partial(score, rows, signal="output")),
             "simulate+bridge": elapsed(lambda run=run: score(run())),
@@ -54,7 +55,7 @@ def compare(amp, count):
 
 if __name__ == "__main__":
     amp = Loop.from_ports([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6)
-    model = DistortionModel(c for (c,) in Analytic().solve(amp, np.linspace(0.2, 0.8, 17)))
+    model = DistortionModel(branch(amp))
     print(
         "Median milliseconds; predict 256:",
         elapsed(lambda: model.predict_thd(1000, drive=np.linspace(0.04, 0.2, 256))),

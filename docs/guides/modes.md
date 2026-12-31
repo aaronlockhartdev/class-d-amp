@@ -25,17 +25,20 @@ Unpacking one value is an assertion about this example, not a branch selector. F
 ## Compare startup and a seeded run
 
 ```python
-from socd.analysis import check_mode
+import numpy as np
+from socd.analysis import Branch, check_mode
 
+# One mode per duty here. With several, pick the cycle of one mode at each duty yourself.
+branch = Branch(c for (c,) in solver.solve(loop, np.linspace(.2, .8, 13)))
 sim = Switching()
 runs = sim.run([loop, loop], .001, initial=[None, idle])
 assert (runs.status == Status.OK).all()
-checks = check_mode(runs, (200_000, 300_000), start_s=.0002)
-assert checks.in_band.all()
-print(checks.median_frequency_hz)
+checks = check_mode(runs, branch, start_s=.0002)
+assert checks.on_branch.all()
+print(checks.median_frequency_hz, checks.max_deviation)
 ```
 
-A frequency check cannot distinguish two nearby modes inside the same band. Inspect the sequence of periods and duties when that distinction matters. Try several seeds and repeat with tighter tolerances when `sensitive` or `numerically_uncertain` is set.
+Each cycle is compared with the branch frequency at that cycle's own duty. Modes closer together than `mode_rtol` still need a tighter tolerance or an inspection of the periods and duties. Agreement of the settled cycles does not prove that the orbit is stable. Try several seeds and repeat with tighter tolerances when `sensitive` or `numerically_uncertain` is set.
 
 ## Apply a step and resume
 
