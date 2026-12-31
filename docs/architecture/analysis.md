@@ -39,9 +39,9 @@ Combine sidebands with the normalized five-term taper `[1/6, −2/3, 1, −2/3, 
 D(s) = loop.response(f) + k + L1 s + L2 s² + L3 s³
 ```
 
-For target modulation the fundamental sine phasors are specified. For external drive, first compute the undelayed drive-to-comparator transfer with the appropriate negative sign. Iterate `M = (target − residual_fundamentals) / D` in complex arithmetic; using magnitudes alone would lose relative phase for two tones. Stop within 1e−10 relative change or reject after 20 iterations. Do not extrapolate outside the characterized range.
+For target modulation the fundamental sine phasors are specified. For external drive, first compute the undelayed drive-to-comparator transfer with the appropriate negative sign. Iterate `M = (target − residual) / D` in complex arithmetic over the carriers **and** the products, with a zero target for the products. Every odd product through fifth order takes part even when it is not reported, because products modulate the bridge themselves and shift one another. Ignoring that costs 0.5 dB at −40 dB distortion; with it, the reference loops agree with switching within 0.06 dB from −40 to −159 dB. Even products vanish by symmetry. Stop within 1e−10 relative change of the carriers and 1e−7 of the products, or reject after 40 iterations. Do not extrapolate outside the characterized range.
 
-Group evaluations by FFT length and line count. A compiled pass evaluates all seven cubic contributions, and a batched real FFT projects the residual. Only unconverged rows continue. Reuse the complex loop response at repeated frequencies and divide each selected product by its own denominator. This FFT samples a smooth slow envelope, not switching edges.
+Group evaluations by FFT length and line count. Lines are integer multiples of one base, so sines come from a single table without rounding of the phase. A compiled pass evaluates all seven cubic contributions, and a batched real FFT projects the residual. Only unconverged rows continue. Reuse the complex loop response at repeated frequencies and divide each selected product by its own denominator. This FFT samples a smooth slow envelope, not switching edges.
 
 ### Slew terms
 
@@ -60,7 +60,7 @@ in the column order of `_slew.coefficients`. The coefficients follow from the lo
 
 At first order, write `D(Y) = Σ sin(β) Im Y` and `C(Y) = Σ cos(β) Re Y` over harmonics with `β = nπ(1+m)/2`, `H` for the delayed feedback and `S = in A H'`. Frozen edge equality gives `dω/dm = −2 D(A' H)/D(S)`. A moving harmonic adds `T = A' H' + in A H'' (dω/dm)/2` per unit `m'`, and `K1 = C(T − S D(T)/D(S))`. Phase curvature contributes `τ²` already at first order, hence derivatives through six at third order.
 
-The carrier sum is tapered with a cutoff at harmonic 64. The parts linear at idle (`K1(0)`, `K2(0)`, `K4(0)`) move to the denominator as `L1`, `L2`, `L3`, so they generate no spurious products. Distortion products do not feed back into the modulation waveform.
+The carrier sum is tapered with a cutoff at harmonic 64. The parts linear at idle (`K1(0)`, `K2(0)`, `K4(0)`) move to the denominator as `L1`, `L2`, `L3`, so they generate no spurious products.
 
 The need to follow the local switching period is not specific to this derivation: [Cox et al.](https://academic.oup.com/imamat/article-abstract/82/2/355/2739337) use a warped time variable for the same reason in their perturbation analysis of a hysteretic self-oscillating amplifier. Expect the expansion to fail near branch changes, sharp resonances and clipping. `tests/test_distortion.py` compares it with switching simulation on the reference loops.
 

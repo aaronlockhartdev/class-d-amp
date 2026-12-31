@@ -31,7 +31,7 @@ trace = sim.run(amp, .006, initial=idle, tones=[Tone(1000, .25)])
 obs = measure_thd(trace, branch, start_s=.002, signal="bridge")
 assert pred.valid and obs.valid
 print(pred.amplitudes[0], obs.amplitudes[0])  # about 0.1911, not 0.25
-print(pred.db, obs.db)  # about -62.65 and -62.61
+print(pred.db, obs.db)  # both about -62.61
 ```
 
 Use `modulation=.25` instead to request a bridge fundamental of 0.25. That is a different experiment. The predictor estimates the bridge only. For actual filtered voltage, measure `signal="output"` on a circuit built with `Loop.from_ports`.
@@ -56,7 +56,7 @@ The common period is 1 ms. A 4 ms window contains four periods. A 4.1 ms window 
 ## Check convergence
 
 1. Repeat the measurement with more settling time and the same coherent window. Then increase the number of complete periods. Compare the individual products as well as the ratio.
-2. Refine the duty grid and repeat the analytic calculation. The interpolation error can dominate very small products.
+2. Refine the duty grid and repeat the analytic calculation. The interpolation error can dominate very small products: at −159 dB a 17-point sweep was 0.2 dB off, a 33-point one 0.01 dB.
 3. Inspect `measured.mode`, `measured.sensitive` and the trace diagnostics. A predicted value does not establish that the simulated amplifier stayed on the selected branch.
 
 For automated sweeps, mask invalid rows before ranking. An invalid result has a reason and a NaN ratio; zero distortion has a valid ratio of zero and a level of negative infinity. See the [reference](../api/distortion.md) for rejection reasons.

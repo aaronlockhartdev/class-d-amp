@@ -95,17 +95,17 @@ class DistortionTests(unittest.TestCase):
         pair = Switching().run(
             self.loop, 0.006, initial=self.cycles[8], tones=[Tone(19000, 0.25948633), Tone(20000, 0.2591888)]
         )
-        for trace, metric, predicted, estimate, observed in (
-            (self.single, measure_thd, self.model.predict_thd(1000, modulation=0.25), -57.77, -57.63),
+        drive = [0.25948633, 0.2591888]
+        for trace, metric, predicted, observed in (
+            (self.single, measure_thd, self.model.predict_thd(1000, drive=0.32783002), -57.63),
             (
                 pair,
                 measure_imd,
-                self.model.predict_imd([19000, 20000], modulation=[0.2, 0.2], bandwidth_hz=22000),
-                -51.55,
+                self.model.predict_imd([19000, 20000], drive=drive, bandwidth_hz=22000),
                 -51.19,
             ),
         ):
-            self.assertAlmostEqual(predicted.db, estimate, delta=0.01)
+            self.assertAlmostEqual(predicted.db, observed, delta=0.01)
             for start in (0.002, 0.004):
                 r = metric(trace, self.branch, start_s=start, bandwidth_hz=22000)
                 self.assertTrue(r.valid and r.mode.on_branch)
@@ -158,6 +158,20 @@ class DistortionTests(unittest.TestCase):
                     trace = Switching().run(loop, end, initial=expected.idle, tones=[Tone(f[i], drive[i])])
                     actual = measure_thd(trace, expected, start_s=0.002, signal="bridge", harmonics=3)
                     self.assertAlmostEqual(estimate.db[i], actual.db, delta=0.1)
+
+    def test_products_shift_one_another_at_high_distortion(self):
+        # Treating each product alone is off by half a decibel here.
+        for f in (1000.0, 6000.0):
+            drive = 0.55 * abs(self.loop.response(f) + self.model._k)
+            trace = Switching().run(
+                self.loop, 0.002 + 4 / f, initial=self.branch.idle, tones=[Tone(f, drive)]
+            )
+            actual = measure_thd(trace, self.branch, start_s=0.002, signal="bridge")
+            self.assertGreater(actual.db, -42)
+            for harmonics in (3, 5, 9):  # The reported lines must not change the solution.
+                estimate = self.model.predict_thd(f, drive=drive, harmonics=harmonics)
+                self.assertAlmostEqual(estimate.amplitudes[2], actual.amplitudes[2], delta=2e-6)
+            self.assertAlmostEqual(self.model.predict_thd(f, drive=drive).db, actual.db, delta=0.01)
 
     def test_requests_are_checked_before_results(self):
         failed = replace(self.single, status=Status.EVENT_LIMIT)
