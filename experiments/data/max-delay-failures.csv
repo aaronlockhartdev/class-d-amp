@@ -1,7 +1,0 @@
-family,seed,budget,arm,panel,plant,load,speaker,failed,delay_ns,radius,duty
-current,1477,6144,A,1486,13,4.0,False,unstable;radius_excess,155.12360805177485,1.0038272981411098,0.5
-current,1477,6144,A,1486,14,4.0,False,unstable;radius_excess,155.67597705945417,1.001853620695422,0.08
-current,1477,6144,A,1486,15,4.0,False,unstable;radius_excess,156.1728527534271,1.0054393254789964,0.08
-ideal,1476,6144,A,1486,13,4.0,False,unstable;radius_excess,155.12360805177485,1.0001908962366062,0.08
-ideal,1476,6144,A,1486,14,4.0,False,unstable;radius_excess,155.67597705945417,1.002103761134681,0.08
-ideal,1476,6144,A,1486,15,4.0,False,unstable;radius_excess,156.1728527534271,1.0039323799954922,0.08

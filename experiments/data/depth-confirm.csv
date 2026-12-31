@@ -1,7 +1,0 @@
-family,seed,control_stable,profile_stable,control_misses,profile_misses,control_standard_pass,profile_standard_pass,paired_unseen,median_delta_db,control_worst_paired_db,profile_worst_paired_db
-broad,1463,32,32,6,4,32,32,92,-3.7754,-88.0531,-85.9370
-broad,1464,32,32,5,4,32,32,93,-3.7785,-89.0911,-87.7853
-current,1463,32,32,0,4,32,32,94,-2.9149,-96.2235,-86.4735
-current,1464,32,32,0,4,32,32,94,-2.7989,-97.9580,-91.7418
-ideal,1463,32,30,3,12,32,32,88,-0.5454,-87.4745,-82.5679
-ideal,1464,32,31,2,4,32,32,94,-0.4732,-87.3058,-85.4870

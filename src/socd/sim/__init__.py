@@ -1,30 +1,18 @@
-"""Steady-state, stability and transient analysis of self-oscillating Class-D amplifiers."""
-from ._state_space import Minimality
-from .amplifier import Amplifier, Idle
-from .loop import Loop
-from .results import (
-    Characteristics,
-    Classification,
-    Diagnostics,
-    Distortion,
-    Intermodulation,
-    OperatingPoint,
-    OperatingPoints,
-    Outcome,
-    Recovery,
-    Solutions,
-    SolveStatus,
-    StabilityStatus,
-    Sweep,
-    Transient,
-    TransientState,
-    TransientStatus,
-    Waveform,
-)
-from .settings import SolverOptions
+"""Two simulators for one self-oscillating Class-D circuit."""
+
+from .analytic import Analytic, Cycle, harmonic_error
+from .model import Loop, State, Tone
+from .switching import Status, Switching, Trace, Waveform
 
 __all__ = [
-    "Amplifier", "Characteristics", "Classification", "Diagnostics", "Distortion", "Idle", "Intermodulation", "Loop", "Minimality", "OperatingPoint", "OperatingPoints",
-    "Outcome", "Recovery", "Solutions", "SolveStatus", "SolverOptions", "StabilityStatus", "Sweep", "Transient",
-    "TransientState", "TransientStatus", "Waveform",
+    "Analytic",
+    "Cycle",
+    "Loop",
+    "State",
+    "Status",
+    "Switching",
+    "Tone",
+    "Trace",
+    "Waveform",
+    "harmonic_error",
 ]

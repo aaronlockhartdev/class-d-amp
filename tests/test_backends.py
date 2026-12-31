@@ -1,56 +1,94 @@
-import sys
+"""Set SOCD_TEST_CUDA=1 for parity tests on an NVIDIA GPU."""
+
+import os
 import unittest
-from unittest.mock import Mock, patch
 
 import numpy as np
-from test_simulator import LOOP
+from reference_loops import NCORE, fixture_loop, reconstructed
 
-from socd.sim import SolverOptions
-from socd.sim._backends import BACKENDS, cpu
-from socd.sim._backends.cpu.frequency import frequency_metrics
-from socd.sim._backends.cpu.harmonics import _edge_grid
-from socd.sim._backends.cpu.scan import _prepare
+from socd.sim import Analytic, Loop, State, Status, Switching, Tone
 
 
-class BackendTests(unittest.TestCase):
-    def test_shared_scan_and_stability(self):
-        with self.assertRaisesRegex(ValueError, "unknown backend"):
-            SolverOptions(backend="missing")
+def circuits():
+    return [
+        Loop.from_zpk([], [-1e5], 1e5, delay=1e-6),
+        Loop.from_ports([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6),
+        fixture_loop(*reconstructed(NCORE)),
+        Loop([[0]], [1e6], [1], -1),
+        Loop.from_zpk([], [-2e5], 2e5, delay=1.1e-6),
+    ]
 
-        backend = Mock(wraps=cpu)
-        with patch.dict(BACKENDS, probe="probe_backend"), patch.dict(sys.modules, probe_backend=backend):
-            settings = SolverOptions(backend="probe", frequency_points=64, harmonics=40)
-            LOOP.solve([.4, .5, .6], options=settings)
-            result = LOOP.characterize((.4, .6), mode="screen", options=settings)
-            self.assertEqual(len(result.branches), 1)
-            self.assertEqual(backend.scan.call_count, 2)
-            self.assertEqual(backend.stability_arrays.call_count, 2)
-            backend.frequency_metrics.assert_called_once()
-            for call in backend.scan.call_args_list + backend.stability_arrays.call_args_list:
-                self.assertTrue((call.args[1] <= .5).all())
-            np.testing.assert_array_equal(backend.scan.call_args_list[0].args[1], [.4, .5])
-            self.assertEqual(backend.frequency_metrics.call_args.args[3].item(), result.diagnostics.evaluations)
 
-    def test_delayed_direct_term_in_grid(self):
-        # Signed path 1 - 1e6/s, with a direct jump at the delayed edge.
-        grid = np.array([100e3, 300e3, 500e3, 700e3])
-        duties, delay = np.array([.3, .4, .5, .6, .7]), 1e-6
-        args = _prepare(np.array([1e6, -1.], complex), np.array([0., 1.], complex), delay, grid, np.empty(0), 100, 1e-10)
-        n = np.arange(1, 101)
-        weights = (1 - np.cos(2 * np.pi * duties[:, None] * n)) / n
-        edge = _edge_grid(args[6], weights, args[3], grid, delay, duties)
-        s = 2j * np.pi * grid[:, None] * n
-        dynamic = -1e6 / s * np.exp(-delay * s)
-        # Left limits, including coincident edges. Exercise both the unrolled tile and its tail.
-        shift = np.array([.1, .3, .5, .7])
-        jump = 2. * ((1 - duties[:, None] <= shift + 1e-12).astype(float) - (shift < duties[:, None]))
-        expected = np.einsum("fh,dh->df", dynamic.imag, weights) + np.pi / 4 * jump
-        np.testing.assert_allclose(edge, expected, atol=1e-12)
+class BatchTests(unittest.TestCase):
+    def test_cpu_batch_shape_seeds_and_order(self):
+        loops = circuits()
+        sweeps = Analytic().batch(loops, [0.3, 0.5])
+        seeds = [sweep[1][-1] for sweep in sweeps]
+        traces = Switching().batch(loops, 40e-6, initial=seeds)
+        for loop, sweep, seed, trace in zip(loops, sweeps, seeds, traces, strict=True):
+            self.assertEqual(len(sweep), 2)
+            self.assertIs(seed.state.loop, loop)
+            self.assertIs(trace.status, Status.OK)
+            np.testing.assert_allclose(trace.frequency_hz, seed.frequency_hz)
+        with self.assertRaises(ValueError):
+            Switching().batch(loops, 0.001, initial=seeds[:-1])
 
-    def test_margin_prefilter_keeps_only_in_band_crossover(self):
-        pole = 2 * np.pi * 1000
-        circuits = (np.array([[pole]]), np.array([[-pole, 1.]]), np.array([0.]))
-        f = np.array([[3000., 5000.]])
-        _, _, crossover, _ = frequency_metrics(circuits, f, np.full_like(f, 2.), [2], (20, 1000))
-        self.assertTrue(np.isnan(crossover[0, 0]))
-        self.assertAlmostEqual(crossover[0, 1], np.sqrt(3) * 1000)
+    def test_no_implicit_fallback(self):
+        loop = circuits()[0]
+        for name in ["auto", "unknown"]:
+            with self.assertRaises(ValueError):
+                Analytic(backend=name).solve(loop)
+            with self.assertRaises(ValueError):
+                Switching(backend=name).run(loop, 0.001)
+
+
+@unittest.skipUnless(os.getenv("SOCD_TEST_CUDA") == "1", "requires CUDA hardware")
+class CudaTests(unittest.TestCase):
+    def test_analytic_parity(self):
+        loops = circuits()
+        duties = [0.3, 0.5, 0.7]
+        cpu = Analytic(frequency_points=48).batch(loops, duties)
+        gpu = Analytic(backend="cuda", frequency_points=48).batch(loops, duties)
+        for a, b in zip(cpu, gpu, strict=True):
+            for left, right in zip(a, b, strict=True):
+                for p, q in zip(left, right, strict=True):
+                    np.testing.assert_allclose(p.frequency_hz, q.frequency_hz, rtol=1e-9)
+                    np.testing.assert_allclose(p.dc_gain, q.dc_gain, rtol=1e-7)
+                    self.assertEqual(p.stable, q.stable)
+                    self.assertEqual(p.state is None, q.state is None)
+        with self.assertRaises(NotImplementedError):
+            Analytic(backend="cuda").solve(Loop([[0, 1], [0, 0]], [0, 1], [1, 0]))
+
+    def test_cuda_grid_boundaries_and_hidden_modes(self):
+        integrator = Loop([[0]], [1e6], [1], -1)
+        for band in ((250e3, 400e3), (1e5, 250e3)):
+            (point,) = Analytic(backend="cuda", frequency_range_hz=band).solve(integrator)
+            self.assertAlmostEqual(point.frequency_hz, 250e3)
+        hidden = Loop(np.diag([-1e5, 1e6]), [1e5, 0], [1, 0], delay=1e-6)
+        (point,) = Analytic(backend="cuda").solve(hidden)
+        self.assertFalse(point.stable)
+        self.assertAlmostEqual(point.frequency_hz, 261913.352888, places=5)
+
+    def test_event_parity(self):
+        loops = circuits()
+        tones = (Tone(1000, 0.08), Tone(3000, 0.05, 0.2))
+        for args in ({}, {"drive": [(0, 0.1), (14e-6, -0.1)], "tones": tones}):
+            cpu = Switching().batch(loops, 40e-6, **args)
+            gpu = Switching(backend="cuda").batch(loops, 40e-6, **args)
+            for a, b in zip(cpu, gpu, strict=True):
+                self.assertIs(a.status, Status.OK)
+                self.assertIs(b.status, Status.OK)
+                np.testing.assert_allclose(a.comparator_times_s, b.comparator_times_s, atol=1e-12, rtol=0)
+                np.testing.assert_allclose(a.final_state.x, b.final_state.x, atol=1e-8)
+                np.testing.assert_allclose(a.sample(2e6).feedback, b.sample(2e6).feedback, atol=1e-8)
+
+    def test_limits_restart_and_buffer_growth(self):
+        loop = circuits()[0]
+        solver = Switching(backend="cuda", max_events=600)
+        trace = solver.run(loop, 0.002)
+        self.assertIs(trace.status, Status.EVENT_LIMIT)
+        self.assertEqual(trace.comparator_times_s.size, 600)
+        seed = State(loop, np.zeros(1), drive=2.0, pending_s=np.array([1e-7, 2e-7]))
+        first, second = solver.batch([loop, loop], 5e-6, initial=[seed, None])
+        np.testing.assert_array_equal(first.switching_times_s, seed.pending_s)
+        self.assertGreater(second.comparator_times_s.size, 0)

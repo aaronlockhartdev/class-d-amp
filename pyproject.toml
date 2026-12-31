@@ -1,31 +1,16 @@
 [project]
 name = "socd"
-version = "0.1.0"
-description = "Simulation and optimization of self-oscillating Class-D amplifiers"
+version = "0.2.0"
+description = "Analytic and switching simulation of self-oscillating Class-D amplifiers"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
-dependencies = [
-    "numpy>=2.2.6",
-    "numba>=0.61.2",
-    "scipy>=1.15",
-    "rich>=13.9",
-]
-
-[project.scripts]
-socd = "socd.cli:main"
+dependencies = ["numpy>=2.2.6", "numba>=0.61.2", "scipy>=1.15"]
 
 [project.optional-dependencies]
-opt = ["cma>=4.4,<5", "moocore>=0.3,<0.4", "pymoo>=0.6.2,<0.7"]
-plot = ["matplotlib>=3.9"]
-workbench = ["socd[opt,plot]", "marimo==0.26.1"]
 cuda = [
     "cupy-cuda13x>=14,<15; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "nvidia-cuda-nvrtc>=13,<14; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "nvidia-cuda-runtime>=13,<14; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "numba-cuda[cu13]>=0.30.4,<0.31; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
-
-[dependency-groups]
-docs = ["zensical>=0.1.8,<0.2"]
 
 [build-system]
 requires = ["uv_build>=0.7.12,<0.8.0"]

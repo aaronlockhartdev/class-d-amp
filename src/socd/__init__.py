@@ -1,1 +1,1 @@
-"""Self-oscillating Class-D amplifiers: simulation, optimization and plotting."""
+"""Self-oscillating Class-D amplifier simulation. See socd.sim."""
