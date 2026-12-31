@@ -12,11 +12,10 @@ def _probe(p, c, x, drive, threshold, decision, t):
     # Positive residual means the current comparator decision must change.
     value, tail, dc, slope, curvature = 0., 0., 0., 0., 0.
     for i in range(p.size):
-        # Purely imaginary modes are independent tone generators, not driven by the bridge.
-        u = drive if p[i].real else 0.
+        u = drive[i]
         z = (x[i] - u) * np.exp(p[i] * t)
         value += (c[i] * (x[i] if t == 0 else u + z)).real
-        dc += c[i].real * u
+        dc += (c[i] * u).real
         tail += (c[i] * z).real
         velocity = c[i] * z * p[i]
         slope += velocity.real
@@ -29,7 +28,7 @@ def _probe(p, c, x, drive, threshold, decision, t):
 @njit(cache=True)
 def _departure(p, c, x, drive, decision, limit):
     # At rest, the first nonzero derivative can be higher than first order.
-    terms = c * (x - drive * (p.real != 0)) * decision
+    terms = c * (x - drive) * decision
     for _ in range(2*p.size):
         terms *= p
         derivative = np.sum(terms).real
@@ -73,7 +72,7 @@ def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge):
     f, slope, bound = _probe(p, c, x, drive, threshold, decision, t)
     if not np.isfinite(f + slope + bound):
         return np.nan
-    if p.size == 1 and drive * c[0].real == threshold and f <= 0:
+    if p.size == 1 and (drive[0] * c[0]).real == threshold and f <= 0:
         return np.inf  # Monotone approach to the threshold, never a crossing.
     if on_edge or abs(f) <= 16 * np.finfo(np.float64).eps * np.sum(np.abs(c * x)):
         t = _departure(p, c, x, drive, decision, limit)
@@ -85,7 +84,7 @@ def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge):
     elif f > 0:
         return 0.
 
-    noise = 32 * np.finfo(np.float64).eps * (abs(threshold) + np.sum(np.abs(c) * (1 + np.abs(x))))
+    noise = 32 * np.finfo(np.float64).eps * (abs(threshold) + np.sum(np.abs(c) * (np.abs(drive) + np.abs(x))))
     for _ in range(8192):
         if not np.isfinite(f + slope + bound) or f > 0:
             return np.nan
@@ -297,7 +296,8 @@ def matches_target(events, rises, last, delay, target):
 
 
 @njit(cache=True, nogil=True)
-def run(p, c, direct, delay, x, drive, pending, steps, duration, tol, max_events, target=None):
+def run(p, c, direct, delay, x, drive, pending, steps, duration, tol, max_events, target=None,
+        equilibrium=None, on_edge=False):
     # Specialize on array rank; a dispatcher argument leaves process-local keys in Numba's disk cache.
     if p.ndim == 2:
         # Only the nonzero state couplings recur in every Taylor coefficient.
@@ -315,7 +315,7 @@ def run(p, c, direct, delay, x, drive, pending, steps, duration, tol, max_events
     rises = np.empty((5, x.size), dtype=x.dtype)
     count, events = 0, 0
     confirmed = np.nan
-    t, step, on_edge = 0., 0, False
+    t, step = 0., 0
     status = TransientStatus.OK
     while t < duration:
         bridge = switches[head] if head < len(switches) else np.inf
@@ -324,8 +324,10 @@ def run(p, c, direct, delay, x, drive, pending, steps, duration, tol, max_events
         threshold = steps[step, 1] - direct * drive
         span = deadline - t
         if p.ndim == 1:
-            dt = _first(p, c, x, drive, threshold, decision, span, tol, on_edge)
-            following = _advance(p, x, drive, min(dt, span)) if dt > 0 else x
+            # Tone measurements may include states driven only by the reference.
+            u = drive * (np.ones_like(p) if equilibrium is None else equilibrium)
+            dt = _first(p, c, x, u, threshold, decision, span, tol, on_edge)
+            following = u + (x - u) * np.exp(p * min(dt, span)) if dt > 0 else x
         else:
             dt, following = matrix_segment(p, c, x, drive, steps[step, 2], threshold,
                                            decision, span, tol, on_edge, workspace)
