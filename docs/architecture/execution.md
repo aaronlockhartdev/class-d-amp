@@ -8,7 +8,7 @@ Result batches expose fixed-size numerical columns, not NumPy arrays of Python o
 
 ## Group by numerical work
 
-**CPU.** Independent trajectories use host threads for sufficiently large batches. Analysis normalizes windows once, compiles rising-edge statistics over packed times and distributes interval reductions and boundary replay over worker chunks. Avoid one thread pool per row. Small batches stay serial to limit launch overhead.
+**CPU.** Independent trajectories use host threads from two rows up, in about four chunks per worker so rows with many events do not hold up the rest. Analysis normalizes windows once, compiles rising-edge statistics over packed times and distributes interval reductions and boundary replay over worker chunks. Avoid one thread pool per row.
 
 **CUDA.** Parallelism is across independent trajectories, not dependent events. Group compatible operators, pending queues and control lengths. Specialize common small orders through 16 and use generic scratch above that. Grow event capacity on demand and rerun only capped rows until the requested event limit.
 

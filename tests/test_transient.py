@@ -11,7 +11,7 @@ from reference_loops import (
     reconstructed,
 )
 
-from socd.sim import Analytic, Loop, Status, Switching
+from socd.sim import Analytic, Loop, Status, Switching, Tone
 
 run = Switching().run
 
@@ -99,6 +99,18 @@ class TransientTests(unittest.TestCase):
             self.assertIs(trace.status, Status.OK)
             (point,) = Analytic().solve(loop)
             np.testing.assert_allclose(trace.frequency_hz[-10:], point.frequency_hz, rtol=1e-6)
+
+    def test_equal_input_at_a_cycle_boundary_keeps_the_edge(self):
+        # Rounding of the idle threshold or of sin(pi) is not a changed input.
+        loop = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
+        (idle,) = Analytic().solve(loop)
+        self.assertEqual(idle.state.drive, 0.0)
+        for k in range(-6, 7):
+            seed = replace(idle, frequency_hz=idle.frequency_hz * (1 + k * 1e-15))
+            for args in ({"drive": [(0, 0), (0.0005, 0.1)]}, {"tones": [Tone(1000, 0.1, np.pi)]}):
+                trace = run(loop, 0.001, initial=seed, **args)
+                self.assertIs(trace.status, Status.OK)
+                self.assertGreater(np.diff(trace.comparator_times_s).min(), 1e-7)
 
     def test_ncore_overload_release(self):
         loop = fixture_loop(*reconstructed(NCORE))

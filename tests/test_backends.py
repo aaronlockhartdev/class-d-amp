@@ -75,7 +75,8 @@ class BatchTests(unittest.TestCase):
         def perturb(jobs, rtol):
             batches.append([job.duty for job in jobs])
             for job, row in zip(jobs, roots(jobs, rtol), strict=True):
-                yield [f * 1.01 for f in row] if job.diagonal is not None and job.duty != 0.5 else row
+                hz, bad = row
+                yield ([f * 1.01 for f in hz], bad) if job.diagonal is not None and job.duty != 0.5 else row
 
         with patch.object(_cpu, "roots", perturb):
             actual = Analytic().solve(loop, duties)
@@ -83,6 +84,67 @@ class BatchTests(unittest.TestCase):
         for (p,), (q,) in zip(actual, expected, strict=True):
             self.assertEqual(p.duty, q.duty)
             self.assertAlmostEqual(p.frequency_hz, q.frequency_hz, delta=1e-5)
+
+    def test_unusable_candidates_do_not_abort_other_cells(self):
+        # An unloaded output filter, with and without damping. Its false sign changes used to raise.
+        def lc(load_ohms):
+            l, c = 30e-6, 680e-9
+            return Loop.from_state_space(
+                [[0, -1 / l], [1 / c, -1 / (load_ohms * c)]], [1 / l, 0], [0.1, 0.8], delay=150e-9
+            )
+
+        loops = [circuits()[0], lc(1e6), lc(np.inf), lc(8)]
+        for backend in ["cpu", "cuda"] if os.getenv("SOCD_TEST_CUDA") == "1" else ["cpu"]:
+            rows = Analytic(backend=backend).solve(loops)
+            np.testing.assert_array_equal(rows.count, [1, 1, 0, 1])
+            self.assertEqual(rows.rejected[0], 0)
+            self.assertGreater(rows.rejected[2], 0)
+            np.testing.assert_array_equal(rows[::-1].rejected, rows.rejected[::-1])
+            (mode,) = rows[1]
+            self.assertAlmostEqual(mode.frequency_hz, 35245.6247, delta=1e-3)
+            trace = Switching().run(loops[1], 0.001, initial=mode)
+            np.testing.assert_allclose(trace.frequency_hz, mode.frequency_hz, rtol=1e-9)
+
+    def test_restart_exactly_at_a_decision(self):
+        # The rounded error at such a boundary used to add a zero-width pulse, with status OK.
+        modal = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
+        matrix = Loop.from_state_space([[-1e5, 0], [1e5, -1e5]], [1e5, 0], [0, 1], delay=1e-6)
+        instant = Loop.from_zpk([], [-1e6, -2e6, -3e6], 6e18)
+        rng = np.random.default_rng(5)
+        for backend in ["cpu", "cuda"] if os.getenv("SOCD_TEST_CUDA") == "1" else ["cpu"]:
+            engine = Switching(backend=backend)
+            for loop in (modal, matrix, instant):
+                loops = [loop] * 128
+                tones = [(Tone(f, 0.3, p),) for f, p in rng.uniform([1e3, 0], [2e4, 6], (128, 2))]
+                full = engine.run(loops, 0.001, tones_by_row=tones)
+                cuts = [float(t.comparator_times_s[-3]) for t in full]
+                heads = [
+                    engine.run(m, cut, tones=tone) for m, cut, tone in zip(loops, cuts, tones, strict=True)
+                ]
+                marked = sum(h.final_state.on_edge for h in heads)
+                self.assertGreater(marked, 0)
+                tails = engine.run(loops, 60e-6, initial=[h.final_state for h in heads])
+                for h, tail, cut, tone in zip(heads, tails, cuts, tones, strict=True):
+                    self.assertIs(tail.status, Status.OK)
+                    self.assertGreater(np.diff(tail.comparator_times_s).min(), 1e-9)
+                    self.assertAlmostEqual(
+                        tail.initial_state.tones[0].phase_rad,
+                        (tone[0].phase_rad + 2 * np.pi * tone[0].frequency_hz * cut) % (2 * np.pi),
+                        delta=1e-11,
+                    )
+            # A step at the boundary moves the threshold, so the mark no longer applies.
+            head = next(h for h in heads if h.final_state.on_edge)
+            stepped = engine.run(loop, 20e-6, initial=head.final_state, drive=0.5)
+            self.assertFalse(stepped.initial_state.on_edge)
+
+    def test_threaded_cpu_batches_match_serial(self):
+        loops = circuits() * 15
+        tones = [(Tone(1000 + i, 0.05),) for i in range(len(loops))]
+        serial = Switching(cpu_threads=1).run(loops, 100e-6, tones_by_row=tones)
+        threaded = Switching(cpu_threads=4).run(loops, 100e-6, tones_by_row=tones)
+        for a, b in zip(serial, threaded, strict=True):
+            np.testing.assert_array_equal(a.comparator_times_s, b.comparator_times_s)
+            np.testing.assert_array_equal(a.final_state.x, b.final_state.x)
 
     def test_no_implicit_fallback(self):
         loop = circuits()[0]

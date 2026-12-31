@@ -1,5 +1,7 @@
 # Distortion
 
+These figures describe the **modulator alone**. Dead time, usually the [dominant nonlinearity of a real power stage](https://www.researchgate.net/publication/3380961_Effect_of_dead_time_on_harmonic_distortion_in_class-D_audio_power_amplifiers), device losses and supply variation are not modeled. Use a level such as −130 dB to rank loop designs, not as expected hardware THD.
+
 Import from `socd.analysis`. Use `measure_*` to analyze an existing trajectory and `DistortionModel.predict_*` to estimate bridge distortion from periodic characterization. Both return the same result types. See the [worked comparison](../guides/distortion.md).
 
 ## Measurement conventions

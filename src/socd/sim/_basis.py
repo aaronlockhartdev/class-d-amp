@@ -149,9 +149,11 @@ def simulate(states, steps, edges, duration, settings, device, prepare):
                 n = len(basis)
                 with np.errstate(over="ignore", invalid="ignore"):
                     x = (basis @ r.x[:n]).real
+                    tones = r.x[n:]
                     if forced is not None:
-                        x += (r.x[n:] @ forced).real
-                r = r._replace(x=x)
+                        x += (tones @ forced).real
+                # Phasor -i exp(iφ) is sin φ - i cos φ: the matrix form's oscillator pair.
+                r = r._replace(x=np.r_[x, np.column_stack((tones.real, -tones.imag)).ravel()])
             if (
                 r.status == Status.UNRESOLVED
                 or not r.uncertainty <= settings.time_tol_s

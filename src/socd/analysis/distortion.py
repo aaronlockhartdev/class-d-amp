@@ -14,7 +14,10 @@ from socd.sim.model import positive, real, scalar
 
 from ._windows import Windows
 from .operating import ModeCheck, ModeCheckBatch, _check
-from .spectrum import _spectrum
+from .spectrum import _spectrum, check_signal
+
+# Bandwidth limits are inclusive. Forgive the rounding of a line computed as n * f.
+_INCLUSIVE = 1 + 1e-12
 
 
 class _Lines(NamedTuple):
@@ -32,7 +35,7 @@ def single(frequency, amplitude, harmonics, bandwidth):
     f = positive(frequency, "frequency_hz")
     count = index(harmonics)
     if bandwidth is not None:
-        count = int(min(count, positive(bandwidth, "bandwidth_hz") / f))
+        count = int(min(count, positive(bandwidth, "bandwidth_hz") / f * _INCLUSIVE))
     if count < 2:
         raise ValueError("include at least the fundamental and second harmonic")
     return _Lines(f, np.arange(1, count + 1), np.array([positive(amplitude, "amplitude")]))
@@ -51,7 +54,7 @@ def pair(frequency, amplitude, order, bandwidth):
     order = index(order)
     if not 2 <= order <= 9:
         raise ValueError("IMD order must be between 2 and 9")
-    limit = np.inf if bandwidth is None else positive(bandwidth, "bandwidth_hz")
+    limit = np.inf if bandwidth is None else positive(bandwidth, "bandwidth_hz") * _INCLUSIVE
     ratio = Fraction(low / high).limit_denominator(10_000)
     a, b = ratio.as_integer_ratio()
     base = high / b
@@ -196,6 +199,7 @@ class DistortionBatch(ResultBatch):
 
 def _measure(trace, band, signal, start_s, select, order, bandwidth):
     windows = Windows(trace, start_s)
+    check_signal(windows.rows, signal)
     modes = _check(windows, band)
     n = 1 if select is single else 2
     groups = defaultdict(list)

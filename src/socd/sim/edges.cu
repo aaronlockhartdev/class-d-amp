@@ -74,6 +74,7 @@ struct Circuit {
     const double* axis = grid + id.y*width
 
 // Adjacent tiles share one endpoint. Compact both crossing directions on device.
+// counts[0] is the number of hits, counts[1 + row] that row's nonfinite samples.
 extern "C" __global__ void bracket(PARAMS, int2 *hits, int *counts) {
     __shared__ double edge[257];
     const int row = blockIdx.y, lane = threadIdx.x, j = blockIdx.x*256 + lane;
@@ -83,7 +84,7 @@ extern "C" __global__ void bracket(PARAMS, int2 *hits, int *counts) {
     __syncthreads();
     if (j >= width) return;
     double a = edge[lane];
-    if (!isfinite(a)) { atomicExch(counts+1, 1); return; }
+    if (!isfinite(a)) { atomicAdd(counts+1+row, 1); return; }
     if (a == 0. || (j+1 < width && ((a < 0 && edge[lane+1] > 0) || (a > 0 && edge[lane+1] < 0))))
         hits[atomicAdd(counts, 1)] = make_int2(row, j);
 }

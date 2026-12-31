@@ -1,11 +1,9 @@
 """Normalize analysis inputs once, including the device backing of sliced trace batches."""
 
-from concurrent.futures import ThreadPoolExecutor
-
 import numpy as np
-from numba import get_num_threads
 
 from socd.sim import Status, Trace, TraceBatch
+from socd.sim._batch import parallel
 from socd.sim.model import real
 
 
@@ -30,12 +28,4 @@ class Windows:
             self.workers = None
 
     def parallel(self, fn, n):
-        workers = self.workers or min(8, get_num_threads())
-        if n < 32 or workers == 1:
-            fn(0, n)
-        else:
-            size = (n + workers - 1) // workers
-            with ThreadPoolExecutor(workers) as pool:
-                tasks = [pool.submit(fn, i, min(i + size, n)) for i in range(0, n, size)]
-                for task in tasks:
-                    task.result()
+        parallel(fn, n, self.workers)

@@ -4,7 +4,7 @@ Import from `socd.sim`. Switching follows the first comparator crossing and appl
 
 ::: socd.sim.Switching
 
-`backend` selects `"cpu"`, `"cuda"` or `"cuda:N"`. Positive `time_tol_s` is a local tolerance in seconds. Positive integer `max_events` and `max_windows` limit event storage and search work respectively. `cpu_threads=None` uses at most eight available Numba threads for sizeable CPU batches; an explicit value must be a positive integer.
+`backend` selects `"cpu"`, `"cuda"` or `"cuda:N"`. Positive `time_tol_s` is a local tolerance in seconds. Positive integer `max_events` and `max_windows` limit event storage and search work respectively. `cpu_threads=None` uses all available Numba threads (see `NUMBA_NUM_THREADS`) for any batch of two or more rows; an explicit value must be a positive integer.
 
 ### Run arguments
 

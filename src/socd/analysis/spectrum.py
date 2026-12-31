@@ -181,8 +181,6 @@ def _output(windows, rows, start, duration, f, bridge, drive):
     result = np.empty_like(bridge)
     for i, t in enumerate(rows):
         m = t.initial_state.loop._system
-        if not isinstance(m, Matrix) or m.measurement is None:
-            raise ValueError("output requires Loop.from_ports")
         row = m.measurement
         result[i] = row[-2] * bridge[i] + row[-1] * drive[i]
         if row[:-2].any():
@@ -242,9 +240,18 @@ def _output(windows, rows, start, duration, f, bridge, drive):
     return result
 
 
-def _spectrum(windows, ids, f, signal):
+def check_signal(rows, signal):
+    """Reject an impossible request before inspecting any result."""
     if signal not in ("drive", "bridge", "output"):
         raise ValueError("signal must be bridge, drive or output")
+    if signal == "output":
+        for t in rows:
+            m = t.initial_state.loop._system
+            if not isinstance(m, Matrix) or m.measurement is None:
+                raise ValueError("output requires Loop.from_ports")
+
+
+def _spectrum(windows, ids, f, signal):
     if signal != "drive":
         result = _bridge(windows, ids, f)
     if signal != "bridge":
@@ -269,6 +276,7 @@ def measure_spectrum(
     must be complete. Supply a scalar start in seconds or one per trace.
     """
     windows = Windows(trace, start_s)
+    check_signal(windows.rows, signal)
     if not windows.complete.all():
         raise ValueError("spectrum requires a complete trace")
     f = np.atleast_1d(real(frequencies_hz, "frequencies_hz"))

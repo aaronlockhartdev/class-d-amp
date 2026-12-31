@@ -124,9 +124,10 @@ class TraceBatch(ResultBatch):
         events = np.concatenate(rows) if len(rows) > 1 else None
         for i, r in enumerate(results):
             loop = states[i].loop
-            x = r.x if physical else r.x[: loop.poles.size].copy()
+            x = r.x  # Physical states, then the tone oscillators needed to continue exactly.
             if not physical and isinstance(loop._system, Matrix):
-                x *= loop._system.scale
+                n = loop.poles.size
+                x = np.r_[x[:n] * loop._system.scale, x[n:]]
             self._uncertain[i] |= not np.isfinite(x).all()
             times = r.decisions if events is None else events[bounds[i] : bounds[i + 1]]
             results[i] = r._replace(x=x, decisions=times)
@@ -213,10 +214,8 @@ def _initial(loop, initial, bridge, tones):
     modal = isinstance(loop._system, Modes)
     n = loop.poles.size
     if initial is not None:
-        if isinstance(initial, Cycle):
-            initial = initial.state
         if not isinstance(initial, State) or initial.loop is not loop:
-            raise ValueError("expected a feasible cycle or state from this loop")
+            raise ValueError("expected a cycle or state from this loop")
         bridge = initial.bridge
     if bridge not in (-1, 1) or isinstance(bridge, bool):
         raise ValueError("bridge must be -1 or +1")
@@ -332,12 +331,17 @@ class Switching:
         rows = map(_tones, tones_by_row) if tones_by_row is not None else [tones] * len(loops)
         states, steps, edges = [], [], []
         for loop, seed, excitation in zip(loops, initial, rows, strict=True):
+            if isinstance(seed, Cycle):
+                seed = seed.state
+                if seed is None:
+                    raise ValueError("cycle has no feasible bias to start from")
             state = _initial(loop, seed, initial_bridge, excitation)
             applied = schedule if schedule is not None else np.array([[0.0, state.drive, 0.0]])
-            control, edge = _controls(state, applied, isinstance(seed, Cycle))
-            steps.append(control)
+            # A changed input moves the threshold away from a decision at the boundary.
+            edge = seed is not None and bool(seed.on_edge) and _unmoved(seed, applied[0, 1], state.tones)
+            steps.append(_controls(state, applied))
             edges.append(edge)
-            states.append(state if schedule is None else replace(state, drive=applied[0, 1]))
+            states.append(replace(state, drive=applied[0, 1], on_edge=edge))
 
         driven = {}
 
@@ -352,21 +356,25 @@ class Switching:
         return TraceBatch(states, steps, results, retried, self.time_tol_s, self.cpu_threads)
 
 
-def _controls(state, schedule, periodic):
-    loop = state.loop
-    m = loop._system
-    port = isinstance(m, Matrix) and m.measurement is not None
-    if port:
-        steps = np.column_stack((schedule[:, 0], -m.input_d * schedule[:, 1], schedule[:, 1]))
+def _unmoved(seed, drive, tones):
+    """Whether the input at the boundary equals the seed's, to the rounding of the comparator sum."""
+    m = seed.loop._system
+    if isinstance(m, Modes):
+        scale = np.sum(abs(m.weights) * (1 + abs(seed.x)))
     else:
-        steps = schedule
-    ac = sum(t.amplitude * np.sin(t.phase_rad) for t in state.tones)
-    on_edge = (
-        periodic
-        and schedule[0, 1] + ac == state.drive
-        and (loop.delay > 0 or isinstance(m, Modes) or not m.d)
-    )
-    return steps, on_edge
+        scale = np.sum(abs(m.c * seed.x / m.scale))
+    scale += abs(seed.drive) + sum(abs(t.amplitude) for t in (*seed.tones, *tones))
+    step = drive - seed.drive
+    step += sum(t.amplitude * np.sin(t.phase_rad) for t in tones)
+    step -= sum(t.amplitude * np.sin(t.phase_rad) for t in seed.tones)
+    return abs(step) <= 64 * np.finfo(float).eps * scale
+
+
+def _controls(state, schedule):
+    m = state.loop._system
+    if isinstance(m, Matrix) and m.measurement is not None:
+        return np.column_stack((schedule[:, 0], -m.input_d * schedule[:, 1], schedule[:, 1]))
+    return schedule
 
 
 def _prepare(state, steps, on_edge, driven=None):
@@ -375,17 +383,24 @@ def _prepare(state, steps, on_edge, driven=None):
 
 
 def _trace(state, steps, result, uncertain, retried):
-    code, t, bridge, step, head, x, decisions, uncertainty, gain, _ = result
+    code, t, bridge, step, head, x, decisions, uncertainty, gain, on_edge, _ = result
     loop = state.loop
     m = loop._system
     switches = np.concatenate((state.pending_s, decisions + loop.delay))
     level = steps[step, 2 if isinstance(m, Matrix) and m.measurement is not None else 1]
     pending = np.minimum(switches[head:] - t, loop.delay)
-    phases = tuple(
-        Tone(a.frequency_hz, a.amplitude, (a.phase_rad + 2 * np.pi * a.frequency_hz * t) % (2 * np.pi))
-        for a in state.tones
+    # Continue the solver's own oscillators. Recomputing 2πft from the elapsed time
+    # rounds differently and can put a resumed comparator on the wrong side of a decision.
+    n = loop.poles.size
+    if isinstance(m, Modes):
+        phase = np.angle(1j * x[n:])
+    else:
+        phase = np.arctan2(x[n::2], x[n + 1 :: 2])
+    tones = tuple(
+        Tone(a.frequency_hz, a.amplitude, phi)
+        for a, phi in zip(state.tones, (phase % (2 * np.pi)).tolist(), strict=True)
     )
-    final = State(loop, x, bridge, level, pending, phases)
+    final = State(loop, x[:n].copy(), bridge, level, pending, tones, on_edge)
     levels = np.empty(head, dtype=int)
     levels[::2], levels[1::2] = -state.bridge, state.bridge
     return Trace(

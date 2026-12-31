@@ -62,8 +62,10 @@ def _chunks(indices, row_bytes):
 
 
 def roots(rows: list[Scan], rtol):
+    """Candidate frequencies and the number of nonfinite samples for each row."""
     device_id = _cupy().cuda.runtime.getDevice()
     values = [[] for _ in rows]
+    rejected = [0] * len(rows)
 
     def group(row):
         if row.diagonal is None:
@@ -105,23 +107,22 @@ def roots(rows: list[Scan], rtol):
                 np.int32(width),
             )
             hits = cp.empty((len(ids) * width, 2), dtype=cp.int32)
-            counts = cp.zeros(2, dtype=cp.int32)
+            counts = cp.zeros(1 + len(ids), dtype=cp.int32)  # Hits, then nonfinite samples per row.
             bracket(((width + 255) // 256, len(ids)), (256,), (*args, hits, counts))
-            size, bad = counts.get()
-            if bad:
-                raise ArithmeticError("nonfinite periodic response; narrow the frequency band")
+            size, *bad = counts.get().tolist()
+            for i, n_bad in zip(ids, bad, strict=True):
+                rejected[i] = n_bad
             if not size:
                 continue
             out = cp.empty((size, 2), dtype=cp.float64)
-            refine(((int(size) + 127) // 128,), (128,), (*args, hits, size, np.float64(rtol), out))
-            records = out.get()
-            if not np.isfinite(records).all():
-                raise ArithmeticError("CUDA root did not converge")
-            for row, frequency in records.tolist():
-                values[ids[int(row)]].append(frequency)
-    for group in values:
-        group.sort()
-    return values
+            refine(((size + 127) // 128,), (128,), (*args, hits, np.int32(size), np.float64(rtol), out))
+            for row, frequency in out.get().tolist():
+                i = ids[int(row)]
+                if np.isfinite(frequency):
+                    values[i].append(frequency)
+                else:
+                    rejected[i] += 1
+    return [(sorted(group), bad) for group, bad in zip(values, rejected, strict=True)]
 
 
 _SPECIALIZE_THROUGH = 16
@@ -150,7 +151,7 @@ def _device_batch(jobs, duration, settings, capacity, stride):
     order = n if n <= _SPECIALIZE_THROUGH else 0
     pitch = 0 if order else _scratch(n, matrix)
     states = cp.asarray(np.stack(x))
-    events, summary = cp.empty((capacity, stride)), cp.empty((count, 8))
+    events, summary = cp.empty((capacity, stride)), cp.empty((count, 9))
     args = (
         cp.asarray(np.stack(operators), order="C"),
         cp.asarray(np.stack(c)),
@@ -218,9 +219,10 @@ def _launch(jobs, duration, settings, capacity, budget):
             times[: int(length), i].copy(),
             worst,
             peak,
+            bool(edge),
             None if edges is None else (edges, i),
         )
-        for i, ((code, t, level, step, length, head, worst, peak), state) in enumerate(
+        for i, ((code, t, level, step, length, head, worst, peak, edge), state) in enumerate(
             zip(info, final, strict=True)
         )
     ]

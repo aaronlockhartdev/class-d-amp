@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 
 import numpy as np
-from reference_loops import NCORE, fixture_loop, reconstructed
+from reference_loops import AES_FIRST, AES_SECOND, NCORE, fixture_loop, reconstructed
 from scipy.integrate import quad_vec
 
 from socd.analysis import (
@@ -143,6 +143,36 @@ class DistortionTests(unittest.TestCase):
         self.assertEqual(results[0].db, results[-1].db)
         partial = thd_sweep(self.loop, f, 0.2, self.band, settle_s=0.001, switching=Switching(max_events=1))
         self.assertTrue(all(not x.valid and x.status == Status.EVENT_LIMIT for x in partial))
+
+    def test_prediction_tracks_switching_on_reference_loops(self):
+        for params in (AES_FIRST, AES_SECOND):
+            loop = fixture_loop(*reconstructed(params))
+            points = [c for (c,) in Analytic().solve(loop, np.linspace(0.12, 0.88, 33))]
+            model = DistortionModel(points)
+            band = (0.7 * model.min_frequency_hz, 1.3 * points[16].frequency_hz)
+            f = np.array([1000.0, 6000.0, 15000.0])
+            for modulation in (0.05, 0.6):
+                drive = modulation * abs(loop.response(f) + model._k)
+                estimate = model.predict_thd(f, drive=drive, harmonics=3)
+                for i in range(len(f)):
+                    end = 0.002 + 4 / f[i]
+                    trace = Switching().run(loop, end, initial=points[16], tones=[Tone(f[i], drive[i])])
+                    actual = measure_thd(trace, band, start_s=0.002, signal="bridge", harmonics=3)
+                    self.assertAlmostEqual(estimate.db[i], actual.db, delta=0.1)
+
+    def test_requests_are_checked_before_results(self):
+        failed = replace(self.single, status=Status.EVENT_LIMIT)
+        with self.assertRaises(ValueError):
+            measure_thd(failed, self.band, signal="nonsense")
+        zpk = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
+        with self.assertRaises(ValueError):
+            measure_thd(Switching(max_events=3).run(zpk, 0.001, tones=[Tone(1000, 0.1)]), self.band)
+        # Inclusive limits, although 148.5 / 29.7 rounds to just below 5.
+        self.assertEqual(len(self.model.predict_thd(29.7, drive=0.1, bandwidth_hz=148.5).amplitudes), 5)
+        high = 1037.0
+        low = high * 19 / 20
+        pair = self.model.predict_imd([low, high], drive=[0.1, 0.1], bandwidth_hz=2 * high - low)
+        self.assertIn([-1, 2], pair.products.tolist())
 
     def test_invalid_is_not_zero_or_confused_with_mode(self):
         for trace, start, reason in (

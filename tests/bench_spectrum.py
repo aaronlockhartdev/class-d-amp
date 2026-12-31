@@ -48,8 +48,8 @@ _module = cp.RawModule(
     code=r"""
 extern "C" __global__ void lines(const double *events, const double *info, const double *delay,
                                  int stride, const double *hz, double2 *out) {
-    int i = blockIdx.x, k = blockIdx.y, lane = threadIdx.x, n = int(info[8*i+5]);
-    double duration = info[8*i+1], omega = 3.141592653589793 * hz[k];
+    int i = blockIdx.x, k = blockIdx.y, lane = threadIdx.x, n = int(info[9*i+5]);
+    double duration = info[9*i+1], omega = 3.141592653589793 * hz[k];
     double2 sum = {};
     for (int j = lane; j <= n; j += blockDim.x) {
         double start = j ? events[(j-1)*stride+i] + delay[i] : 0.;
@@ -77,7 +77,7 @@ extern "C" __global__ void sample(const double *events, const double *info, cons
                                   int stride, int samples, double rate, double *out) {
     int i = blockIdx.y, j = blockIdx.x*blockDim.x + threadIdx.x;
     if (j >= samples) return;
-    int lo = 0, hi = int(info[8*i+5]);
+    int lo = 0, hi = int(info[9*i+5]);
     while (lo < hi) {
         int mid = (lo+hi)/2;
         if (events[mid*stride+i] + delay[i] <= j/rate) lo = mid+1;

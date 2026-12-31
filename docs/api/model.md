@@ -42,5 +42,6 @@ Supply a positive finite frequency, a signed peak amplitude and an optional phas
 | `drive` | Constant drive component, excluding tones |
 | `pending_s` | Strictly increasing remaining toggle times in `(0, delay]` |
 | `tones` | Tuple of continuous generators with phases at this boundary |
+| `on_edge` | Whether the comparator decided at this exact instant. Leave False for hand-made states. |
 
-Prefer `cycle.state` or `trace.final_state` over hand construction. When seeding from a cycle, pass the cycle itself to [Switching.run](switching.md) to preserve the on-edge convention.
+Prefer `cycle.state` or `trace.final_state` over hand construction. A cycle and its `state` are equivalent seeds for [Switching.run](switching.md).

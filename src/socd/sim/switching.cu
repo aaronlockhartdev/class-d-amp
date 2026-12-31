@@ -550,7 +550,7 @@ extern "C" __global__ void simulate(const Z *p, const Z *c, Z *states, const dou
 #pragma unroll
     for (int j = 0; j < N; ++j) states[N * i + j] = m.x[j];
 #endif
-    double *s = summary + 8 * i;
+    double *s = summary + 9 * i;
     s[0] = status;
     s[1] = t;
     s[2] = u;
@@ -559,4 +559,5 @@ extern "C" __global__ void simulate(const Z *p, const Z *c, Z *states, const dou
     s[5] = head;
     s[6] = worst;
     s[7] = peak;
+    s[8] = edge;
 }

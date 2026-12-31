@@ -13,7 +13,13 @@ cuda = [
 ]
 
 [dependency-groups]
+dev = ["ruff>=0.14"]
 docs = ["zensical>=0.0.11", "mkdocstrings-python>=2"]
+
+[tool.ruff]
+line-length = 110
+extend-exclude = ["*.md"]
+
 [build-system]
 requires = ["uv_build>=0.7.12,<0.8.0"]
 build-backend = "uv_build"

@@ -1,4 +1,20 @@
-"""Reference circuits for Loop. See README.md for provenance."""
+"""Reference circuits for Loop, with the origin of every number.
+
+Fig. 2 of Putzeys, "Globally Modulated Self-Oscillating Amplifier with Improved
+Linearity" (AES 37th Conference, 2009), is a published schematic. With the drawn
+160 ns delay, the loaded circuit gives 475.92 kHz by phase and 449.37 kHz by
+periodic solution. Changing only the delay to 150 ns gives 494.09 and 466.26 kHz,
+matching the printed 494 and 466 kHz. The cause of the discrepancy is unknown.
+
+AES_FIRST, AES_SECOND and NCORE are fits to published plots, NOT schematics:
+the prototypes behind Figs. 16 and 20 of the same paper, and the oscillation
+criterion plot in §5.3 of Putzeys, "Ncore Technology" (Hypex white paper, 2011).
+The AES gain readings were digitized from those model plots, held out from the
+fit and compared against normalized modulator input, not duty. RMS errors were
+0.0092 and 0.0045. The Ncore paper reports solutions near 26 and 500 kHz; the
+repelling cycle at 68.21 kHz belongs to the fit. Active stabilization is omitted.
+None of this validates hardware.
+"""
 
 import numpy as np
 from numpy.polynomial import Polynomial

@@ -238,7 +238,11 @@ class Tone:
 
 @dataclass(frozen=True, eq=False)
 class State:
-    """Immediately after an event: physical or modal x, bridge, applied drive, future toggles."""
+    """Immediately after an event: physical or modal x, bridge, applied drive, future toggles.
+
+    on_edge marks a comparator decision at this exact instant. The error is
+    then zero by definition, whatever its rounded value.
+    """
 
     loop: Loop = field(repr=False)
     x: np.ndarray
@@ -246,3 +250,4 @@ class State:
     drive: float = 0.0
     pending_s: np.ndarray = field(default_factory=lambda: np.empty(0))
     tones: tuple[Tone, ...] = ()
+    on_edge: bool = False

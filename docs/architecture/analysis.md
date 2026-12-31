@@ -33,7 +33,7 @@ Combine sidebands with the normalized five-term taper `[1/6, −2/3, 1, −2/3, 
 
 ## Predict on a selected branch
 
-**Decision.** Interpolate comparator offset versus `m = 2 duty − 1` using a Hermite spline with slopes `1/dc_gain`. Remove the idle linear slope `k` before projecting small residuals. `_slew.py` adds the six terms in first, second and third modulation derivatives, including the delay contribution of direct feedthrough. Move linear terms into
+**Decision.** Interpolate comparator offset versus `m = 2 duty − 1` using a Hermite spline with slopes `1/dc_gain`. Remove the idle linear slope `k` before projecting small residuals. `_slew.py` adds the six [slew terms](#slew-terms) in first, second and third modulation derivatives, including the delay contribution of direct feedthrough. Move linear terms into
 
 ```text
 D(s) = loop.response(f) + k + L1 s + L2 s² + L3 s³
@@ -42,5 +42,28 @@ D(s) = loop.response(f) + k + L1 s + L2 s² + L3 s³
 For target modulation the fundamental sine phasors are specified. For external drive, first compute the undelayed drive-to-comparator transfer with the appropriate negative sign. Iterate `M = (target − residual_fundamentals) / D` in complex arithmetic; using magnitudes alone would lose relative phase for two tones. Stop within 1e−10 relative change or reject after 20 iterations. Do not extrapolate outside the characterized range.
 
 Group evaluations by FFT length and line count. A compiled pass evaluates all seven cubic contributions, and a batched real FFT projects the residual. Only unconverged rows continue. Reuse the complex loop response at repeated frequencies and divide each selected product by its own denominator. This FFT samples a smooth slow envelope, not switching edges.
+
+### Slew terms
+
+The switching frequency and ripple envelope change over the audio period. The static curve ignores this. For each sampled duty, expand the comparator offset about the frozen periodic solution through **third order in modulation rate**, not in signal level. With primes for time derivatives the extra offset is
+
+```text
+K1(m) m' + K2(m) m'' + K3(m) m'² + K4(m) m''' + K5(m) m' m'' + K6(m) m'³
+```
+
+in the column order of `_slew.coefficients`. The coefficients follow from the loop, without fitting a measured spectrum:
+
+1. Center the pulse on carrier phase zero. Harmonic `n` is `A(m) exp(inθ)` with `A = 4 sin(nπ(1+m)/2)/(nπ)`. The code calls `A` `amp` and `dA/dm` `deriv`.
+2. Expand the envelope at a displacement `τ`: `A(m(t+τ)) exp(in[θ(t+τ) − θ(t) − ω(m(t)) τ])`, where `ω` is the frozen switching rate.
+3. Filter it. Each power `τ^j` becomes the `j`th derivative of the delayed feedback at `s = inω`. `_series` returns these as Taylor coefficients.
+4. At each order, shift the instantaneous carrier rate so the **difference** of the two edge voltages stays zero. Their **mean** is the correction. This is `project`; its first result is the rate shift, its second the coefficient.
+
+At first order, write `D(Y) = Σ sin(β) Im Y` and `C(Y) = Σ cos(β) Re Y` over harmonics with `β = nπ(1+m)/2`, `H` for the delayed feedback and `S = in A H'`. Frozen edge equality gives `dω/dm = −2 D(A' H)/D(S)`. A moving harmonic adds `T = A' H' + in A H'' (dω/dm)/2` per unit `m'`, and `K1 = C(T − S D(T)/D(S))`. Phase curvature contributes `τ²` already at first order, hence derivatives through six at third order.
+
+The carrier sum is tapered with a cutoff at harmonic 64. The parts linear at idle (`K1(0)`, `K2(0)`, `K4(0)`) move to the denominator as `L1`, `L2`, `L3`, so they generate no spurious products. Distortion products do not feed back into the modulation waveform.
+
+The need to follow the local switching period is not specific to this derivation: [Cox et al.](https://academic.oup.com/imamat/article-abstract/82/2/355/2739337) use a warped time variable for the same reason in their perturbation analysis of a hysteretic self-oscillating amplifier. Expect the expansion to fail near branch changes, sharp resonances and clipping. `tests/test_distortion.py` compares it with switching simulation on the reference loops.
+
+### Scope
 
 The predictor assumes the selected stable branch continues to exist. It cannot detect mode capture or reconstruct filtered output. Compare against a switching **bridge** measurement at the same input and verify the operating mode. See `tests/test_result_batches.py` and `tests/test_pipeline.py`.

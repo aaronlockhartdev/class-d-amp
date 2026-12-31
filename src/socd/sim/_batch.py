@@ -1,9 +1,23 @@
 """Index fixed-size result columns without exposing variable-length storage."""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from math import prod
 
 import numpy as np
+from numba import get_num_threads
+
+
+def parallel(fn, n, workers=None):
+    """Call fn(start, stop) over ordered chunks of n independent rows on host threads."""
+    workers = min(n, workers or get_num_threads())
+    if workers <= 1:
+        return [fn(0, n)]
+    # Several chunks per worker absorb rows with very different event counts.
+    size = -(-n // (4 * workers))
+    starts = range(0, n, size)
+    with ThreadPoolExecutor(workers) as pool:
+        return list(pool.map(fn, starts, (min(i + size, n) for i in starts)))
 
 
 def offsets(rows):

@@ -514,7 +514,7 @@ def evolve(
                 if delay == 0 and decision * (_feedback(c, x) + direct * drive - steps[step, 1]) > 0:
                     status = Status.UNRESOLVED
                     break
-    return status, t, drive, step, count, head, worst, peak
+    return status, t, drive, step, count, head, worst, peak, on_edge
 
 
 @njit(cache=True)

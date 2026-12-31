@@ -30,9 +30,10 @@ class Cycle:
             return self._seed
         loop = self._seed
         rise, _ = _modal._edges(loop.poles, self.duty, 1 / self.frequency_hz, loop.delay)
-        drive = float(np.sum(loop._system.weights * rise).real)
+        # Half-wave symmetry makes the idle threshold exactly zero.
+        drive = 0.0 if self.duty == 0.5 else float(np.sum(loop._system.weights * rise).real)
         pending = np.array([loop.delay]) if loop.delay else np.empty(0)
-        return State(loop, rise, -1 if loop.delay else 1, drive, pending)
+        return State(loop, rise, -1 if loop.delay else 1, drive, pending, on_edge=True)
 
     @property
     def spectral_radius(self) -> float | None:
@@ -52,9 +53,11 @@ class CycleBatch(ResultBatch):
     """One tuple of detected modes per circuit/duty cell. No branch is selected."""
 
     count = column("_count")
+    rejected = column("_rejected")
 
-    def __init__(self, sweeps, duties):
+    def __init__(self, sweeps, duties, rejected):
         super().__init__((len(sweeps), duties))
+        self._rejected = np.asarray(rejected, dtype=int).ravel()
         cells = [modes for sweep in sweeps for modes in sweep]
         self._offsets = offsets(cells)
         self._count = np.diff(self._offsets)
@@ -63,9 +66,10 @@ class CycleBatch(ResultBatch):
     @classmethod
     def _concat(cls, parts):
         rows = [row for part in parts for row in part]
+        rejected = np.concatenate([part.rejected for part in parts])
         if len(parts[0].shape) == 1:
-            return cls([rows], len(rows))[0]
-        return cls(rows, parts[0].shape[1])
+            return cls([rows], len(rows), rejected)[0]
+        return cls(rows, parts[0].shape[1], rejected)
 
     def _item(self, i):
         return self._cycles[self._offsets[i] : self._offsets[i + 1]]
@@ -183,6 +187,7 @@ class Analytic:
             raise ValueError("expected duties in (0, 1)")
         duties = h.tolist()
         results = []
+        rejected = np.zeros((len(loops), len(duties)), int)
         jobs, keys = [], []
         base = np.geomspace(*self.frequency_range_hz, self.frequency_points)
         # A complementary duty swaps the event maps AB and BA. The spectrum
@@ -194,9 +199,8 @@ class Analytic:
                 if h[j] > 0.5 and h[k] < 0.5 and abs((1 - h[j]) - h[k]) <= 2e-15 * h[k]:
                     mirrors[int(j)] = int(k)
         prepared = {}
-        for loop in loops:
-            result = [()] * len(duties)
-            results.append(result)
+        for i, loop in enumerate(loops):
+            results.append([()] * len(duties))
             if not loop.poles.size:
                 continue
             key = id(loop._system)
@@ -216,35 +220,45 @@ class Analytic:
                     if limit <= full[-1]:
                         grid = np.append(full[full < limit], np.nextafter(limit, 0.0))
                 jobs.append(Scan(diagonal, loop.delay, duty, grid, loop._system))
-                keys.append((loop, result, j))
+                keys.append((i, j))
         retry_jobs, retry_keys = [], []
         roots = device.roots(jobs, self.frequency_rtol)
-        for job, key, frequencies in zip(jobs, keys, roots, strict=True):
-            loop, result, j = key
-            try:
-                result[j] = self._cycles(loop, job.duty, frequencies)
-            except _periodic.EdgeMismatch:
-                if job.diagonal is None:
-                    raise
+        for job, (i, j), found in zip(jobs, keys, roots, strict=True):
+            cycles, bad = self._cycles(loops[i], job.duty, *found)
+            if bad and job.diagonal is not None and not isinstance(job.system, Modes):
                 # Rescan whole suspect rows together, not one GPU launch per bad root.
                 retry_jobs.append(job._replace(diagonal=None))
-                retry_keys.append(key)
+                retry_keys.append((i, j))
+            else:
+                results[i][j], rejected[i, j] = cycles, bad
         if retry_jobs:
             retries = device.roots(retry_jobs, self.frequency_rtol)
-            for (loop, result, j), frequencies in zip(retry_keys, retries, strict=True):
-                result[j] = self._cycles(loop, duties[j], frequencies)
+            for (i, j), found in zip(retry_keys, retries, strict=True):
+                results[i][j], rejected[i, j] = self._cycles(loops[i], duties[j], *found)
         if mirrors:
-            for loop, row in zip(loops, results, strict=True):
+            for i, (loop, row) in enumerate(zip(loops, results, strict=True)):
                 if isinstance(loop._system, Modes):
                     for j, k in mirrors.items():
+                        rejected[i, j] = rejected[i, k]
                         row[j] = tuple(
                             Cycle(duties[j], p.frequency_hz, -p.dc_input, p.dc_gain, loop, p.multipliers)
                             for p in row[k]
                         )
-        return CycleBatch(results, len(duties))
+        return CycleBatch(results, len(duties), rejected)
 
-    def _cycles(self, loop, duty, frequencies):
-        return tuple(c for f in frequencies if (c := self._cycle(loop, duty, f)) is not None)
+    def _cycles(self, loop, duty, frequencies, bad):
+        """Accepted cycles and the running count of numerically unusable samples or roots."""
+        cycles = []
+        for f in frequencies:
+            try:
+                cycle = self._cycle(loop, duty, f)
+            except (_periodic.EdgeMismatch, np.linalg.LinAlgError):
+                # One bad candidate says nothing about other modes, duties or circuits.
+                bad += 1
+                continue
+            if cycle is not None:
+                cycles.append(cycle)
+        return tuple(cycles), bad
 
     def _cycle(self, loop, h, f):
         m, delay = loop._system, loop.delay
@@ -268,9 +282,10 @@ class Analytic:
             else:
                 offset, drive = bias
                 rise = (rise + offset) * m.scale
-                state = State(
-                    loop, rise, -1 if delay else 1, drive, np.array([delay]) if delay else np.empty(0)
-                )
+                pending = np.array([delay]) if delay else np.empty(0)
+                # An undelayed feedthrough jump leaves the threshold at once.
+                on_edge = bool(delay) or not m.d
+                state = State(loop, rise, -1 if delay else 1, drive, pending, on_edge=on_edge)
         multipliers = np.linalg.eigvals(jac) if state is not None and self.stability else None
         return Cycle(
             h,

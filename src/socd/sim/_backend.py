@@ -55,4 +55,5 @@ class EventResult(NamedTuple):
     decisions: np.ndarray
     uncertainty: float
     gain: float
+    on_edge: bool  # The final instant is a decision, exactly on the threshold.
     device_edges: tuple | None
