@@ -73,6 +73,6 @@ def cascade(order):
         c[:j] *= through
         c[j] = 1 - through
         d *= through
-    physical = Loop(a, b, c, delay=300e-9)
+    physical = Loop.from_state_space(a, b, c, delay=300e-9)
     factored = Loop.from_zpk(-zeros, -poles, poles.prod() / zeros.prod(), delay=300e-9)
     return physical, factored

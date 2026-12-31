@@ -9,7 +9,7 @@ dependencies = ["numpy>=2.2.6", "numba>=0.61.2", "scipy>=1.15"]
 [project.optional-dependencies]
 cuda = [
     "cupy-cuda13x>=14,<15; sys_platform == 'linux' and platform_machine == 'x86_64'",
-    "numba-cuda[cu13]>=0.30.4,<0.31; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "cuda-toolkit[cudart,nvrtc,cccl]>=13,<14; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 
 [build-system]

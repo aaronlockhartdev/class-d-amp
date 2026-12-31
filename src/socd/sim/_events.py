@@ -24,7 +24,9 @@ def _probe(p, c, x, drive, threshold, decision, t):
     value, tail, dc, slope, curvature = 0.0, 0.0, 0.0, 0.0, 0.0
     for i in range(p.size):
         u = drive if p[i].real else 0.0
-        z = (x[i] - u) * cmath.exp(p[i] * t)
+        z = x[i] - u
+        if t:
+            z *= cmath.exp(p[i] * t) if p[i].imag else math.exp(p[i].real * t)
         value += (c[i] * (x[i] if t == 0 else u + z)).real
         dc += (c[i] * u).real
         tail += (c[i] * z).real
@@ -67,10 +69,9 @@ def _magnitude(c, x):
 
 
 @njit(cache=True)
-def _refine(p, c, x, drive, threshold, decision, lo, hi, tol):
+def _refine(p, c, x, drive, threshold, decision, lo, hi, tol, f, slope):
     t = hi
     for _ in range(80):
-        f, slope, _ = _probe(p, c, x, drive, threshold, decision, t)
         if not math.isfinite(f) or not slope > 0:
             return np.nan
         if f == 0:
@@ -85,6 +86,7 @@ def _refine(p, c, x, drive, threshold, decision, lo, hi, tol):
         if hi - lo <= tol:
             return (lo + hi) / 2
         t = candidate if lo < candidate < hi else (lo + hi) / 2
+        f, slope, _ = _probe(p, c, x, drive, threshold, decision, t)
     return np.nan
 
 
@@ -106,7 +108,8 @@ def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge, max_windows
             return np.inf
         dt = -math.log1p(-f / target) / p[0].real
         return dt if dt <= limit else np.inf
-    if on_edge or abs(f) <= 16 * EPS * _magnitude(c, x):
+    magnitude = _magnitude(c, x)
+    if on_edge or abs(f) <= 16 * EPS * magnitude:
         t = _departure(p, c, x, drive, decision, limit, scratch)
         if not t > 0:
             return t
@@ -116,7 +119,7 @@ def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge, max_windows
     elif f > 0:
         return 0.0
 
-    scale = abs(threshold) + _magnitude(c, x)
+    scale = abs(threshold) + magnitude
     for i in range(p.size):
         if p[i].real:
             scale += abs(c[i])
@@ -141,7 +144,7 @@ def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge, max_windows
         if right >= 0:
             if slope <= bound * width:
                 return np.nan
-            return _refine(p, c, x, drive, threshold, decision, t, end, tol)
+            return _refine(p, c, x, drive, threshold, decision, t, end, tol, right, derivative)
         if end == limit:
             return np.inf
         t, f, slope, bound = end, right, derivative, curvature
@@ -195,8 +198,17 @@ def _state(terms, fraction, x):
 
 
 @njit(cache=True)
+def _matrix_advance(terms, fraction, x, tangent, aug, dt, workspace):
+    _state(terms, fraction, x)
+    # Same accepted Taylor window, homogeneous dynamics for the timing perturbation.
+    norm, offsets, columns, scratch, _ = workspace
+    _, variation = _window(scratch, aug, tangent, 0.0, 0.0, dt, norm, offsets, columns)
+    _state(variation, fraction, tangent)
+
+
+@njit(cache=True)
 def matrix_segment(
-    aug, c, x, drive, voltage, threshold, decision, limit, tol, on_edge, workspace, max_windows
+    aug, c, x, drive, voltage, threshold, decision, limit, tol, on_edge, workspace, max_windows, tangent
 ):
     """First crossing in the real matrix exponential, including growing modes."""
     if not x.size:
@@ -218,6 +230,7 @@ def matrix_segment(
             if dt > limit:
                 dt = np.inf
         span = min(dt, limit)
+        tangent[0] *= math.exp(a * span)
         if velocity:
             x[0] += velocity * (math.expm1(a * span) / a if a else span)
         if not math.isfinite(x[0]):
@@ -298,7 +311,7 @@ def matrix_segment(
                 if value == 0 or abs(value) * dt <= tol * (coeff[1] - tail):
                     if slope > 0:
                         mid = min(hi, max(lo, mid - value / slope))
-                    _state(terms, mid, x)
+                    _matrix_advance(terms, mid, x, tangent, aug, dt, workspace)
                     return t + dt * mid
                 if value > 0:
                     hi = mid
@@ -311,10 +324,10 @@ def matrix_segment(
                     end = _value(coeff, hi)
                     if end > left:
                         mid = lo - left * (hi - lo) / (end - left)
-                    _state(terms, mid, x)
+                    _matrix_advance(terms, mid, x, tangent, aug, dt, workspace)
                     return t + dt * mid
             return np.nan
-        _state(terms, w, x)
+        _matrix_advance(terms, w, x, tangent, aug, dt, workspace)
         for j in range(x.size):
             if not math.isfinite(x[j]):
                 return np.nan
@@ -346,6 +359,27 @@ def _feedback(c, x):
 
 
 @njit(cache=True)
+def _crossing(p, c, x, drive, voltage, threshold, decision):
+    residual, slope, scale = -threshold, 0.0, abs(threshold)
+    for j in range(x.size):
+        residual += (c[j] * x[j]).real
+        if p.ndim == 1:
+            level = drive if p[j].real else 0.0
+            z = x[j] - level
+            slope += (c[j] * p[j] * z).real
+            scale += (abs(c[j].real) + abs(c[j].imag)) * (abs(z.real) + abs(z.imag) + abs(level))
+        else:
+            v = p[j, -2] * drive + p[j, -1] * voltage
+            for k in range(x.size):
+                v += p[j, k] * x[k]
+            slope += c[j] * v
+            scale += abs(c[j] * x[j])
+    if not decision * slope > 0 or not math.isfinite(slope) or not math.isfinite(abs(residual) + scale):
+        return np.inf, 0.0
+    return (abs(residual) + 32 * EPS * scale) / abs(slope), slope
+
+
+@njit(cache=True)
 def evolve(
     p,
     c,
@@ -363,7 +397,11 @@ def evolve(
     following,
     workspace,
 ):
-    """Allocation-free event loop shared by CPU and CUDA. Mutates x and decisions."""
+    """Mutates x and decisions. Sensitivity is diagnostic, never fed back into event timing."""
+    tangent = np.zeros_like(x)
+    shifts = np.empty_like(decisions)
+    noise = 123456789
+    worst = peak = 0.0
     # The pending prefix followed by decisions + delay is already a FIFO.
     head, count, step, t = 0, 0, 0, 0.0
     decision = -drive if pending.size % 2 else drive
@@ -382,7 +420,12 @@ def evolve(
             dt = _first(p, c, x, drive, threshold, decision, span, tol, on_edge, max_windows, following)
             for j in range(x.size):
                 u = drive if p[j].real else 0.0
-                following[j] = u + (x[j] - u) * cmath.exp(p[j] * min(dt, span)) if dt > 0 else x[j]
+                if dt > 0:
+                    factor = cmath.exp(p[j] * min(dt, span))
+                    following[j] = u + (x[j] - u) * factor
+                    tangent[j] *= factor
+                else:
+                    following[j] = x[j]
         else:
             for j in range(x.size):
                 following[j] = x[j]
@@ -399,6 +442,7 @@ def evolve(
                 on_edge,
                 workspace,
                 max_windows,
+                tangent,
             )
         if math.isnan(dt):
             status = Status.UNRESOLVED
@@ -423,6 +467,24 @@ def evolve(
             ):
                 status = Status.UNRESOLVED
                 break
+            # Fixed input jumps have no timing error. A feedthrough edge inherits its parent's.
+            shift = 0.0
+            if at != change:
+                if jump:
+                    if head >= pending.size:
+                        shift = shifts[head - pending.size]
+                elif at == 0:
+                    shift = 1.0
+                else:
+                    error, slope = _crossing(p, c, following, drive, steps[step, 2], threshold, decision)
+                    worst = max(worst, error)
+                    # A reproducible signed unit perturbation at each smooth decision.
+                    noise ^= (noise << 13) & 0xFFFFFFFF
+                    noise ^= noise >> 17
+                    noise ^= (noise << 5) & 0xFFFFFFFF
+                    shift = (1.0 if noise & 1 else -1.0) - _feedback(c, tangent) / slope if slope else np.inf
+            shifts[count] = shift
+            peak = max(peak, abs(shift)) if math.isfinite(shift) else np.inf
         t = at
         for j in range(x.size):
             x[j] = following[j]
@@ -434,6 +496,15 @@ def evolve(
             count += 1
             decision = -decision
         if bridge == t or (crossing and delay == 0):
+            # At a delayed edge add (f_before - f_after) times its decision's shift.
+            if head >= pending.size:
+                change_time = 2 * drive * shifts[head - pending.size]
+                for j in range(x.size):
+                    if p.ndim == 1:
+                        if p[j].real:
+                            tangent[j] -= p[j] * change_time
+                    else:
+                        tangent[j] += p[j, -2] * change_time
             drive = -drive
             head += 1
             if direct:
@@ -441,7 +512,7 @@ def evolve(
                 if delay == 0 and decision * (_feedback(c, x) + direct * drive - steps[step, 1]) > 0:
                     status = Status.UNRESOLVED
                     break
-    return status, t, drive, step, count, head
+    return status, t, drive, step, count, head, worst, peak
 
 
 @njit(cache=True)

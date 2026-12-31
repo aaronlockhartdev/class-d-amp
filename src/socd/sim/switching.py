@@ -1,12 +1,13 @@
 """Free-running relay simulation and event replay."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from operator import index
 
 import numpy as np
 from numpy.typing import ArrayLike
 
-from . import _events
+from . import _basis, _events
 from ._backend import Backend, Trajectory, backend
 from ._events import Status
 from .analytic import Cycle
@@ -35,6 +36,15 @@ class Trace:
     switching_times_s: np.ndarray
     switching_levels: np.ndarray
     _steps: np.ndarray = field(repr=False)
+    timing_uncertainty_s: float
+    sensitivity_gain: float
+    numerically_uncertain: bool
+    matrix_retry: bool
+
+    @property
+    def sensitive(self):
+        """Large propagation of decision timing perturbations, not a solver failure."""
+        return self.sensitivity_gain > 1e7
 
     @property
     def periods_s(self):
@@ -89,7 +99,7 @@ def _positive(value, name):
 def _schedule(excitation, duration):
     steps = real(excitation, "excitation")
     if steps.ndim == 0:
-        return np.array([[0.0, steps.item()]])
+        return np.array([[0.0, steps.item(), 0.0]])
     if (
         steps.ndim != 2
         or steps.shape[1] != 2
@@ -100,16 +110,17 @@ def _schedule(excitation, duration):
         raise ValueError(
             "excitation must be a level or increasing (time, level) pairs from t=0 through duration"
         )
-    return steps.copy()
+    return np.column_stack((steps, np.zeros(len(steps))))
 
 
-def _dynamics(state):
+def _dynamics(state, driven=None):
     """Append exact sine generators so the event search sees continuous input between steps."""
     m, tones = state.loop._system, state.tones
     if isinstance(m, Modes):
         op, c, d, x, meter = m.poles, m.weights, 0.0, state.x, None
     else:
-        op, c, d, x, meter = m.driven, m.c, m.d, state.x / m.scale, m.measurement
+        op = m.driven if driven is None else driven
+        c, d, x, meter = m.c, m.d, state.x / m.scale, m.measurement
     if not tones:
         return op, c, d, x, meter
     omega = 2 * np.pi * np.array([t.frequency_hz for t in tones])
@@ -132,18 +143,26 @@ def _dynamics(state):
     return aug, c, d, np.r_[x, oscillators], meter
 
 
+def _tones(values):
+    tones = tuple(values)
+    if not all(isinstance(t, Tone) for t in tones):
+        raise ValueError("expected a sequence of Tone objects")
+    return tones
+
+
 def _initial(loop, initial, bridge, tones):
     modal = isinstance(loop._system, Modes)
     n = loop.poles.size
-    rest = initial is None
-    if rest:
-        initial = State(loop, np.zeros(n), bridge)
-    if isinstance(initial, Cycle):
-        initial = initial.state
-    if not isinstance(initial, State) or initial.loop is not loop:
-        raise ValueError("expected a feasible cycle or state from this loop")
-    if initial.bridge not in (-1, 1) or isinstance(initial.bridge, bool):
+    if initial is not None:
+        if isinstance(initial, Cycle):
+            initial = initial.state
+        if not isinstance(initial, State) or initial.loop is not loop:
+            raise ValueError("expected a feasible cycle or state from this loop")
+        bridge = initial.bridge
+    if bridge not in (-1, 1) or isinstance(bridge, bool):
         raise ValueError("bridge must be -1 or +1")
+    if initial is None:
+        return State(loop, np.zeros(n, complex if modal else float), int(bridge), tones=tones or ())
     if not modal and np.iscomplexobj(initial.x):
         raise ValueError("physical state must be real")
     x = np.array(initial.x, complex if modal else float)
@@ -159,14 +178,13 @@ def _initial(loop, initial, bridge, tones):
         or np.any((pending <= 0) | (pending > loop.delay))
     ):
         raise ValueError("invalid state or pending toggle times")
-    if modal and not rest:
+    if modal:
         p = loop.poles
         conjugates = np.argmin(abs(p[:, None] - p.conj()), axis=1)
         if not np.allclose(x, x[conjugates].conj(), atol=1e-13, rtol=1e-12):
             raise ValueError("modal state must preserve conjugate pairs")
-    tones = tuple(initial.tones if tones is None else tones)
-    if not all(isinstance(t, Tone) for t in tones):
-        raise ValueError("expected a sequence of Tone objects")
+    if tones is None:
+        tones = _tones(initial.tones)
     return State(loop, x, int(initial.bridge), scalar(initial.drive, "drive"), pending, tones)
 
 
@@ -191,7 +209,7 @@ class Switching:
         duration: float,
         *,
         drive: ArrayLike | None = None,
-        tones: tuple[Tone, ...] | None = None,
+        tones: Iterable[Tone] | None = None,
         initial: State | Cycle | None = None,
         initial_bridge: int = 1,
     ) -> Trace:
@@ -206,11 +224,13 @@ class Switching:
         duration: float,
         *,
         drive: ArrayLike | None = None,
-        tones: tuple[Tone, ...] | None = None,
+        tones: Iterable[Tone] | None = None,
         initial: list[State | Cycle | None] | None = None,
         initial_bridge: int = 1,
     ) -> list[Trace]:
-        """Independent trajectories in circuit order. Supply one seed per loop or start all at rest."""
+        """Independent trajectories in circuit order. Supplied tones are summed and shared.
+        Omit tones to inherit a separate excitation from each initial state.
+        """
         device = backend(self.backend)
         duration = _positive(duration, "duration")
         if initial is None:
@@ -218,36 +238,61 @@ class Switching:
         if len(initial) != len(loops):
             raise ValueError("provide one initial condition per loop")
         schedule = None if drive is None else _schedule(drive, duration)
-        jobs, states = [], []
+        if tones is not None:
+            tones = _tones(tones)
+        states, steps, edges = [], [], []
         for loop, seed in zip(loops, initial, strict=True):
             state = _initial(loop, seed, initial_bridge, tones)
-            applied = _schedule(state.drive, duration) if schedule is None else schedule
-            jobs.append(_prepare(state, applied, isinstance(seed, Cycle)))
-            states.append(replace(state, drive=applied[0, 1]))
+            applied = schedule if schedule is not None else np.array([[0.0, state.drive, 0.0]])
+            control, edge = _controls(state, applied, isinstance(seed, Cycle))
+            steps.append(control)
+            edges.append(edge)
+            states.append(state if schedule is None else replace(state, drive=applied[0, 1]))
+
+        driven = {}
+
+        def prepare(i):
+            state = states[i]
+            m = state.loop._system
+            if isinstance(m, Matrix) and id(m) not in driven:
+                driven[id(m)] = m.driven
+            return _job(state, steps[i], edges[i], driven.get(id(m)))
+
+        results, retried = _basis.simulate(states, steps, edges, duration, self, device, prepare)
         return [
-            _trace(state, job.steps, result)
-            for state, job, result in zip(
-                states, jobs, device.trajectories(jobs, duration, self), strict=True
-            )
+            _trace(state, steps[i], results[i], self.time_tol_s, i in retried)
+            for i, state in enumerate(states)
         ]
 
 
-def _prepare(state, schedule, periodic):
+def _controls(state, schedule, periodic):
     loop = state.loop
     m = loop._system
     port = isinstance(m, Matrix) and m.measurement is not None
     if port:
         steps = np.column_stack((schedule[:, 0], -m.input_d * schedule[:, 1], schedule[:, 1]))
     else:
-        steps = np.column_stack((schedule, np.zeros(len(schedule))))
-    op, c, d, x, _ = _dynamics(state)
+        steps = schedule
     ac = sum(t.amplitude * np.sin(t.phase_rad) for t in state.tones)
-    on_edge = periodic and schedule[0, 1] + ac == state.drive and (loop.delay > 0 or not d)
-    return Trajectory(op, c, d, loop.delay, x, state.bridge, state.pending_s, steps, on_edge)
+    on_edge = (
+        periodic
+        and schedule[0, 1] + ac == state.drive
+        and (loop.delay > 0 or isinstance(m, Modes) or not m.d)
+    )
+    return steps, on_edge
 
 
-def _trace(state, steps, result):
-    code, t, bridge, step, head, x, decisions = result
+def _job(state, steps, on_edge, driven=None):
+    op, c, d, x, _ = _dynamics(state, driven)
+    return Trajectory(op, c, d, state.loop.delay, x, state.bridge, state.pending_s, steps, on_edge)
+
+
+def _prepare(state, schedule, periodic):
+    return _job(state, *_controls(state, schedule, periodic))
+
+
+def _trace(state, steps, result, tol, retried):
+    code, t, bridge, step, head, x, decisions, uncertainty, gain = result
     loop = state.loop
     m = loop._system
     switches = np.concatenate((state.pending_s, decisions + loop.delay))
@@ -261,5 +306,20 @@ def _trace(state, steps, result):
         for a in state.tones
     )
     final = State(loop, x, bridge, level, pending, phases)
-    levels = np.where(np.arange(head) % 2, state.bridge, -state.bridge)
-    return Trace(Status(code), t, state, final, decisions, switches[:head], levels, steps)
+    levels = np.empty(head, dtype=int)
+    levels[::2], levels[1::2] = -state.bridge, state.bridge
+    uncertain = code == Status.UNRESOLVED or not uncertainty <= tol or not np.isfinite(x).all()
+    return Trace(
+        Status(code),
+        t,
+        state,
+        final,
+        decisions,
+        switches[:head],
+        levels,
+        steps,
+        float(uncertainty),
+        float(gain),
+        bool(uncertain),
+        retried,
+    )

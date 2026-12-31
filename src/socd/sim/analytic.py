@@ -70,12 +70,28 @@ def _diagonal(system):
     if isinstance(system, Modes):
         return system.poles, system.weights, 0.0
     # Use an eigenbasis only for bracketing. Keep all physical states for the orbit and map.
-    p, v = np.linalg.eig(system.a)
-    if np.all((p.real != 0) | (p == 0)) and np.linalg.cond(v) < 1e5:
+    try:
+        p, v = np.linalg.eig(system.a)
+        if np.any((p.real == 0) & (p != 0)) or not np.linalg.cond(v) < 1e5:
+            return None
         residues = (system.c @ v) * np.linalg.solve(v, system.b)
-        weights = residues / np.where(p == 0, 1.0, -p)
-        return p.astype(complex), weights.astype(complex), system.d
-    return None
+    except np.linalg.LinAlgError:
+        return None
+    weights = residues / np.where(p == 0, 1.0, -p)
+    return p.astype(complex), weights.astype(complex), system.d
+
+
+def _identical_edges(m):
+    # Without delay or feedthrough, an even transfer (e.g. 1/s²) has equal
+    # edges at every frequency. Roundoff must not turn that continuum into roots.
+    if m.d:
+        return False
+    a, reachable = m.a != 0, m.b != 0
+    for _ in range(m.b.size):
+        if (m.c != 0) @ reachable:
+            return False
+        reachable = a @ (a @ reachable)
+    return True
 
 
 def _grid(loop, band, grid):
@@ -146,8 +162,10 @@ class Analytic:
             results.append(result)
             if not loop.poles.size:
                 continue
-            full = _grid(loop, self.frequency_range_hz, base)
             diagonal = _diagonal(loop._system)
+            if diagonal is None and not loop.delay and _identical_edges(loop._system):
+                continue
+            full = _grid(loop, self.frequency_range_hz, base)
             for j, duty in enumerate(duties):
                 if j in mirrors and isinstance(loop._system, Modes):
                     continue
@@ -160,9 +178,22 @@ class Analytic:
                         grid = np.append(full[full < limit], np.nextafter(limit, 0.0))
                 jobs.append(Scan(diagonal, loop.delay, duty, grid, loop._system))
                 keys.append((loop, result, j))
+        retry_jobs, retry_keys = [], []
         roots = device.roots(jobs, self.frequency_rtol)
-        for (loop, result, j), frequencies in zip(keys, roots, strict=True):
-            result[j] = tuple(c for f in frequencies if (c := self._cycle(loop, duties[j], f)) is not None)
+        for job, key, frequencies in zip(jobs, keys, roots, strict=True):
+            loop, result, j = key
+            try:
+                result[j] = self._cycles(loop, job.duty, frequencies)
+            except _periodic.EdgeMismatch:
+                if job.diagonal is None:
+                    raise
+                # Rescan whole suspect rows together, not one GPU launch per bad root.
+                retry_jobs.append(job._replace(diagonal=None))
+                retry_keys.append(key)
+        if retry_jobs:
+            retries = device.roots(retry_jobs, self.frequency_rtol)
+            for (loop, result, j), frequencies in zip(retry_keys, retries, strict=True):
+                result[j] = self._cycles(loop, duties[j], frequencies)
         if mirrors:
             for loop, row in zip(loops, results, strict=True):
                 if isinstance(loop._system, Modes):
@@ -172,6 +203,9 @@ class Analytic:
                             for p in row[k]
                         )
         return results
+
+    def _cycles(self, loop, duty, frequencies):
+        return tuple(c for f in frequencies if (c := self._cycle(loop, duty, f)) is not None)
 
     def _cycle(self, loop, h, f):
         m, delay = loop._system, loop.delay

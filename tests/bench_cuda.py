@@ -56,6 +56,21 @@ def main():
             if after > before:
                 slower.append(name)
 
+    # The archived solver did not scan arbitrary state matrices. Use the CPU matrix solver.
+    rates = 1 / (330e-12 * np.array([1000, 1010, 1020, 1030]))
+    a = -np.diag(rates) + np.diag(rates[1:], -1)
+    loops = [
+        Loop.from_state_space(a, [rates[0], 0, 0, 0], [0, 0, 0, 1], delay=d)
+        for d in np.linspace(29.7e-9, 36.3e-9, 32)
+    ]
+    duties = [0.3, 0.5, 0.8]
+    cpu_ms, cpu = measure(lambda: Analytic().batch(loops, duties))
+    gpu_ms, gpu = measure(lambda: Analytic(backend="cuda").batch(loops, duties))
+    for left, right in zip(cpu, gpu, strict=True):
+        for (p,), (q,) in zip(left, right, strict=True):
+            np.testing.assert_allclose(p.frequency_hz, q.frequency_hz, rtol=1e-9)
+    print(f"32×3 coupled RC scans: CPU {cpu_ms:.2f} ms, CUDA {gpu_ms:.2f} ms")
+
     # The archive had no GPU switching backend. Compare its threaded CPU implementation.
     delays = np.linspace(150e-9, 160e-9, 4096)
     archive = old.Loop.from_zpk(*zpk, delay=delays)

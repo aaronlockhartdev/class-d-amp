@@ -131,27 +131,29 @@ def _cascade(z, p, gain):
     return Matrix.balanced(a, b, gain * c, gain * d)
 
 
-@dataclass(frozen=True, eq=False, init=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Loop:
     """One real LTI circuit. Delay is the command-to-bridge transport time in seconds."""
 
     delay: float
-    poles: np.ndarray
+    poles: np.ndarray = field(init=False)
     _system: Matrix | Modes = field(repr=False)
     _zpk: tuple | None = field(repr=False, default=None)
 
-    def __init__(self, A: ArrayLike, B: ArrayLike, C: ArrayLike, D: float = 0.0, *, delay: float = 0.0):
+    @classmethod
+    def from_state_space(
+        cls, A: ArrayLike, B: ArrayLike, C: ArrayLike, D: float = 0.0, *, delay: float = 0.0
+    ):
         """x' = Ax + Bu. Command +1 when Cx + Du is below the supplied drive."""
         a, b, c, d = _matrices(A, B, C, D, 1)
-        self._init(Matrix.balanced(a, b.ravel(), c.ravel(), d.item()), delay)
+        return cls(_system=Matrix.balanced(a, b.ravel(), c.ravel(), d.item()), delay=delay)
 
     @classmethod
     def from_ports(cls, A: ArrayLike, B: ArrayLike, C: ArrayLike, D: ArrayLike, *, delay: float = 0.0):
         """Inputs [bridge, drive], outputs [comparator error, measurement]. Negative error commands +1."""
         a, b, c, d = _matrices(A, B, C, D, 2)
-        loop = cls.__new__(cls)
-        loop._init(Matrix.balanced(a, b[:, 0], c[0], d[0, 0], b[:, 1], d[0, 1], np.r_[c[1], d[1]]), delay)
-        return loop
+        system = Matrix.balanced(a, b[:, 0], c[0], d[0, 0], b[:, 1], d[0, 1], np.r_[c[1], d[1]])
+        return cls(_system=system, delay=delay)
 
     @classmethod
     def from_zpk(cls, zeros: ArrayLike, poles: ArrayLike, gain: float, *, delay: float = 0.0):
@@ -159,22 +161,18 @@ class Loop:
         z, p, k = _roots(zeros), _roots(poles), scalar(gain, "gain")
         if z.size > p.size:
             raise ValueError("feedback must be proper")
-        loop = cls.__new__(cls)
         with np.errstate(over="raise", divide="raise", invalid="raise"):
             system = _modes(z, p, k) or _cascade(z, p, k)
-        loop._init(system, delay, (z, p, k))
-        return loop
+        return cls(_system=system, delay=delay, _zpk=(z, p, k))
 
-    def _init(self, system, delay, zpk=None):
-        delay = scalar(delay, "delay")
+    def __post_init__(self):
+        delay = scalar(self.delay, "delay")
         if delay < 0:
             raise ValueError("delay must be nonnegative")
-        poles = np.linalg.eigvals(system.a) if zpk is None else zpk[1]
+        poles = np.linalg.eigvals(self._system.a) if self._zpk is None else self._zpk[1]
         poles.flags.writeable = False
         object.__setattr__(self, "delay", delay)
         object.__setattr__(self, "poles", poles)
-        object.__setattr__(self, "_system", system)
-        object.__setattr__(self, "_zpk", zpk)
 
     def response(self, frequency_hz: ArrayLike):
         """Complex bridge-to-comparator path with delay, without inversion."""

@@ -7,11 +7,20 @@ from socd.sim import Analytic, Loop, Status, Switching, Tone, harmonic_error
 
 
 class SimulatorTests(unittest.TestCase):
+    def test_state_space_preserves_physical_units(self):
+        args = ([[-1e5]], [2e5], [0.5], 0.01)
+        named = Loop.from_state_space(*args, delay=1e-6)
+        s = 2j * np.pi * 1000
+        self.assertAlmostEqual(named.response(1000), (1e5 / (s + 1e5) + 0.01) * np.exp(-s * 1e-6))
+        trace = Switching().run(named, 0.5e-6)
+        self.assertAlmostEqual(trace.final_state.x[0], -2 * np.expm1(-0.05))
+        self.assertIsNone(trace.sample(5e6).output)
+
     def test_gain_is_derivative_along_same_orbit(self):
         num, den = figure2(4)
         loops = [
             fixture_loop(num.coef, den.coef, 150e-9),
-            Loop([[-1e5]], [1e5], [1.0], delay=1e-6),
+            Loop.from_state_space([[-1e5]], [1e5], [1.0], delay=1e-6),
             Loop.from_zpk([], [-1e5], 1e5, delay=1e-6),
         ]
         for loop in loops:
@@ -26,13 +35,13 @@ class SimulatorTests(unittest.TestCase):
         self.assertAlmostEqual(idle.dc_gain, 1 / (z / -np.expm1(-z) - 1), places=10)
 
     def test_hidden_growing_state_is_not_cancelled(self):
-        loop = Loop(np.diag([-1e5, 1e6]), [1e5, 0], [1, 0], delay=1e-6)
+        loop = Loop.from_state_space(np.diag([-1e5, 1e6]), [1e5, 0], [1, 0], delay=1e-6)
         (point,) = Analytic().solve(loop)
         self.assertFalse(point.stable)
         self.assertAlmostEqual(point.spectral_radius, np.exp(1e6 / point.frequency_hz))
 
     def test_scan_is_per_duty_and_includes_band_edges(self):
-        loop = Loop([[0]], [1e6], [1], -1)
+        loop = Loop.from_state_space([[0]], [1e6], [1], -1)
         for band in [(250e3, 400e3), (100e3, 250e3)]:
             (point,) = Analytic(frequency_range_hz=band).solve(loop)
             self.assertAlmostEqual(point.frequency_hz, 250e3)
@@ -45,7 +54,7 @@ class SimulatorTests(unittest.TestCase):
         tones = (Tone(1000, 0.1), Tone(3000, 0.2, 0.2))
         loops = [
             Loop.from_zpk([], [-1e5], 1e5, delay=1e-6),
-            Loop([[-1e5]], [1e5], [1], delay=1e-6),
+            Loop.from_state_space([[-1e5]], [1e5], [1], delay=1e-6),
             Loop.from_ports([[-1e5]], [[1e5, 0]], [[1], [0]], [[0, -1], [0, 1]], delay=1e-6),
         ]
         run = Switching().run
@@ -91,7 +100,7 @@ class SimulatorTests(unittest.TestCase):
             ([[0]], [1], [1], np.nan),
         ):
             with self.assertRaises(ValueError):
-                Loop(*args)
+                Loop.from_state_space(*args)
         for args in (([1, 2], [-1], 1.0), ([], [1j], 2.0), ([], [-1], np.inf)):
             with self.assertRaises(ValueError):
                 Loop.from_zpk(*args)

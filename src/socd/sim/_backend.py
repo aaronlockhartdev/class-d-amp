@@ -39,3 +39,15 @@ class Trajectory(NamedTuple):
     pending: np.ndarray
     steps: np.ndarray
     on_edge: bool
+
+
+class EventResult(NamedTuple):
+    status: int
+    elapsed: float
+    bridge: int
+    step: int
+    head: int
+    x: np.ndarray
+    decisions: np.ndarray
+    uncertainty: float
+    gain: float

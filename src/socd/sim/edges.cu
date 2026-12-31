@@ -1,3 +1,5 @@
+#ifndef MATRIX_ORDER
+using Entry = double2;
 // FP64 scalar form of _modal.edge_error. q always has nonpositive real part.
 __device__ double2 mul(double2 a, double2 b) {
     return make_double2(a.x*b.x - a.y*b.y, a.x*b.y + a.y*b.x);
@@ -60,10 +62,15 @@ struct Circuit {
     }
 };
 
-#define PARAMS const double2 *p, const double2 *c, const double *direct, const double *delay, \
+#define ROW_STRIDE order
+#else
+#define ROW_STRIDE (MATRIX_ORDER * (MATRIX_ORDER + 1))
+#endif
+
+#define PARAMS const Entry *p, const Entry *c, const double *direct, const double *delay, \
                const double *duty, const double *grid, const int2 *ids, int order, int width
-#define LOAD_ROW(i) const int2 id = ids[i]; \
-    const Circuit circuit{p+id.x*order, c+id.x*order, direct[id.x], delay[id.x], duty[i], order}; \
+#define LOAD_ROW(i) const int2 id = ids[i]; const int stride = ROW_STRIDE; \
+    const Circuit circuit{p+id.x*stride, c+id.x*order, direct[id.x], delay[id.x], duty[i], order}; \
     const double* axis = grid + id.y*width
 
 // Adjacent tiles share one endpoint. Compact both crossing directions on device.

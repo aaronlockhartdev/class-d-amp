@@ -51,7 +51,9 @@ class StateSpaceTests(unittest.TestCase):
     def test_multiple_feedback_sources_share_one_lc(self):
         l, c = 30e-6, 680e-9
         for r, expected in [(2.0, 470661), (4.0, 339011), (8.0, 243206)]:
-            loop = Loop([[0, -1 / l], [1 / c, -1 / (r * c)]], [1 / l, 0], [0.1, 0.8], 5e-5, delay=150e-9)
+            loop = Loop.from_state_space(
+                [[0, -1 / l], [1 / c, -1 / (r * c)]], [1 / l, 0], [0.1, 0.8], 5e-5, delay=150e-9
+            )
             (point,) = Analytic().solve(loop)
             self.assertTrue(point.stable)
             self.assertAlmostEqual(point.frequency_hz, expected, delta=0.5)
@@ -63,7 +65,7 @@ class StateSpaceTests(unittest.TestCase):
         w = 2 * np.pi * 500e3
         a = np.kron(np.eye(6), [[-200, -w], [w, -200]])
         b = np.tile([1.0, 0.0], 6)
-        model = Loop(a, b, b / 6)
+        model = Loop.from_state_space(a, b, b / 6)
         expected = 0.5 / 200 + 0.5 / (200 + 2j * w)
         np.testing.assert_allclose(model.response(500e3), expected, rtol=1e-9)
         self.assertEqual(len(model.poles), 12)
@@ -84,7 +86,7 @@ class StateSpaceTests(unittest.TestCase):
         ]
         for num, den, delay in circuits:
             reference = fixture_loop(num, den, delay)
-            loop = Loop(*tf2ss(num[::-1], den[::-1]), delay=delay)
+            loop = Loop.from_state_space(*tf2ss(num[::-1], den[::-1]), delay=delay)
             for h in [0.3, 0.5]:
                 actual = Analytic().solve(loop, h)
                 expected = Analytic().solve(reference, h)
@@ -105,7 +107,7 @@ class StateSpaceTests(unittest.TestCase):
     def test_nondiagonal_integrators_keep_physical_coordinates(self):
         a = np.array([[0.0, 3.0], [0.0, 0.0]])
         b, c = np.array([0.0, 2.0]), np.array([3.0, 4.0])
-        loop = Loop(a, b, c, 0.25)
+        loop = Loop.from_state_space(a, b, c, 0.25)
         a[0, 1] = 0  # Constructor owns a snapshot.
         trace = run(loop, 0.5, drive=100)
         np.testing.assert_allclose(trace.final_state.x, [0.75, 1.0])
@@ -117,7 +119,7 @@ class StateSpaceTests(unittest.TestCase):
     def test_growing_complex_modes_and_hidden_crossing(self):
         a = np.array([[0.0, 1.0], [-25.0, 1.0]])
         b = np.array([0.0, 25.0])
-        loop = Loop(a, b, [1.0, 0.0], delay=3.0)
+        loop = Loop.from_state_space(a, b, [1.0, 0.0], delay=3.0)
         trace = run(loop, 1.25, drive=1.4)
         ref = solve_ivp(
             lambda t, x: a @ x + b,
@@ -146,7 +148,7 @@ class StateSpaceTests(unittest.TestCase):
                 np.testing.assert_allclose(trace.duty, h, atol=1e-9)
 
     def test_delayed_jump_and_instantaneous_chatter(self):
-        loop = Loop([[-1.0]], [1.0], [0.1], 1.0, delay=0.125)
+        loop = Loop.from_state_space([[-1.0]], [1.0], [0.1], 1.0, delay=0.125)
         trace = run(loop, 0.5)
         np.testing.assert_array_equal(trace.comparator_times_s, [0.0, 0.125, 0.25, 0.375, 0.5])
         np.testing.assert_array_equal(trace.switching_times_s, [0.125, 0.25, 0.375, 0.5])

@@ -2,9 +2,10 @@
 
 import os
 import unittest
+from unittest.mock import patch
 
 import numpy as np
-from reference_loops import NCORE, fixture_loop, reconstructed
+from reference_loops import NCORE, cascade, fixture_loop, reconstructed
 
 from socd.sim import Analytic, Loop, State, Status, Switching, Tone
 
@@ -14,7 +15,7 @@ def circuits():
         Loop.from_zpk([], [-1e5], 1e5, delay=1e-6),
         Loop.from_ports([[-1e5]], [[1e5, 0]], [[1], [1]], [[0, -1], [0, 0]], delay=1e-6),
         fixture_loop(*reconstructed(NCORE)),
-        Loop([[0]], [1e6], [1], -1),
+        Loop.from_state_space([[0]], [1e6], [1], -1),
         Loop.from_zpk([], [-2e5], 2e5, delay=1.1e-6),
     ]
 
@@ -32,6 +33,55 @@ class BatchTests(unittest.TestCase):
             np.testing.assert_allclose(trace.frequency_hz, seed.frequency_hz)
         with self.assertRaises(ValueError):
             Switching().batch(loops, 0.001, initial=seeds[:-1])
+
+    def test_independent_tone_sweep(self):
+        loop = circuits()[1]
+        tones = [Tone(f, 0.08) for f in np.geomspace(1000, 20000, 4)]
+        seeds = [State(loop, np.zeros(1), tones=(tone,)) for tone in tones]
+        for backend in ["cpu", "cuda"] if os.getenv("SOCD_TEST_CUDA") == "1" else ["cpu"]:
+            engine = Switching(backend=backend)
+            batch = engine.batch([loop] * len(seeds), 100e-6, initial=seeds)
+            for trace, tone in zip(batch, tones, strict=True):
+                single = engine.run(loop, 100e-6, tones=[tone])
+                self.assertIs(trace.status, Status.OK)
+                self.assertEqual(trace.initial_state.tones, (tone,))
+                np.testing.assert_allclose(
+                    trace.switching_times_s, single.switching_times_s, atol=1e-12, rtol=0
+                )
+
+    def test_double_integrator_has_no_isolated_frequency(self):
+        loop = Loop.from_state_space([[0, 1], [0, 0]], [0, 1], [1, 0])
+        self.assertEqual(Analytic().solve(loop), ())
+
+    def test_shallow_root_near_modal_condition_limit(self):
+        # cond(V) ≈ 99502. A tiny voltage residual used to cost up to 0.005 Hz.
+        loop = Loop.from_state_space([[-1e5, 0], [1e5, -100002.01]], [1e5, 0], [0, 1], delay=1e-8)
+        # Bisection of the two exponential edge responses with 55-digit decimal arithmetic.
+        expected = [391172.509319288, 562996.451067113, 636464.241245095, 649510.532824828, 464905.230427543]
+        for backend in ["cpu", "cuda"] if os.getenv("SOCD_TEST_CUDA") == "1" else ["cpu"]:
+            rows = Analytic(backend=backend).sweep(loop, [0.1, 0.25, 0.4, 0.5, 0.85])
+            np.testing.assert_allclose([p.frequency_hz for (p,) in rows], expected, rtol=1e-10)
+
+    def test_bad_modal_scans_retry_together(self):
+        from socd.sim import _cpu
+
+        loop = circuits()[1]
+        duties = [0.3, 0.5, 0.7]
+        expected = Analytic().sweep(loop, duties)
+        roots = _cpu.roots
+        batches = []
+
+        def perturb(jobs, rtol):
+            batches.append([job.duty for job in jobs])
+            for job, row in zip(jobs, roots(jobs, rtol), strict=True):
+                yield [f * 1.01 for f in row] if job.diagonal is not None and job.duty != 0.5 else row
+
+        with patch.object(_cpu, "roots", perturb):
+            actual = Analytic().sweep(loop, duties)
+        self.assertEqual(batches, [duties, [0.3, 0.7]])
+        for (p,), (q,) in zip(actual, expected, strict=True):
+            self.assertEqual(p.duty, q.duty)
+            self.assertAlmostEqual(p.frequency_hz, q.frequency_hz, delta=1e-5)
 
     def test_no_implicit_fallback(self):
         loop = circuits()[0]
@@ -56,15 +106,38 @@ class CudaTests(unittest.TestCase):
                     np.testing.assert_allclose(p.dc_gain, q.dc_gain, rtol=1e-7)
                     self.assertEqual(p.stable, q.stable)
                     self.assertEqual(p.state is None, q.state is None)
-        with self.assertRaises(NotImplementedError):
-            Analytic(backend="cuda").solve(Loop([[0, 1], [0, 0]], [0, 1], [1, 0]))
+
+    def test_mixed_matrix_and_modal_scans(self):
+        # Four distinct but closely spaced RC poles, well beyond the modal condition limit.
+        rates = 1 / (330e-12 * np.array([1000, 1010, 1020, 1030]))
+        a = -np.diag(rates) + np.diag(rates[1:], -1)
+        rc = Loop.from_state_space(a, [rates[0], 0, 0, 0], [0, 0, 0, 1], delay=33e-9)
+        loops = [
+            rc,
+            circuits()[0],
+            Loop.from_zpk([], [-1e5, -1e5], 1e10, delay=1e-6),
+            Loop.from_state_space([[0, 1e6], [0, 0]], [0, 1e6], [1, 1], -1),
+            Loop.from_state_space([[0, 1e5], [-1e5, 0]], [0, 1e5], [1, 1], delay=1e-6),
+        ]
+        # Keep the undamped pair's exact resonance outside the band.
+        opts = {"frequency_range_hz": (50e3, 1e6), "frequency_points": 270}
+        duties = [0.5, 0.3, 0.8]
+        cpu = Analytic(**opts).batch(loops, duties)
+        gpu = Analytic(backend="cuda", **opts).batch(loops, duties)
+        self.assertAlmostEqual(gpu[0][0][0].frequency_hz, 450517.010151, places=5)
+        for left, right in zip(cpu, gpu, strict=True):
+            for (p,), (q,) in zip(left, right, strict=True):
+                self.assertEqual(p.duty, q.duty)
+                np.testing.assert_allclose(p.frequency_hz, q.frequency_hz, rtol=1e-9)
+                np.testing.assert_allclose(p.dc_gain, q.dc_gain, rtol=1e-7)
+                self.assertEqual(p.stable, q.stable)
 
     def test_cuda_grid_boundaries_and_hidden_modes(self):
-        integrator = Loop([[0]], [1e6], [1], -1)
+        integrator = Loop.from_state_space([[0]], [1e6], [1], -1)
         for band in ((250e3, 400e3), (1e5, 250e3)):
             (point,) = Analytic(backend="cuda", frequency_range_hz=band).solve(integrator)
             self.assertAlmostEqual(point.frequency_hz, 250e3)
-        hidden = Loop(np.diag([-1e5, 1e6]), [1e5, 0], [1, 0], delay=1e-6)
+        hidden = Loop.from_state_space(np.diag([-1e5, 1e6]), [1e5, 0], [1, 0], delay=1e-6)
         (point,) = Analytic(backend="cuda").solve(hidden)
         self.assertFalse(point.stable)
         self.assertAlmostEqual(point.frequency_hz, 261913.352888, places=5)
@@ -81,6 +154,93 @@ class CudaTests(unittest.TestCase):
                 np.testing.assert_allclose(a.comparator_times_s, b.comparator_times_s, atol=1e-12, rtol=0)
                 np.testing.assert_allclose(a.final_state.x, b.final_state.x, atol=1e-8)
                 np.testing.assert_allclose(a.sample(2e6).feedback, b.sample(2e6).feedback, atol=1e-8)
+
+    def test_scalar_rail_uses_closed_form(self):
+        loop = Loop.from_state_space([[-1e5]], [1e5], [1], delay=1e-6)
+        trace = Switching(backend="cuda", max_windows=1).run(loop, 0.001, drive=1)
+        self.assertIs(trace.status, Status.OK)
+        self.assertFalse(trace.comparator_times_s.size)
+        self.assertAlmostEqual(trace.final_state.x[0], 1)
+
+    def test_repeated_poles(self):
+        # A cascade needs t*exp(p*t); independent equal poles do not.
+        cascade = Loop.from_state_space([[-1e5, 0], [1e5, -1e5]], [1e5, 0], [0, 1], delay=1e-6)
+        parallel = Loop.from_state_space(-1e5 * np.eye(2), [1e5, 1e5], [0.5, 0.5], delay=1e-6)
+        [(idle,)], [(seed,)] = Analytic(backend="cuda").batch([parallel, cascade])
+        self.assertAlmostEqual(idle.frequency_hz, 261913.352888, places=5)
+        self.assertAlmostEqual(seed.frequency_hz, 67305.397813, places=5)
+        trace = Switching(backend="cuda").run(cascade, 100e-6, initial=seed)
+        self.assertIs(trace.status, Status.OK)
+        self.assertGreater(trace.frequency_hz.size, 0)
+        np.testing.assert_allclose(trace.frequency_hz, seed.frequency_hz, rtol=1e-8)
+
+    def test_mixed_batch_retries(self):
+        # Only the faster circuit exceeds the initial 512-event buffer.
+        fast = Loop.from_zpk([], [-1e5], 1e5, delay=3e-7)
+        slow = circuits()[0]
+        loops = [fast, slow]
+        cpu = Switching().batch(loops, 400e-6)
+        self.assertGreater(cpu[0].comparator_times_s.size, 512)
+        self.assertLess(cpu[1].comparator_times_s.size, 512)
+        gpu = Switching(backend="cuda").batch(loops * 256, 400e-6)
+        self.assertEqual(len(gpu), 512)
+        for i, trace in enumerate(gpu):
+            self.assertIs(trace.status, Status.OK)
+            np.testing.assert_allclose(
+                trace.comparator_times_s, cpu[i % 2].comparator_times_s, atol=1e-12, rtol=0
+            )
+            np.testing.assert_array_equal(trace.switching_levels, cpu[i % 2].switching_levels)
+
+    def test_specialization_boundary(self):
+        # Exercise both modal and matrix paths either side of the CUDA specialization limit.
+        loops = [Loop.from_zpk([], [], 1, delay=1e-6), *cascade(16), *cascade(17), cascade(34)[0]]
+        cpu = Switching().batch(loops, 20e-6)
+        gpu = Switching(backend="cuda").batch(loops, 20e-6)
+        for a, b in zip(cpu, gpu, strict=True):
+            self.assertIs(a.status, Status.OK)
+            self.assertIs(b.status, Status.OK)
+            np.testing.assert_allclose(a.switching_times_s, b.switching_times_s, atol=1e-12, rtol=0)
+            np.testing.assert_allclose(a.final_state.x, b.final_state.x, atol=1e-8, rtol=1e-9)
+
+    def test_custom_kernel_state_and_failure_parity(self):
+        rc = Loop.from_zpk([], [-1e5], 1e5, delay=1e-6)
+        pair = Loop.from_state_space([[-1e5, 0], [1e5, -1e5]], [1e5, 0], [0, 1], delay=1e-6)
+        hyst = Loop.from_state_space([[0, 0], [0, -1e5]], [1e6, 0], [1, 0], -1)
+        jump = Loop.from_state_space([[-1e5, 0], [0, -1e5]], [1e5, 0], [1, 0], 0.02, delay=1e-6)
+        # First delayed bridge transition coincides with an input change.
+        steps = [(0, -2), (1e-7, 2), (1e-6, -2), (2e-6, 0)]
+        for loop, settings, drive in (
+            (jump, {}, steps),
+            (hyst, {}, None),
+            (pair, {"max_events": 3}, None),
+            (fixture_loop(*reconstructed(NCORE)), {"max_windows": 1}, None),
+            (Loop.from_zpk([], [-1e5], 1e5), {}, None),
+            (rc, {}, steps),
+        ):
+            a = Switching(**settings).run(loop, 100e-6, drive=drive)
+            b = Switching(backend="cuda", **settings).run(loop, 100e-6, drive=drive)
+            self.assertEqual(a.status, b.status)
+            self.assertAlmostEqual(a.duration_s, b.duration_s, delta=1e-12)
+            self.assertEqual(a.final_state.bridge, b.final_state.bridge)
+            np.testing.assert_allclose(a.comparator_times_s, b.comparator_times_s, rtol=0, atol=1e-12)
+            np.testing.assert_allclose(a.final_state.x, b.final_state.x, rtol=0, atol=1e-8)
+            np.testing.assert_allclose(a.final_state.pending_s, b.final_state.pending_s, rtol=0, atol=1e-12)
+
+    def test_cuda_resume_with_queued_steps_and_tones(self):
+        for loop in (
+            circuits()[0],
+            Loop.from_state_space([[-1e5, 0], [1e5, -1e5]], [1e5, 0], [0, 1], delay=1e-6),
+        ):
+            drive = [(0, 2), (1e-6, -2), (1.1e-6, 2), (1.2e-6, -2), (2e-6, 0)]
+            tones = (Tone(1000, 0.05, 0.3),)
+            cpu = Switching().run(loop, 50e-6, drive=drive, tones=tones)
+            gpu = Switching(backend="cuda")
+            a = gpu.run(loop, 2e-6, drive=drive, tones=tones)
+            self.assertGreater(len(a.final_state.pending_s), 1)
+            b = gpu.run(loop, 48e-6, initial=a.final_state)
+            edges = np.r_[a.switching_times_s, 2e-6 + b.switching_times_s]
+            np.testing.assert_allclose(edges, cpu.switching_times_s, atol=1e-12, rtol=0)
+            np.testing.assert_allclose(b.final_state.x, cpu.final_state.x, atol=1e-8, rtol=0)
 
     def test_limits_restart_and_buffer_growth(self):
         loop = circuits()[0]

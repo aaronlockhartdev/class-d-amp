@@ -7,7 +7,7 @@ from numba import get_num_threads, njit
 from scipy.optimize import brentq
 
 from . import _events, _modal, _periodic
-from ._backend import Scan, Trajectory
+from ._backend import EventResult, Scan, Trajectory
 
 
 def roots(rows: list[Scan], rtol):
@@ -45,7 +45,7 @@ def _run(p, c, direct, delay, x, bridge, pending, steps, on_edge, duration, tol,
     workspace = _events._workspace(p) if p.ndim == 2 else None
     x = x.copy()
     times = np.empty(limit)
-    status, t, drive, step, count, head = _events.evolve(
+    status, t, drive, step, count, head, worst, peak = _events.evolve(
         p,
         c,
         direct,
@@ -62,7 +62,7 @@ def _run(p, c, direct, delay, x, bridge, pending, steps, on_edge, duration, tol,
         np.empty_like(x),
         workspace,
     )
-    return status, t, drive, step, head, x, times[:count].copy()
+    return EventResult(status, t, drive, step, head, x, times[:count].copy(), worst, peak)
 
 
 def trajectories(rows: list[Trajectory], duration, settings):

@@ -5,22 +5,26 @@ from functools import cache
 from pathlib import Path
 
 import numpy as np
-from numba import cuda
 
 from . import _events
-from ._backend import Scan, Trajectory
+from ._backend import EventResult, Scan, Trajectory
 
-_THREADS = 128
+# One warp per block distributes even modest batches across more SMs.
+_THREADS = 32
 _WORKSPACE = 64 << 20
 
 
 @cache
-def _kernels():
+def _kernels(matrix_order=0):
     try:
         import cupy as cp
     except ImportError as exc:
         raise RuntimeError("install the cuda extra to use the CUDA analytic backend") from exc
-    module = cp.RawModule(code=Path(__file__).with_name("edges.cu").read_text())
+    code = Path(__file__).with_name("edges.cu").read_text()
+    if matrix_order:
+        matrix = Path(__file__).with_name("matrix.cu").read_text()
+        code = f"#define MATRIX_ORDER {matrix_order}\n{matrix}\n{code}"
+    module = cp.RawModule(code=code)
     return cp, module.get_function("bracket"), module.get_function("refine")
 
 
@@ -37,25 +41,24 @@ def _chunks(indices, row_bytes):
         yield indices[i : i + count]
 
 
-def _upload(values):
-    return cuda.to_device(np.ascontiguousarray(values))
-
-
 def roots(rows: list[Scan], rtol):
-    if any(r.diagonal is None for r in rows):
-        raise NotImplementedError(
-            "CUDA scanning needs a well-conditioned eigenbasis; use backend='cpu' for this batch"
-        )
-    cp, bracket, refine = _kernels()
     values = [[] for _ in rows]
-    for (n, width), indices in _groups(rows, lambda r: (r.diagonal[0].size, r.grid.size)):
-        for ids in _chunks(indices, 32 * n + 32 * width + 32):
+
+    def group(row):
+        if row.diagonal is None:
+            return True, row.system.b.size, row.grid.size
+        return False, row.diagonal[0].size, row.grid.size
+
+    for (matrix, n, width), indices in _groups(rows, group):
+        cp, bracket, refine = _kernels(n if matrix else 0)
+        row_bytes = 8 * n * (n + 2) if matrix else 32 * n
+        for ids in _chunks(indices, row_bytes + 32 * width + 32):
             # Duty rows share the same modal coefficients and usually the same frequency grid.
             circuits, grids = {}, {}
             representatives, axes, lookup = [], [], []
             for i in ids:
                 job = rows[i]
-                circuit = circuits.setdefault(id(job.diagonal), len(circuits))
+                circuit = circuits.setdefault(id(job.system), len(circuits))
                 axis = grids.setdefault(id(job.grid), len(grids))
                 if circuit == len(representatives):
                     representatives.append(job)
@@ -63,7 +66,12 @@ def roots(rows: list[Scan], rtol):
                     axes.append(job.grid)
                 lookup.append((circuit, axis))
             lookup = np.asarray(lookup, np.int32)
-            p, c, d = zip(*(r.diagonal for r in representatives), strict=True)
+            if matrix:
+                p = [np.append(r.system.a, r.system.b) for r in representatives]
+                c = [r.system.c for r in representatives]
+                d = [r.system.d for r in representatives]
+            else:
+                p, c, d = zip(*(r.diagonal for r in representatives), strict=True)
             args = (
                 cp.asarray(np.stack(p)),
                 cp.asarray(np.stack(c)),
@@ -95,127 +103,104 @@ def roots(rows: list[Scan], rtol):
     return values
 
 
-@cuda.jit
-def _simulate(
-    op,
-    c,
-    direct,
-    delay,
-    states,
-    bridge,
-    pending,
-    steps,
-    on_edge,
-    duration,
-    tol,
-    windows,
-    events,
-    following,
-    norms,
-    offsets,
-    columns,
-    terms,
-    coeff,
-    summary,
-):
-    i = cuda.grid(1)
-    if i >= states.shape[0]:
-        return
-    workspace = (norms[i], offsets, columns, terms[i], coeff[i])
-    code, t, level, step, count, head = _events.evolve(
-        op[i],
-        c[i],
-        direct[i],
-        delay[i],
-        states[i],
-        bridge[i],
-        pending[i],
-        steps[i],
-        duration,
-        tol,
-        windows,
-        on_edge[i],
-        events[:, i],
-        following[i],
-        workspace,
+_SPECIALIZE_THROUGH = 16
+
+
+def _scratch(n, matrix):
+    # Saved state, timing tangent, plus either modal derivatives or two vectors, Taylor terms and coefficients.
+    return 4 * n + max(33, n + 1) * (n + 1) if matrix else 3 * n
+
+
+@cache
+def _switch_kernel(n, matrix):
+    import cupy as cp
+
+    options = (f"-DORDER={n}",) + (("-DMATRIX",) if matrix else ())
+    code = Path(__file__).with_name("switching.cu").read_text()
+    return cp.RawModule(code=code, options=options).get_function("simulate")
+
+
+def _device_batch(jobs, duration, settings, capacity, stride):
+    import cupy as cp
+
+    operators, c, direct, delay, x, bridge, pending, steps, on_edge = zip(*jobs, strict=True)
+    count, n = len(jobs), len(x[0])
+    matrix = operators[0].ndim == 2
+    order = n if n <= _SPECIALIZE_THROUGH else 0
+    pitch = 0 if order else _scratch(n, matrix)
+    states = cp.asarray(np.stack(x))
+    events, summary = cp.empty((capacity, stride)), cp.empty((count, 8))
+    args = (
+        cp.asarray(np.stack(operators), order="C"),
+        cp.asarray(np.stack(c)),
+        states,
+        cp.asarray(delay),
+        cp.asarray(bridge, dtype=cp.float64),
+        cp.asarray(np.stack(steps), order="C"),
+        cp.asarray(direct),
+        cp.asarray(np.stack(pending)),
+        cp.asarray(on_edge, dtype=cp.bool_),
+        events,
+        cp.empty_like(events),  # Timing shifts follow the same transport FIFO.
+        summary,
+        np.float64(duration),
+        np.float64(settings.time_tol_s),
+        np.int64(settings.max_windows),
+        np.int32(count),
+        np.int32(capacity),
+        np.int32(stride),
+        np.int32(len(pending[0])),
+        np.int32(len(steps[0])),
+        np.int32(n),
+        cp.empty((count, pitch), dtype=states.dtype),
+        np.int32(pitch),
     )
-    summary[i, 0] = code.value
-    summary[i, 1] = t
-    summary[i, 2] = level
-    summary[i, 3] = step
-    summary[i, 4] = count
-    summary[i, 5] = head
+    kernel = _switch_kernel(order, matrix)
+    kernel(((count + _THREADS - 1) // _THREADS,), (_THREADS,), args)
+    return summary, states, events
 
 
 def _launch(jobs, duration, settings, capacity):
-    operators, c, direct, delay, x, bridge, pending, steps, on_edge = zip(*jobs, strict=True)
-    op = np.stack(operators)
-    states = _upload(x)
-    count, n = states.shape
-    # Dense indexing is shared across the block. The CPU uses per-circuit sparse indices.
-    order = n if op.ndim == 3 else 0
-    norms = np.max(np.sum(abs(op[:, :n, :n]), axis=2), axis=1) if order else np.zeros(count)
-    offsets = np.arange(order + 1, dtype=np.int64) * order
-    columns = np.tile(np.arange(order, dtype=np.int64), order)
-    size = max(33, order + 1) if order else 1
-    terms = cuda.device_array((count, size, max(1, order)), dtype=np.float64)
-    coeff = cuda.device_array((count, size), dtype=np.float64)
-    summary = cuda.device_array((count, 6), dtype=np.float64)
-    events = cuda.device_array((capacity, count), dtype=np.float64)
-    _simulate[(count + _THREADS - 1) // _THREADS, _THREADS](
-        _upload(op),
-        _upload(c),
-        _upload(direct),
-        _upload(delay),
-        states,
-        _upload(bridge),
-        _upload(pending),
-        _upload(steps),
-        _upload(on_edge),
-        duration,
-        settings.time_tol_s,
-        settings.max_windows,
-        events,
-        cuda.device_array_like(states),
-        _upload(norms),
-        _upload(offsets),
-        _upload(columns),
-        terms,
-        coeff,
-        summary,
-    )
-    info = summary.copy_to_host()
-    used = int(info[:, 4].max())
-    times = events[:used].copy_to_host() if used else np.empty((0, count))
+    count = len(jobs)
+    # Avoid power-of-two strides thrashing the CPU cache when gathering traces.
+    stride = count + 16 if count % 512 == 0 else count
+    summary, states, events = _device_batch(jobs, duration, settings, capacity, stride)
+    info = summary.get()
+    times = events[: int(info[:, 4].max())].get()
+    final = states.get()
     return [
-        (int(code), t, int(level), int(step), int(head), state, times[: int(length), i].copy())
-        for i, ((code, t, level, step, length, head), state) in enumerate(
-            zip(info, states.copy_to_host(), strict=True)
+        EventResult(
+            int(code), t, int(level), int(step), int(head), state, times[: int(length), i].copy(), worst, peak
+        )
+        for i, ((code, t, level, step, length, head, worst, peak), state) in enumerate(
+            zip(info, final, strict=True)
         )
     ]
 
 
 def trajectories(rows: list[Trajectory], duration, settings):
     # Parallelism is across independent traces, never across dependent relay decisions.
-    from importlib.util import find_spec
-
-    # The legacy CUDA module bundled with Numba isn't the CUDA 13 driver binding.
-    if find_spec("numba_cuda") is None or not cuda.is_available():
-        raise RuntimeError("install the cuda extra and a compatible NVIDIA driver for CUDA switching")
+    try:
+        import cupy as cp
+    except ImportError as exc:
+        raise RuntimeError("install the cuda extra to use CUDA switching") from exc
+    if not cp.cuda.is_available():
+        raise RuntimeError("CUDA switching requires a compatible NVIDIA driver")
     results = [None] * len(rows)
     for _, ids in _groups(rows, lambda r: (r.operator.shape, r.pending.size, len(r.steps))):
         row = rows[ids[0]]
         n = row.x.size
         fixed = row.operator.nbytes + row.steps.nbytes + row.pending.nbytes + 48 * n + 128
-        if row.operator.ndim == 2:
-            fixed += 8 * max(33, n + 1) * (n + 1)
-        capacity = min(settings.max_events, 512)
+        if not 0 < n <= _SPECIALIZE_THROUGH:
+            fixed += row.x.itemsize * _scratch(n, row.operator.ndim == 2)
+        # Estimate two events per 500 kHz cycle, then grow on demand.
+        capacity = min(settings.max_events, max(512, int(min(duration * 1e6, 8192))))
         while ids:
             retry = []
-            for chunk in _chunks(ids, fixed + 8 * capacity):
+            for chunk in _chunks(ids, fixed + 16 * capacity):
                 outputs = _launch([rows[i] for i in chunk], duration, settings, capacity)
                 for i, result in zip(chunk, outputs, strict=True):
-                    if result[0] == _events.Status.EVENT_LIMIT and capacity < settings.max_events:
+                    if result.status == _events.Status.EVENT_LIMIT and capacity < settings.max_events:
                         retry.append(i)
                     else:
                         results[i] = result

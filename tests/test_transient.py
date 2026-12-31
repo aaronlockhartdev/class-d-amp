@@ -122,7 +122,7 @@ class TransientTests(unittest.TestCase):
             {"drive": np.inf},
             {"initial_bridge": 0},
             {"initial": replace(limited.final_state, pending_s=np.array([2e-6]))},
-            {"initial": replace(limited.final_state, loop=Loop([[-1]], [1], [1]))},
+            {"initial": replace(limited.final_state, loop=Loop.from_state_space([[-1]], [1], [1]))},
         ):
             with self.assertRaises(ValueError):
                 run(RC, **{"duration": 1e-5, **args})

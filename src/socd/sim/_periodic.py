@@ -5,6 +5,10 @@ from numba import njit
 from scipy.linalg import expm
 
 
+class EdgeMismatch(ArithmeticError):
+    """The candidate frequency does not satisfy the physical periodic equations."""
+
+
 def edges(m, duty, period, delay, *, derivatives=False):
     """Zero-mean states just before each decision, then optional partials.
 
@@ -33,7 +37,7 @@ def edges(m, duty, period, delay, *, derivatives=False):
     dr, df = m.c @ np.linalg.solve(j[0], dh)
     tr, tf = m.c @ np.linalg.solve(j[0], dt)
     derivative = dr - 2 * m.d - tr * (df - dr) / (tf - tr) if tf != tr else np.nan
-    return states[:, 0], states[:, 1], derivative
+    return states[:, 0], states[:, 1], derivative, tf - tr
 
 
 @njit(cache=True)
@@ -59,13 +63,15 @@ def _polarity(step, x, c, drive, d, threshold, u, first, points):
 
 
 def orbit(m, duty, period, delay, points, stability, rtol):
-    rise, fall, derivative = edges(m, duty, period, delay, derivatives=True)
+    rise, fall, derivative, slope = edges(m, duty, period, delay, derivatives=True)
     # A sign change at a pole, or an ill-conditioned modal decomposition,
     # must not become a cycle unless the physical edge values agree.
     scale = abs(m.c) @ (abs(rise) + abs(fall)) + 2 * abs(m.d)
     scale += period * (abs(m.c @ (m.a @ rise - m.b)) + abs(m.c @ (m.a @ fall + m.b)))
-    if not abs(m.c @ (fall - rise) + 2 * m.d) <= max(1e-10, 10 * rtol) * scale:
-        raise ArithmeticError("periodic edge mismatch; check conditioning or narrow the band")
+    # At a shallow root a small voltage residual can still imply a large frequency error.
+    tolerance = max(1e-10, 10 * rtol) * min(scale, period * abs(slope)) + 64 * np.finfo(float).eps * scale
+    if not abs(m.c @ (fall - rise) + 2 * m.d) <= tolerance:
+        raise EdgeMismatch("periodic edge mismatch; check conditioning or narrow the band")
     mean = 2 * duty - 1
     dc = m.c @ rise - m.d * (1 + mean)
     n = m.b.size
