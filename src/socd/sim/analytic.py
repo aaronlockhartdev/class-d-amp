@@ -1,5 +1,6 @@
 """Periodic two-decision orbits. No carrier, timestep or Fourier cutoff is needed."""
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 from operator import index
 
@@ -8,8 +9,8 @@ from numpy.typing import ArrayLike
 
 from . import _modal, _periodic
 from ._backend import Backend, Scan, backend
-from ._batch import ResultBatch, column, offsets
-from .model import Loop, Modes, State, real, scalar
+from ._batch import ResultBatch, column, offsets, parallel
+from .model import Loop, Matrix, Modes, State, real, scalar
 
 
 @dataclass(frozen=True, eq=False)
@@ -221,20 +222,21 @@ class Analytic:
                         grid = np.append(full[full < limit], np.nextafter(limit, 0.0))
                 jobs.append(Scan(diagonal, loop.delay, duty, grid, loop._system))
                 keys.append((i, j))
-        retry_jobs, retry_keys = [], []
-        roots = device.roots(jobs, self.frequency_rtol)
-        for job, (i, j), found in zip(jobs, keys, roots, strict=True):
-            cycles, bad = self._cycles(loops[i], job.duty, *found)
-            if bad and job.diagonal is not None and not isinstance(job.system, Modes):
-                # Rescan whole suspect rows together, not one GPU launch per bad root.
-                retry_jobs.append(job._replace(diagonal=None))
-                retry_keys.append((i, j))
-            else:
-                results[i][j], rejected[i, j] = cycles, bad
-        if retry_jobs:
-            retries = device.roots(retry_jobs, self.frequency_rtol)
-            for (i, j), found in zip(retry_keys, retries, strict=True):
-                results[i][j], rejected[i, j] = self._cycles(loops[i], duties[j], *found)
+        found = device.roots(jobs, self.frequency_rtol)
+        cells = self._cycles(loops, keys, duties, found)
+        # Rescan whole suspect rows together, not one GPU launch per bad root.
+        suspect = [
+            n
+            for n, (job, (_, bad)) in enumerate(zip(jobs, cells, strict=True))
+            if bad and job.diagonal is not None and not isinstance(job.system, Modes)
+        ]
+        if suspect:
+            found = device.roots([jobs[n]._replace(diagonal=None) for n in suspect], self.frequency_rtol)
+            retries = self._cycles(loops, [keys[n] for n in suspect], duties, found)
+            for n, cell in zip(suspect, retries, strict=True):
+                cells[n] = cell
+        for (i, j), (cycles, bad) in zip(keys, cells, strict=True):
+            results[i][j], rejected[i, j] = cycles, bad
         if mirrors:
             for i, (loop, row) in enumerate(zip(loops, results, strict=True)):
                 if isinstance(loop._system, Modes):
@@ -246,52 +248,88 @@ class Analytic:
                         )
         return CycleBatch(results, len(duties), rejected)
 
-    def _cycles(self, loop, duty, frequencies, bad):
-        """Accepted cycles and the running count of numerically unusable samples or roots."""
-        cycles = []
-        for f in frequencies:
-            try:
-                cycle = self._cycle(loop, duty, f)
-            except (_periodic.EdgeMismatch, np.linalg.LinAlgError):
-                # One bad candidate says nothing about other modes, duties or circuits.
-                bad += 1
-                continue
-            if cycle is not None:
-                cycles.append(cycle)
-        return tuple(cycles), bad
+    def _cycles(self, loops, keys, duties, found):
+        """Per cell, the accepted cycles and the count of numerically unusable samples or roots.
 
-    def _cycle(self, loop, h, f):
-        m, delay = loop._system, loop.delay
-        if delay >= min(h, 1 - h) / f:
-            return None
-        args = (m, h, 1 / f, delay, self.waveform_points, self.stability)
-        if isinstance(m, Modes):
-            result = _modal.orbit(*args)
-            if result is None:
-                return None
-            dc, derivative, jac = result
-            state = loop
-        else:
-            result = _periodic.orbit(*args, self.frequency_rtol)
-            if result is None:
-                return None
-            rise, dc, derivative, jac = result
-            bias = _periodic.bias(m, 2 * h - 1, 0.0 if h == 0.5 else dc)
-            if bias is None:
-                state = None
+        One bad candidate says nothing about other modes, duties or circuits.
+        """
+        found = list(found)
+        rejected = [bad for _, bad in found]
+        candidates = [
+            (n, loops[i], duties[j], f)
+            for n, ((i, j), (frequencies, _)) in enumerate(zip(keys, found, strict=True))
+            for f in frequencies
+            if loops[i].delay < min(duties[j], 1 - duties[j]) / f
+        ]
+        systems = {
+            id(m): (
+                np.column_stack((m.a, m.b)),
+                m.c,
+                m.d,
+                np.linalg.qr(m.c[:, None], mode="complete")[0][:, 1:],
+            )
+            for m in {id(loop._system): loop._system for _, loop, _, _ in candidates}.values()
+            if isinstance(m, Matrix)
+        }
+
+        def verify(start, stop):
+            out = []
+            for _, loop, h, f in candidates[start:stop]:
+                m = loop._system
+                if isinstance(m, Modes):
+                    out.append(_modal.orbit(m, h, 1 / f, loop.delay, self.waveform_points, self.stability))
+                    continue
+                ab, c, d, basis = systems[id(m)]
+                if not self.stability:
+                    basis = basis[:, :0]
+                points = self.waveform_points
+                out.append(
+                    _periodic.orbit(ab, c, float(d), loop.delay, h, 1 / f, points, basis, self.frequency_rtol)
+                )
+            return out
+
+        orbits = [r for part in parallel(verify, len(candidates)) for r in part]
+        accepted, groups, maps = [], defaultdict(list), defaultdict(list)
+        for (n, loop, h, f), orbit in zip(candidates, orbits, strict=True):
+            m = loop._system
+            if isinstance(m, Modes):
+                if orbit is None:
+                    continue
+                dc, derivative, jac = orbit
+                rise = None
             else:
-                offset, drive = bias
-                rise = (rise + offset) * m.scale
-                pending = np.array([delay]) if delay else np.empty(0)
-                # An undelayed feedthrough jump leaves the threshold at once.
-                on_edge = bool(delay) or not m.d
-                state = State(loop, rise, -1 if delay else 1, drive, pending, on_edge=on_edge)
-        multipliers = np.linalg.eigvals(jac) if state is not None and self.stability else None
-        return Cycle(
-            h,
-            f,
-            0.0 if h == 0.5 else float(dc),
-            float(2 / derivative) if derivative else np.nan,
-            state,
-            multipliers,
-        )
+                code, rise, dc, derivative, jac = orbit
+                if code == _periodic.MISMATCH or (code == _periodic.ACCEPTED and not np.isfinite(jac).all()):
+                    rejected[n] += 1
+                if code != _periodic.ACCEPTED or not np.isfinite(jac).all():
+                    continue
+                groups[id(m)].append(len(accepted))
+            maps[jac.shape, jac.dtype].append(len(accepted))
+            gain = float(2 / derivative) if derivative else np.nan
+            accepted.append([n, loop, h, f, 0.0 if h == 0.5 else float(dc), gain, rise, jac])
+
+        multipliers = [None] * len(accepted)
+        if self.stability:
+            for ids in maps.values():
+                values = np.linalg.eigvals(np.stack([accepted[k][-1] for k in ids]))
+                for k, v in zip(ids, values, strict=True):
+                    multipliers[k] = v
+        seeds = [row[1] for row in accepted]
+        for ids in groups.values():
+            m = seeds[ids[0]]._system
+            _, _, h, _, dc, _, rise, _ = zip(*(accepted[k] for k in ids), strict=True)
+            offsets, drives, feasible = _periodic.bias(m, 2 * np.array(h) - 1, np.array(dc))
+            states = (np.stack(rise) + offsets) * m.scale
+            for k, x, drive, ok in zip(ids, states, drives.tolist(), feasible, strict=True):
+                delay = seeds[k].delay
+                if ok:
+                    pending = np.array([delay]) if delay else np.empty(0)
+                    # An undelayed feedthrough jump leaves the threshold at once.
+                    on_edge = bool(delay) or not m.d
+                    seeds[k] = State(seeds[k], x, -1 if delay else 1, drive, pending, on_edge=on_edge)
+                else:
+                    seeds[k] = multipliers[k] = None
+        cells = [[] for _ in keys]
+        for (n, _, h, f, dc, gain, _, _), seed, values in zip(accepted, seeds, multipliers, strict=True):
+            cells[n].append(Cycle(h, f, dc, gain, seed, values))
+        return [(tuple(cycles), bad) for cycles, bad in zip(cells, rejected, strict=True)]

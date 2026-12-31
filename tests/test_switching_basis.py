@@ -41,7 +41,7 @@ class SwitchingBasisTests(unittest.TestCase):
                 first = engine.run(loops, 0.0005, initial=states)
                 decompose.assert_called_once()
             second = engine.run(loops, 0.0005, initial=[r.final_state for r in first])
-            with patch.object(_basis, "_decompose", return_value=None):
+            with patch.object(_basis, "_eligible", return_value=False):
                 reference = engine.run(loops, 0.001, initial=states)
             for a, b, ref in zip(first, second, reference, strict=True):
                 self.assertTrue(all(r.status == Status.OK and not r.matrix_retry for r in (a, b, ref)))
@@ -83,7 +83,7 @@ class SwitchingBasisTests(unittest.TestCase):
                 traces = engine.run(loops, 0.0005, initial=seeds)
             self.assertEqual(batches, [(64, [1, 1, 1]), (engine.max_windows, [2, 2, 2, 2])])
             self.assertEqual([t.matrix_retry for t in traces], [True, False, False, False, True])
-            with patch.object(_basis, "_decompose", return_value=None):
+            with patch.object(_basis, "_eligible", return_value=False):
                 reference = engine.run(loops, 0.0005, initial=seeds)
             for trace, ref in zip(traces, reference, strict=True):
                 self.assertEqual(trace.status, Status.OK)
@@ -99,13 +99,35 @@ class SwitchingBasisTests(unittest.TestCase):
         for device in devices():
             engine = Switching(backend=device)
             auto = engine.run([loop] * 3, 0.000125, initial=cycles)
-            with patch.object(_basis, "_decompose", return_value=None):
+            with patch.object(_basis, "_eligible", return_value=False):
                 matrix = engine.run([loop] * 3, 0.000125, initial=cycles)
             for traces in (auto, matrix):
                 self.assertEqual([t.sensitive for t in traces], [False, True, False])
                 for t in traces:
                     self.assertEqual(t.status, Status.OK)
                     self.assertFalse(t.matrix_retry or t.numerically_uncertain)
+
+    def test_constant_drive_and_threshold_steps_match_the_matrix_form(self):
+        dynamic = coupled()
+        threshold = Loop.from_state_space([[-1e5, 0], [2e5, -2e5]], [1e5, 0], [0, 1], delay=1e-6)
+        tones = (Tone(5000, 0.05, 0.4),)
+        steps = [(0, 0.1), (1e-4, -0.2), (1.01e-4, 0.3)]
+        for device in devices():
+            engine = Switching(backend=device)
+            for loop, drive in ((dynamic, 0.3), (threshold, 0.3), (threshold, steps)):
+                for excitation in ((), tones):
+                    impl = backend(device)
+                    with patch.object(impl, "trajectories", wraps=impl.trajectories) as launch:
+                        fast = engine.run([loop] * 2, 0.0005, drive=drive, tones=excitation)
+                    self.assertEqual([r.operator.ndim for r in launch.call_args.args[0]], [1, 1])
+                    with patch.object(_basis, "_eligible", return_value=False):
+                        slow = engine.run([loop] * 2, 0.0005, drive=drive, tones=excitation)
+                    a, b = fast[1], slow[1]
+                    self.assertIs(a.status, Status.OK)
+                    self.assertGreater(len(a.comparator_times_s), 20)
+                    np.testing.assert_allclose(a.comparator_times_s, b.comparator_times_s, atol=1e-13, rtol=0)
+                    np.testing.assert_allclose(a.final_state.x, b.final_state.x, atol=1e-9, rtol=0)
+                    self.assertEqual(a.final_state.drive, b.final_state.drive)
 
     def test_steps_with_multiple_pending_edges_use_matrix(self):
         loop = coupled()

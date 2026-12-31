@@ -24,11 +24,18 @@ class Status(IntEnum):
 def _probe(p, c, x, drive, threshold, decision, t):
     # Positive residual means the current comparator decision must change.
     value, tail, dc, slope, curvature = 0.0, 0.0, 0.0, 0.0, 0.0
+    factor = 0j
     for i in range(p.size):
         u = drive if p[i].real else 0.0
         z = x[i] - u
         if t:
-            z *= cmath.exp(p[i] * t) if p[i].imag else math.exp(p[i].real * t)
+            if i and p[i].imag and p[i] == p[i - 1].conjugate():
+                factor = factor.conjugate()
+            else:
+                scale = math.exp(p[i].real * t) if p[i].real else 1.0
+                angle = p[i].imag * t
+                factor = complex(scale * math.cos(angle), scale * math.sin(angle)) if angle else scale + 0j
+            z *= factor
         value += (c[i] * (x[i] if t == 0 else u + z)).real
         dc += (c[i] * u).real
         tail += (c[i] * z).real
@@ -58,7 +65,7 @@ def _departure(p, c, x, drive, decision, limit, terms):
         if abs(derivative) > 64 * EPS * scale:
             if derivative > 0:
                 return 0.0
-            return min(limit, -0.5 * derivative / bound)
+            return min(limit, -0.9 * derivative / bound)
     return np.nan
 
 
@@ -71,8 +78,17 @@ def _magnitude(c, x):
 
 
 @njit(cache=True)
-def _refine(p, c, x, drive, threshold, decision, lo, hi, tol, f, slope):
+def _refine(p, c, x, drive, threshold, decision, lo, hi, tol, f_lo, slope_lo, f, slope):
     t = hi
+    if f > 0 and slope > 0:
+        # The residual is monotone here. Interpolate its inverse with a cubic through both ends.
+        h = f - f_lo
+        u = -f_lo / h
+        guess = lo + (hi - lo) * u * u * (3 - 2 * u)
+        guess += h * u * (1 - u) * ((1 - u) / slope_lo - u / slope)
+        if lo < guess < hi:
+            t = guess
+            f, slope, _ = _probe(p, c, x, drive, threshold, decision, t)
     for _ in range(80):
         if not math.isfinite(f) or not slope > 0:
             return np.nan
@@ -96,11 +112,11 @@ def _refine(p, c, x, drive, threshold, decision, lo, hi, tol, f, slope):
 def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge, max_windows, scratch):
     """First reversal, +inf for none, NaN for an inconclusive search."""
     t = 0.0
-    f, slope, bound = _probe(p, c, x, drive, threshold, decision, t)
-    if not math.isfinite(f + slope + bound):
-        return np.nan
     if p.size == 1:
         # One real mode is monotone; distinguish a finite hit from an asymptote.
+        f = decision * ((c[0] * x[0]).real - threshold)
+        if not math.isfinite(f):
+            return np.nan
         if on_edge or abs(f) <= 16 * EPS * abs(threshold):
             f = 0.0
         if f > 0:
@@ -110,6 +126,9 @@ def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge, max_windows
             return np.inf
         dt = -math.log1p(-f / target) / p[0].real
         return dt if dt <= limit else np.inf
+    f, slope, bound = _probe(p, c, x, drive, threshold, decision, t)
+    if not math.isfinite(f + slope + bound):
+        return np.nan
     magnitude = _magnitude(c, x)
     if on_edge or abs(f) <= 16 * EPS * magnitude:
         t = _departure(p, c, x, drive, decision, limit, scratch)
@@ -130,8 +149,17 @@ def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge, max_windows
         if not math.isfinite(f + slope + bound) or f > 0:
             return np.nan
         # Stable poles make bound an upper bound on |F''| everywhere to the right.
-        # Shrink until Taylor excludes a crossing or F is strictly monotone.
+        # Step as far as Taylor excludes a crossing or proves F strictly monotone.
         width = limit - t
+        if f + width * (slope + 0.5 * bound * width) >= -noise and abs(slope) <= bound * width:
+            reach = abs(slope) / bound
+            gap = -(f + noise)
+            if gap > 0:
+                root = math.sqrt(slope * slope + 2 * bound * gap)
+                reach = max(reach, 2 * gap / (slope + root) if slope > 0 else (root - slope) / bound)
+            width = min(width, 0.999 * reach)
+            if width <= tol:
+                return np.nan
         while f + width * (slope + 0.5 * bound * width) >= -noise and abs(slope) <= bound * width:
             width *= 0.5
             if width <= tol:
@@ -146,7 +174,7 @@ def _first(p, c, x, drive, threshold, decision, limit, tol, on_edge, max_windows
         if right >= 0:
             if slope <= bound * width:
                 return np.nan
-            return _refine(p, c, x, drive, threshold, decision, t, end, tol, right, derivative)
+            return _refine(p, c, x, drive, threshold, decision, t, end, tol, f, slope, right, derivative)
         if end == limit:
             return np.inf
         t, f, slope, bound = end, right, derivative, curvature
@@ -423,7 +451,10 @@ def evolve(
             for j in range(x.size):
                 u = drive if p[j].real else 0.0
                 if dt > 0:
-                    factor = cmath.exp(p[j] * min(dt, span))
+                    if p[j].imag:
+                        factor = cmath.exp(p[j] * min(dt, span))
+                    else:
+                        factor = complex(math.exp(p[j].real * min(dt, span)))
                     following[j] = u + (x[j] - u) * factor
                     tangent[j] *= factor
                 else:
@@ -531,7 +562,7 @@ def sample_feedback(p, c, x, drive, switches, times):
     return values
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sample_matrix(aug, c, d, measurement, x, drive, switches, steps, times):
     """Replay the same bounded exponential expansion, splitting at each input or bridge edge."""
     norm, offsets, columns, workspace, _ = _workspace(aug)

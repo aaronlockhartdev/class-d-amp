@@ -44,6 +44,12 @@ SOCD_TEST_CUDA=1 uv run --extra cuda python -W error -m unittest discover -s tes
 
 Without `SOCD_TEST_CUDA=1` the CUDA parity tests are **skipped**. CI has no GPU, so run the second command before merging any change to `_events.py`, `_basis.py`, `_cuda.py` or a `.cu` file: the CPU and CUDA engines are separate implementations of the same algorithm.
 
+Numba caches compiled code per source file and does not notice a change in a function inlined from another file. After editing `_events.py`, `_modal.py` or `_periodic.py`, delete the stale cache before testing or timing:
+
+```sh
+find src tests -name '*.nb[ic]' -delete
+```
+
 Style: `uv run ruff check` and `uv run ruff format --check`.
 
 See [batching and execution](docs/guides/batches.md) for device selection, calibration and reproducible timing.

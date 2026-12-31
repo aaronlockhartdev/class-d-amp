@@ -32,15 +32,14 @@ Run `tests/bench_pipeline.py` on a CUDA host after the test suite. Compare warme
 
 ### Reference run
 
-On §shiro§ (Ryzen 7 9800X3D, RTX 4070 Ti, §OPENBLAS_NUM_THREADS=1§), five warmed calls gave the following medians in milliseconds. The workload used 1,024 rows of the same one-state two-port circuit, varying 1 kHz drive peaks, 3 ms runs and a 2 ms measurement window through harmonic five. The baseline used the same simulation workload with scalar analysis per row.
+On §shiro§ (Ryzen 7 9800X3D, RTX 4070 Ti, §OPENBLAS_NUM_THREADS=1§), five warmed calls of `tests/bench_pipeline.py` gave the following medians in milliseconds. The workload uses rows of the same one-state two-port circuit, varying 1 kHz drive peaks, 3 ms runs and a 2 ms measurement window through harmonic five.
 
-| Operation | Baseline | Batched |
-| --- | ---: | ---: |
-| CPU bridge THD, simulation excluded | 273.89 | 52.99 |
-| CUDA trace batch, bridge THD, simulation excluded | 273.87 | 29.70 |
-| CUDA trace batch, physical output THD, simulation excluded | 396.25 | 103.05 |
-| CPU switching + bridge THD | 564.23 | 341.11 |
-| CUDA switching + bridge THD | 379.55 | 138.92 |
-| Calibrated switching + bridge THD | — | 134.75 |
+| Operation | 256 rows, CPU | 256 rows, CUDA | 1,024 rows, CPU | 1,024 rows, CUDA |
+| --- | ---: | ---: | ---: | ---: |
+| Switching | 58.7 | 83.5 | 207.2 | 106.3 |
+| Mode check | 4.9 | 5.0 | 16.4 | 17.0 |
+| Bridge THD | 13.4 | 8.7 | 48.0 | 31.2 |
+| Physical output THD | 22.5 | 17.7 | 78.2 | 60.8 |
+| Switching + bridge THD | 72.1 | 92.6 | 259.7 | 138.3 |
 
-A separate 256-drive analytic THD sweep took 23.12 ms versus 97.62 ms with independent predictions. The smaller 256-row switching workload took 86.92 ms on CPU versus 91.67 ms on CUDA, so batch size alone does not justify forcing the GPU. These are observations for this circuit and host, not portable dispatch thresholds.
+A separate 256-drive analytic THD sweep took 8.8 ms. At 256 rows the CPU wins, so batch size alone does not justify forcing the GPU. A few long runs are much worse on CUDA: one 50 ms trace takes seconds, against tens of milliseconds on the CPU, because the events of one trace cannot run in parallel. These are observations for these circuits and this host, not portable dispatch thresholds.

@@ -21,7 +21,7 @@ def _edges(p, duty, period, delay):
     return rise, fall
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def edge_error(p, c, direct, delay, duty, frequency):
     # Algebraically identical to c @ (fall - rise); avoid allocating two state vectors.
     period = 1 / frequency
@@ -48,12 +48,7 @@ def edge_error(p, c, direct, delay, duty, frequency):
     return error
 
 
-@njit(cache=True)
-def scan(p, c, direct, delay, duty, grid):
-    return np.array([edge_error(p, c, direct, delay, duty, f) for f in grid])
-
-
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def orbit(modes, duty, period, delay, points, stability):
     p, c, basis = modes
     rise, fall = _edges(p, duty, period, delay)

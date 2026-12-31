@@ -19,7 +19,7 @@ def compare(label, loops, duration, tones=()):
         args = {"tones": tones if initial is None else None, "initial": initial}
         if auto:
             return engine.run(loops, duration, **args)
-        with patch.object(_basis, "_decompose", lambda m: None):
+        with patch.object(_basis, "_eligible", return_value=False):
             return engine.run(loops, duration, **args)
 
     dense, trial = run(False), run(True)

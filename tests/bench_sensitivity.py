@@ -23,7 +23,7 @@ def compare(label, loop, frequencies, amplitude, *, timing=False):
         return engine.run(loops, 0.0005, initial=seeds)
 
     def matrix():
-        with patch.object(_basis, "_decompose", lambda m: None):
+        with patch.object(_basis, "_eligible", return_value=False):
             return run()
 
     actual, reference = run(), matrix()

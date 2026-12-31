@@ -11,68 +11,104 @@ from .model import Modes
 
 
 def _accurate(error, scale):
-    return np.max(abs(error), axis=-1) <= 1e-12 * np.max(scale, axis=-1)
+    # Check values, not floating-point flags: some BLAS set those spuriously. NaN compares False.
+    bound = np.max(scale, axis=-1)
+    return np.isfinite(bound) & (np.max(abs(error), axis=-1) <= 1e-12 * bound)
 
 
-def _decompose(m):
-    p, v = np.linalg.eig(m.a)
-    if np.any(p.real >= 0) or not np.linalg.cond(v) < 1e5:
-        return None
+def _eligible(m, steps):
+    """Diagonal form needs coupled states, continuous feedback and at most one level at a dynamic port."""
+    return m.b.size >= 2 and not m.d and (len(steps) == 1 or not (steps[:, 2].any() and m.input_b.any()))
+
+
+def _solve(a, b):
+    return np.linalg.solve(a, b[..., None])[..., 0]
+
+
+def _decompose(systems):
+    """Stacked eigendecompositions of equal-order systems, with a mask of the trustworthy ones."""
+    a, b, c, port = (np.stack([getattr(m, k) for m in systems]) for k in ("a", "b", "c", "input_b"))
+    eye = np.eye(b.shape[1])
+    p, v = np.linalg.eig(a)
+    valid = np.all(p.real < 0, axis=1) & (np.linalg.cond(v) < 1e5)
+    # Placeholders keep a singular member from failing the whole stack.
+    p[~valid], v[~valid] = -1.0, eye
     # Normalize each coordinate to z' = p (z - bridge). Unreachable modes stay in matrix form.
-    basis = v * (-np.linalg.solve(v, m.b) / p)
-    if not np.linalg.cond(basis) < 1e5:
-        return None
-    weights = m.c @ basis
+    basis = v * (-_solve(v, b) / p)[:, None, :]
+    valid &= np.linalg.cond(basis) < 1e5
+    basis[~valid] = eye
+    weights = (c[:, None, :] @ basis)[:, 0]
     # Reject severe residue cancellation even with a well-conditioned eigenbasis.
-    probe = np.r_[0.0, abs(p)]
-    response = (p / (p - 1j * probe[:, None])) @ weights
-    if not 0 < np.sum(abs(weights)) <= 100 * np.max(abs(response)):
-        return None
-    if not (
-        np.all(_accurate(m.a @ basis - basis * p, abs(m.a) @ abs(basis) + abs(basis * p)))
-        and _accurate(basis @ p + m.b, abs(basis) @ abs(p) + abs(m.b))
-        and _accurate(np.linalg.solve(basis.T, weights) - m.c, abs(m.c))
-    ):
-        return None
-    drive = np.linalg.solve(basis, m.input_b) if m.input_b.any() else None
-    return p, basis, weights, drive
+    probe = np.column_stack((np.zeros(len(p)), abs(p)))
+    response = np.sum(p[:, None] / (p[:, None] - 1j * probe[..., None]) * weights[:, None], axis=-1)
+    total = np.sum(abs(weights), axis=1)
+    valid &= (total > 0) & (total <= 100 * np.max(abs(response), axis=1))
+    scaled = basis * p[:, None, :]
+    valid &= _accurate(a @ basis - scaled, abs(a) @ abs(basis) + abs(scaled)).all(axis=1)
+    valid &= _accurate(np.sum(scaled, axis=2) + b, np.sum(abs(scaled), axis=2) + abs(b))
+    valid &= _accurate(_solve(basis.swapaxes(1, 2), weights) - c, abs(c))
+    return valid, p, basis, weights, _solve(basis, port)
 
 
-def _convert(m, decomposition, states, ids):
-    p, basis, weights, drive = decomposition
-    x = np.stack([states[i].x for i in ids]) / m.scale
-    tones = [states[i].tones for i in ids]
-    forced = None
-    valid = np.ones(len(ids), dtype=bool)
-    particular = 0.0
-    if tones[0]:
-        jw = 2j * np.pi * np.array([[t.frequency_hz for t in row] for row in tones])
-        amplitude = np.array([[t.amplitude for t in row] for row in tones])
-        phase = np.array([[t.phase_rad for t in row] for row in tones])
-        phasor = -1j * np.exp(1j * phase)
-        direct = m.input_d if m.measurement is not None else -1.0
-        feed = direct * amplitude
-        # Pure comparator injection needs no state correction or forced-response solve.
-        if drive is not None:
-            forced = (drive / (jw[..., None] - p)) @ basis.T
-            valid = _accurate(
-                jw[..., None] * forced - forced @ m.a.T - m.input_b,
-                abs(jw[..., None] * forced) + abs(forced) @ abs(m.a.T) + abs(m.input_b),
-            ).all(axis=1)
-            forced *= amplitude[..., None]
-            particular = (forced * phasor[..., None]).sum(axis=1).real
-            feed = forced @ m.c + feed
-    z = np.linalg.solve(basis, (x - particular).T).T
-    valid &= _accurate(z @ basis.T + particular - x, abs(z) @ abs(basis.T) + abs(particular) + abs(x))
-    poles = np.broadcast_to(p.astype(complex, copy=False), z.shape)
-    c = np.broadcast_to(weights.astype(complex, copy=False), z.shape)
-    if not tones[0]:
-        return valid, poles, c, z.astype(complex, copy=False), None
-    poles = np.column_stack((poles, jw))
-    c = np.column_stack((c, feed))
-    initial = np.column_stack((z, phasor))
+def _convert(systems, decomposition, states, levels, circuit):
+    """Diagonal coordinates for each state. circuit maps states to systems.
+
+    levels holds the constant input of each dynamic drive port. Its forced
+    response only moves the equilibrium, which the comparator sees as a threshold.
+    """
+    good, p, basis, weights, drive = (x[circuit] for x in decomposition)
+    systems = [systems[k] for k in circuit]
+    x = np.stack([s.x / m.scale for s, m in zip(states, systems, strict=True)])
+    valid = good.copy()
+    a, port = np.stack([m.a for m in systems]), np.stack([m.input_b for m in systems])
+    forced, offset = None, np.zeros_like(x)
+    rows = np.flatnonzero(levels * port.any(axis=1))
+    if len(rows):
+        # Solve in diagonal form, then check the physical equilibrium equation.
+        offset[rows] = -np.sum(basis[rows] * (drive / p)[rows, None], axis=2).real * levels[rows, None]
+        moved, push = np.sum(a * offset[:, None], axis=2), port * levels[:, None]
+        valid &= _accurate(moved + push, np.sum(abs(a) * abs(offset[:, None]), axis=2) + abs(push))
+    particular = offset
+    poles, c = p.astype(complex, copy=False), weights.astype(complex, copy=False)
+    phasor = np.empty((len(x), 0))
+    if states[0].tones:
+        tones = np.array([[(t.frequency_hz, t.amplitude, t.phase_rad) for t in s.tones] for s in states])
+        jw, amplitude = 2j * np.pi * tones[..., 0], tones[..., 1]
+        phasor = -1j * np.exp(1j * tones[..., 2])
+        direct = np.array([m.input_d if m.measurement is not None else -1.0 for m in systems])
+        # Forced response of each tone through the drive port. Zero for pure comparator injection.
+        port = port[:, None]
+        forced = (drive[:, None] / (jw[..., None] - p[:, None])) @ basis.swapaxes(1, 2)
+        moved = forced @ a.swapaxes(1, 2)
+        ahead = jw[..., None] * forced
+        size = abs(ahead) + abs(forced) @ abs(a).swapaxes(1, 2) + abs(port)
+        valid &= _accurate(ahead - moved - port, size).all(axis=1)
+        forced *= amplitude[..., None]
+        particular = offset + np.sum(forced * phasor[..., None], axis=1).real
+        feed = (
+            np.sum(forced * np.stack([m.c for m in systems])[:, None], axis=-1) + direct[:, None] * amplitude
+        )
+        poles, c = np.concatenate((poles, jw), axis=1), np.concatenate((c, feed), axis=1)
+    z = _solve(basis, x - particular)
+    back = np.sum(basis * z[:, None], axis=2)
+    size = np.sum(abs(basis) * abs(z[:, None]), axis=2) + abs(particular) + abs(x)
+    valid &= _accurate(back + particular - x, size)
+    initial = np.concatenate((z.astype(complex, copy=False), phasor), axis=1)
     valid &= np.isfinite(c).all(axis=1) & np.isfinite(initial).all(axis=1)
-    return valid, poles, c, initial, forced
+    shift = np.sum(offset * np.stack([m.c for m in systems]), axis=1)
+    return valid, poles, c, initial, shift, basis, forced, offset
+
+
+def _restore(x, basis, forced, offset):
+    """Physical states followed by the (sin, cos) oscillator pairs of the matrix form."""
+    n = basis.shape[1]
+    tones = x[:, n:]
+    physical = offset + np.sum(basis * x[:, None, :n], axis=2).real
+    if forced is not None:
+        physical += np.sum(tones[..., None] * forced, axis=1).real
+    # Phasor -i exp(iφ) is sin φ - i cos φ.
+    pairs = np.stack((tones.real, -tones.imag), axis=-1).reshape(len(x), -1)
+    return np.concatenate((physical, pairs), axis=1)
 
 
 def _real_form(job):
@@ -88,81 +124,84 @@ def _real_form(job):
     return job._replace(operator=a, c=np.r_[c.real, -c.imag], x=np.r_[job.x.real, job.x.imag])
 
 
+def _diagonalize(states, steps, edges, rows):
+    """Convert eligible rows of one state count. Return jobs by row and blocks to restore them."""
+    systems = list({id(states[i].loop._system): states[i].loop._system for i in rows}.values())
+    order = systems[0].b.size
+    jobs, blocks = {}, []
+    with np.errstate(all="ignore"):  # Every result is checked for size and accuracy instead.
+        try:
+            decomposition = _decompose(systems)
+        except np.linalg.LinAlgError:
+            return jobs, blocks
+        lookup = {id(m): k for k, m in enumerate(systems)}
+        groups = defaultdict(list)
+        for i in rows:
+            groups[len(states[i].tones)].append(i)
+        width = max(1, (1 << 20) // order**2)
+        for group in groups.values():
+            for start in range(0, len(group), width):
+                ids = group[start : start + width]
+                chosen = [states[i] for i in ids]
+                circuit = np.array([lookup[id(s.loop._system)] for s in chosen])
+                levels = np.array([steps[i][0, 2] if len(steps[i]) == 1 else 0.0 for i in ids])
+                valid, *converted, shift, basis, forced, offset = _convert(
+                    systems, decomposition, chosen, levels, circuit
+                )
+                keep = np.flatnonzero(valid)
+                if not len(keep):
+                    continue
+                for j in keep:
+                    i, s = ids[j], chosen[j]
+                    poles, c, x = (v[j] for v in converted)
+                    control = steps[i]
+                    if shift[j]:
+                        control = control - [0.0, shift[j], 0.0]
+                    jobs[i] = Trajectory(
+                        poles, c, 0.0, s.loop.delay, x, s.bridge, s.pending_s, control, edges[i]
+                    )
+                forced = None if forced is None else forced[keep]
+                blocks.append(([ids[j] for j in keep], basis[keep], forced, offset[keep]))
+    return jobs, blocks
+
+
 def simulate(states, steps, edges, duration, settings, device, prepare):
-    """Group by circuit and tone count, then restore the caller's order after any retries."""
+    """Group by state count, then restore the caller's order after any retries."""
     groups = defaultdict(list)
-    modal, matrices, transforms = {}, {}, {}
+    modal, blocks, converted = {}, [], set()
     for i, state in enumerate(states):
         m = state.loop._system
         if isinstance(m, Modes):
             modal[i] = prepare(i)
-        elif (
-            m.b.size >= 2
-            # On short traces the eigensolve can cost more than the switching it saves.
-            and duration > (250e-6 if m.b.size == 2 else 100e-6)
-            and not m.d
-            and len(steps[i]) == 1
-            and not steps[i][0, 2]
-        ):
-            groups[id(m), len(state.tones)].append(i)
-        else:
-            matrices[i] = prepare(i)
-
-    bases = {}
-    for (key, _), ids in groups.items():
-        m = states[ids[0]].loop._system
-        try:
-            with np.errstate(over="raise", invalid="raise", divide="raise"):
-                if key not in bases:
-                    bases[key] = None
-                    bases[key] = _decompose(m)
-                if bases[key] is not None:
-                    valid, poles, c, initial, forced = _convert(m, bases[key], states, ids)
-                    for j in np.flatnonzero(valid):
-                        i = ids[j]
-                        state = states[i]
-                        modal[i] = Trajectory(
-                            poles[j],
-                            c[j],
-                            0.0,
-                            state.loop.delay,
-                            initial[j],
-                            state.bridge,
-                            state.pending_s,
-                            steps[i],
-                            edges[i],
-                        )
-                        transforms[i] = bases[key][1], None if forced is None else forced[j]
-        except (FloatingPointError, np.linalg.LinAlgError):
-            pass  # Ill-scaled transformations use the original equations.
-        for i in ids:
-            if i not in modal:
-                matrices[i] = prepare(i)
+        elif _eligible(m, steps[i]):
+            groups[m.b.size].append(i)
+    for rows in groups.values():
+        jobs, parts = _diagonalize(states, steps, edges, rows)
+        modal.update(jobs)
+        converted.update(jobs)
+        blocks.extend(parts)
+    matrices = {i: prepare(i) for i in range(len(states)) if i not in modal}
 
     results = [None] * len(states)
     retried = set()
     if modal:
         trial = replace(settings, max_windows=min(64, settings.max_windows))
         for i, r in zip(modal, device.trajectories(list(modal.values()), duration, trial), strict=True):
-            if i in transforms:
-                basis, forced = transforms[i]
-                n = len(basis)
-                with np.errstate(over="ignore", invalid="ignore"):
-                    x = (basis @ r.x[:n]).real
-                    tones = r.x[n:]
-                    if forced is not None:
-                        x += (tones @ forced).real
-                # Phasor -i exp(iφ) is sin φ - i cos φ: the matrix form's oscillator pair.
-                r = r._replace(x=np.r_[x, np.column_stack((tones.real, -tones.imag)).ravel()])
+            results[i] = r
+        with np.errstate(all="ignore"):
+            for ids, *block in blocks:
+                physical = _restore(np.stack([results[i].x for i in ids]), *block)
+                for i, x in zip(ids, physical, strict=True):
+                    results[i] = results[i]._replace(x=x)
+        for i, job in modal.items():
+            r = results[i]
             if (
                 r.status == Status.UNRESOLVED
                 or not r.uncertainty <= settings.time_tol_s
-                or not np.all(np.isfinite(r.x))
+                or not np.isfinite(r.x).all()
             ):
                 retried.add(i)
-                matrices[i] = prepare(i) if i in transforms else _real_form(modal[i])
-            else:
-                results[i] = r
+                matrices[i] = prepare(i) if i in converted else _real_form(job)
     # Retry from the original physical state, together with directly routed rows.
     if matrices:
         for i, r in zip(

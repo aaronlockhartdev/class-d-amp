@@ -127,7 +127,7 @@ class TraceBatch(ResultBatch):
             x = r.x  # Physical states, then the tone oscillators needed to continue exactly.
             if not physical and isinstance(loop._system, Matrix):
                 n = loop.poles.size
-                x = np.r_[x[:n] * loop._system.scale, x[n:]]
+                x = np.concatenate((x[:n] * loop._system.scale, x[n:]))
             self._uncertain[i] |= not np.isfinite(x).all()
             times = r.decisions if events is None else events[bounds[i] : bounds[i + 1]]
             results[i] = r._replace(x=x, decisions=times)
@@ -183,11 +183,11 @@ def _dynamics(state, driven=None):
         c, d, x, meter = m.c, m.d, state.x / m.scale, m.measurement
     if not tones:
         return op, c, d, x, meter
-    omega = 2 * np.pi * np.array([t.frequency_hz for t in tones])
-    amplitudes = np.array([t.amplitude for t in tones])
-    phases = np.array([t.phase_rad for t in tones])
+    hz, amplitudes, phases = np.array([(t.frequency_hz, t.amplitude, t.phase_rad) for t in tones]).T
+    omega = 2 * np.pi * hz
     if isinstance(m, Modes):
-        return np.r_[op, 1j * omega], np.r_[c, -amplitudes], d, np.r_[x, -1j * np.exp(1j * phases)], None
+        x = np.concatenate((x, -1j * np.exp(1j * phases)))
+        return np.concatenate((op, 1j * omega)), np.concatenate((c, -amplitudes)), d, x, None
     n = x.size
     aug = np.zeros((n + 2 * len(tones) + 2,) * 2)
     aug[:n, :n], aug[:n, -2:] = m.a, op[:n, -2:]
@@ -196,11 +196,11 @@ def _dynamics(state, driven=None):
     aug[:n, sine] = np.outer(m.input_b, amplitudes)
     weights = np.zeros(2 * len(tones))
     weights[::2] = amplitudes
-    c = np.r_[c, weights * (m.input_d if meter is not None else -1.0)]
+    c = np.concatenate((c, weights * (m.input_d if meter is not None else -1.0)))
     if meter is not None:
-        meter = np.r_[meter[:-2], weights * meter[-1], meter[-2:]]
+        meter = np.concatenate((meter[:-2], weights * meter[-1], meter[-2:]))
     oscillators = np.column_stack((np.sin(phases), np.cos(phases))).ravel()
-    return aug, c, d, np.r_[x, oscillators], meter
+    return aug, c, d, np.concatenate((x, oscillators)), meter
 
 
 def _tones(values):

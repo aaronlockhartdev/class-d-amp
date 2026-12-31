@@ -13,7 +13,7 @@ Import these names from `socd.sim`. The solver searches for regular two-decision
 | `waveform_points` | At least two samples for polarity checking within constant-drive segments |
 | `stability` | Boolean; disabling it omits the return-map calculation |
 
-`solve` accepts one loop or a sequence and a scalar or one-dimensional duty vector. Duty is the fraction at +1, strictly between zero and one. The default 0.5 is idle. A tuple is frequency sorted. Empty means no candidate passed this search, not proof that none exists. A finite grid can miss tangencies and narrow extra pulses.
+The CPU backend spreads circuits and duties over all Numba threads. `solve` accepts one loop or a sequence and a scalar or one-dimensional duty vector. Duty is the fraction at +1, strictly between zero and one. The default 0.5 is idle. A tuple is frequency sorted. Empty means no candidate passed this search, not proof that none exists. A finite grid can miss tangencies and narrow extra pulses.
 
 ::: socd.sim.Cycle
     options:

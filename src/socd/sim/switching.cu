@@ -271,7 +271,7 @@ struct Circuit {
                 bound += hypot(a.x, a.y);
             }
             if (!scale) return limit;
-            if (fabs(slope) > 64 * eps * scale) return slope > 0 ? 0. : fmin(limit, -0.5 * slope / bound);
+            if (fabs(slope) > 64 * eps * scale) return slope > 0 ? 0. : fmin(limit, -0.9 * slope / bound);
         }
         return nan("");
     }
@@ -309,6 +309,16 @@ struct Circuit {
         for (long long k = 0; k < windows; ++k) {
             if (!isfinite(a.f + a.slope + a.bound) || a.f > 0) return nan("");
             double w = limit - t;
+            if (a.f + w * (a.slope + 0.5 * a.bound * w) >= -noise && fabs(a.slope) <= a.bound * w) {
+                // Step as far as Taylor excludes a crossing or proves monotonicity.
+                double reach = fabs(a.slope) / a.bound, gap = -(a.f + noise);
+                if (gap > 0) {
+                    double root = sqrt(a.slope * a.slope + 2 * a.bound * gap);
+                    reach = fmax(reach, a.slope > 0 ? 2 * gap / (a.slope + root) : (root - a.slope) / a.bound);
+                }
+                w = fmin(w, 0.999 * reach);
+                if (w <= tol) return nan("");
+            }
             while (a.f + w * (a.slope + 0.5 * a.bound * w) >= -noise && fabs(a.slope) <= a.bound * w) {
                 w *= 0.5;
                 if (w <= tol) return nan("");
@@ -321,6 +331,16 @@ struct Circuit {
             if (b.f >= 0) {
                 if (a.slope <= a.bound * w) return nan("");
                 double lo = t, hi = end, r = end;
+                if (b.f > 0 && b.slope > 0) {
+                    // Monotone bracket: interpolate the inverse with a cubic through both ends.
+                    double h = b.f - a.f, v = -a.f / h;
+                    double guess = lo + (hi - lo) * v * v * (3 - 2 * v);
+                    guess += h * v * (1 - v) * ((1 - v) / a.slope - v / b.slope);
+                    if (lo < guess && guess < hi) {
+                        r = guess;
+                        b = probe(r, false);
+                    }
+                }
                 for (int i = 0; i < 80; ++i) {
                     if (!isfinite(b.f) || !(b.slope > 0)) return nan("");
                     if (!b.f) return r;
